@@ -26,3 +26,8 @@ type Ledger interface {
 	MarkCooldown(ctx context.Context, accountID string, duration time.Duration, reason string) error
 	Snapshot(ctx context.Context) ([]domain.AccountState, error)
 }
+
+// HealthRecorder 记录账号单次任务的成败与端到端耗时，用于驱动 smart_fast 路由的 EWMA 指标。
+type HealthRecorder interface {
+	RecordOutcome(ctx context.Context, accountID string, succeeded bool, latency time.Duration) error
+}

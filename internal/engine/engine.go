@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"strings"
 	"sync"
@@ -219,8 +220,39 @@ func (e *Engine) isJobCanceled(jobCtx context.Context, entry *jobEntry) bool {
 	return entry.isCancelRequested() || jobCtx.Err() != nil
 }
 
+func (e *Engine) recordHealthOutcome(jobID string, accountID string, succeeded bool, latency time.Duration) {
+	recorder, ok := e.ledger.(ledger.HealthRecorder)
+	if !ok || strings.TrimSpace(accountID) == "" {
+		return
+	}
+	if latency < 0 {
+		latency = 0
+	}
+	timeout := e.cfg.SettleTimeout
+	if timeout <= 0 {
+		timeout = defaultSettleTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := recorder.RecordOutcome(ctx, accountID, succeeded, latency); err != nil {
+		cleanMsg := sanitizeErrorText(err.Error())
+		log.Printf("difflo engine: health outcome writeback failed (job=%s account=%s succeeded=%t): %s", jobID, accountID, succeeded, cleanMsg)
+		if e.cfg.OnHealthRecordError != nil {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("difflo engine: OnHealthRecordError callback panicked (job=%s account=%s): %s", jobID, accountID, sanitizeErrorText(fmt.Sprint(r)))
+					}
+				}()
+				e.cfg.OnHealthRecordError(jobID, accountID, errors.New(cleanMsg))
+			}()
+		}
+	}
+}
+
 type preparedCandidate struct {
 	attemptIdx int
+	startedAt  time.Time
 	decision   domain.RouteDecision
 	adapter    adapter.ProviderAdapter
 	settler    *reservationSettler
@@ -349,7 +381,8 @@ func (e *Engine) tryPrepareCandidate(
 	entry *jobEntry,
 	decision domain.RouteDecision,
 ) (cand preparedCandidate, blacklistAccount bool, errCode string, attemptErr error, ok bool) {
-	attemptIdx := entry.startAttempt(decision, e.now())
+	attemptStartedAt := e.now()
+	attemptIdx := entry.startAttempt(decision, attemptStartedAt)
 
 	adp, hasAdapter := e.adapters[decision.Provider]
 	if !hasAdapter || adp == nil {
@@ -391,14 +424,18 @@ func (e *Engine) tryPrepareCandidate(
 			return preparedCandidate{}, false, "", nil, false
 		}
 
+		finishTime := e.now()
 		cleanReason := sanitizeErrorText(prepErr.Error())
 		attemptNote := cleanReason
 		if relErr != nil {
 			attemptNote = fmt.Sprintf("%s (slot release error: %s)", cleanReason, sanitizeErrorText(relErr.Error()))
 		}
-		entry.finishAttemptError(attemptIdx, "prepare", attemptNote, e.now())
-		if e.cfg.PrepareCooldown > 0 {
-			_ = e.ledger.MarkCooldown(jobCtx, decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
+		entry.finishAttemptError(attemptIdx, "prepare", attemptNote, finishTime)
+		if !errors.Is(prepErr, context.Canceled) {
+			e.recordHealthOutcome(entry.id(), decision.AccountID, false, finishTime.Sub(attemptStartedAt))
+			if e.cfg.PrepareCooldown > 0 {
+				_ = e.ledger.MarkCooldown(jobCtx, decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
+			}
 		}
 		return preparedCandidate{}, true, "prepare_failed", prepErr, false
 	}
@@ -415,6 +452,7 @@ func (e *Engine) tryPrepareCandidate(
 
 	return preparedCandidate{
 		attemptIdx: attemptIdx,
+		startedAt:  attemptStartedAt,
 		decision:   decision,
 		adapter:    adp,
 		settler:    settler,
@@ -447,7 +485,7 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 		}
 		entry.updateAttemptStage(cand.attemptIdx, string(domain.PhaseReconciling), cand.settler.res.ID, e.now())
 		entry.transitionPhase(domain.PhaseReconciling, e.now())
-		e.reconcileOnSameAccount(jobCtx, entry, cand.attemptIdx, cand.adapter, cand.decision.AccountID, cand.settler, submitErr)
+		e.reconcileOnSameAccount(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, cand.decision.AccountID, cand.settler, submitErr)
 		return
 	}
 
@@ -459,7 +497,7 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 		}
 		entry.updateAttemptStage(cand.attemptIdx, string(domain.PhaseReconciling), cand.settler.res.ID, e.now())
 		entry.transitionPhase(domain.PhaseReconciling, e.now())
-		e.reconcileOnSameAccount(jobCtx, entry, cand.attemptIdx, cand.adapter, cand.decision.AccountID, cand.settler, errors.New("upstream receipt missing job id"))
+		e.reconcileOnSameAccount(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, cand.decision.AccountID, cand.settler, errors.New("upstream receipt missing job id"))
 		return
 	}
 
@@ -474,13 +512,14 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 		return
 	}
 
-	e.pollLoop(jobCtx, entry, cand.attemptIdx, cand.adapter, receipt, cand.settler)
+	e.pollLoop(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, receipt, cand.settler)
 }
 
 func (e *Engine) pollLoop(
 	jobCtx context.Context,
 	entry *jobEntry,
 	attemptIdx int,
+	attemptStartedAt time.Time,
 	adp adapter.ProviderAdapter,
 	receipt adapter.UpstreamReceipt,
 	settler *reservationSettler,
@@ -514,11 +553,11 @@ func (e *Engine) pollLoop(
 		if pollErr != nil {
 			entry.updateAttemptStage(attemptIdx, string(domain.PhaseReconciling), settler.res.ID, e.now())
 			entry.transitionPhase(domain.PhaseReconciling, e.now())
-			e.reconcileOnSameAccount(jobCtx, entry, attemptIdx, adp, receipt.AccountID, settler, pollErr)
+			e.reconcileOnSameAccount(jobCtx, entry, attemptIdx, attemptStartedAt, adp, receipt.AccountID, settler, pollErr)
 			return
 		}
 
-		if e.settleIfTerminal(entry, attemptIdx, status, settler) {
+		if e.settleIfTerminal(entry, attemptIdx, attemptStartedAt, status, settler) {
 			return
 		}
 
@@ -540,7 +579,7 @@ func (e *Engine) pollLoop(
 			}
 			entry.updateAttemptStage(attemptIdx, string(domain.PhaseReconciling), settler.res.ID, e.now())
 			entry.transitionPhase(domain.PhaseReconciling, e.now())
-			e.reconcileOnSameAccount(jobCtx, entry, attemptIdx, adp, receipt.AccountID, settler, pollWindowCtx.Err())
+			e.reconcileOnSameAccount(jobCtx, entry, attemptIdx, attemptStartedAt, adp, receipt.AccountID, settler, pollWindowCtx.Err())
 			return
 		case <-timer.C:
 		}
@@ -551,11 +590,17 @@ func (e *Engine) reconcileOnSameAccount(
 	jobCtx context.Context,
 	entry *jobEntry,
 	attemptIdx int,
+	attemptStartedAt time.Time,
 	adp adapter.ProviderAdapter,
 	accountID string,
 	settler *reservationSettler,
 	triggerErr error,
 ) {
+	ledgerAccountID := accountID
+	if settler != nil && strings.TrimSpace(settler.res.AccountID) != "" {
+		ledgerAccountID = settler.res.AccountID
+	}
+
 	if e.isJobCanceled(jobCtx, entry) {
 		_ = settler.Release()
 		entry.finishCanceled(attemptIdx, "job_canceled", "job canceled before reconciliation", e.now())
@@ -585,11 +630,13 @@ func (e *Engine) reconcileOnSameAccount(
 			if triggerErr != nil {
 				msg = fmt.Sprintf("reconcile on account %q failed after %v: %v", accountID, triggerErr, recErr)
 			}
-			entry.finishFailed(attemptIdx, errCode, msg, 0, e.now())
+			finishTime := e.now()
+			e.recordHealthOutcome(entry.id(), ledgerAccountID, false, finishTime.Sub(attemptStartedAt))
+			entry.finishFailed(attemptIdx, errCode, msg, 0, finishTime)
 			return
 		}
 
-		if e.settleIfTerminal(entry, attemptIdx, status, settler) {
+		if e.settleIfTerminal(entry, attemptIdx, attemptStartedAt, status, settler) {
 			return
 		}
 
@@ -610,12 +657,14 @@ func (e *Engine) reconcileOnSameAccount(
 				return
 			}
 			_ = settler.Release()
+			finishTime := e.now()
+			e.recordHealthOutcome(entry.id(), ledgerAccountID, false, finishTime.Sub(attemptStartedAt))
 			entry.finishFailed(
 				attemptIdx,
 				"reconcile_timeout",
 				fmt.Sprintf("reconcile on account %q timed out while upstream remained non-terminal", accountID),
 				status.Progress,
-				e.now(),
+				finishTime,
 			)
 			return
 		case <-timer.C:
@@ -626,6 +675,7 @@ func (e *Engine) reconcileOnSameAccount(
 func (e *Engine) settleIfTerminal(
 	entry *jobEntry,
 	attemptIdx int,
+	attemptStartedAt time.Time,
 	status adapter.UpstreamStatus,
 	settler *reservationSettler,
 ) bool {
@@ -639,7 +689,9 @@ func (e *Engine) settleIfTerminal(
 			entry.finishFailed(attemptIdx, "ledger_commit_error", fmt.Sprintf("commit reservation %q failed: %v", settler.res.ID, err), status.Progress, e.now())
 			return true
 		}
-		entry.finishSucceeded(attemptIdx, status.MediaURLs, actualCost, e.now())
+		finishTime := e.now()
+		e.recordHealthOutcome(entry.id(), settler.res.AccountID, true, finishTime.Sub(attemptStartedAt))
+		entry.finishSucceeded(attemptIdx, status.MediaURLs, actualCost, finishTime)
 		return true
 
 	case domain.PhaseFailed:
@@ -652,7 +704,9 @@ func (e *Engine) settleIfTerminal(
 		if errText == "" {
 			errText = "upstream job failed"
 		}
-		entry.finishFailed(attemptIdx, errCode, errText, status.Progress, e.now())
+		finishTime := e.now()
+		e.recordHealthOutcome(entry.id(), settler.res.AccountID, false, finishTime.Sub(attemptStartedAt))
+		entry.finishFailed(attemptIdx, errCode, errText, status.Progress, finishTime)
 		return true
 
 	case domain.PhaseCanceled:
