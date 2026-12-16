@@ -676,3 +676,21 @@ func TestRedactionAdversarialRegressions(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactUnifiedQueryKeyAndGoogleRefreshToken(t *testing.T) {
+	t.Parallel()
+
+	rawRefresh := "1//0gSECRET_REFRESH_VALUE_999"
+	rawQueryKey := "my_query_secret_value_42"
+	input := `upstream failed: GET https://api.example.com/v1/render?key=` + rawQueryKey + `&format=png refresh=` + rawRefresh
+	out := Redact(input)
+
+	for _, secret := range []string{rawRefresh, rawQueryKey} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("Redact leaked %q in %q", secret, out)
+		}
+	}
+	if !strings.Contains(out, "format=png") {
+		t.Fatalf("Redact unexpectedly stripped non-sensitive query param: %q", out)
+	}
+}

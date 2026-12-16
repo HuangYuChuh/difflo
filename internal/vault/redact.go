@@ -44,12 +44,13 @@ var (
 	kvPairPattern = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&)]+)`)
 
 	knownTokenLiteralPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
-		regexp.MustCompile(`\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,}\b`),
-		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`),
+		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`),
+		regexp.MustCompile(`\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}\b`),
+		regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}\b`),
 		regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b`),
 		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
-		regexp.MustCompile(`\bya29\.[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bya29\.[0-9A-Za-z._-]{10,}\b`),
+		regexp.MustCompile(`\b1//[0-9A-Za-z_-]{10,}\b`),
 		regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{12,}\b`),
 		regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
 	}
@@ -127,7 +128,7 @@ func Redact(text string) string {
 
 	out = urlQueryPairPattern.ReplaceAllStringFunc(out, func(match string) string {
 		parts := urlQueryPairPattern.FindStringSubmatch(match)
-		if len(parts) < 5 || !IsSensitiveKey(parts[2]) {
+		if len(parts) < 5 || (!IsSensitiveKey(parts[2]) && !strings.EqualFold(parts[2], "key")) {
 			return match
 		}
 		return parts[1] + parts[2] + parts[3] + RedactedPlaceholder

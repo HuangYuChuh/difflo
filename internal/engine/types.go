@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 const (
@@ -216,22 +216,8 @@ func generateUniqueID(prefix string) string {
 	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixNano(), idSeq.Add(1))
 }
 
-var (
-	authSchemePattern   = regexp.MustCompile(`(?i)\b(Bearer|Basic|Token|Digest)\s+[^\s,;"']+`)
-	kvSecretPattern     = regexp.MustCompile(`(?i)(["']?)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret|token|key|cookie|password|authorization|auth|sig|signature)\b(["']?\s*[:=]\s*["']?)[^\s&;,"'}]+`)
-	jwtPattern          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`)
-	vendorSecretPattern = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|ya29\.[0-9A-Za-z._-]+|1//[0-9A-Za-z_-]{10,})`)
-)
-
 func sanitizeErrorText(msg string) string {
-	if msg == "" {
-		return ""
-	}
-	cleaned := authSchemePattern.ReplaceAllString(msg, "${1} [REDACTED]")
-	cleaned = jwtPattern.ReplaceAllString(cleaned, "[REDACTED_JWT]")
-	cleaned = vendorSecretPattern.ReplaceAllString(cleaned, "[REDACTED_TOKEN]")
-	cleaned = kvSecretPattern.ReplaceAllString(cleaned, "${1}${2}${3}[REDACTED]")
-	return cleaned
+	return vault.Redact(msg)
 }
 
 func clampProgress(progress int) int {

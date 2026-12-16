@@ -3,11 +3,11 @@ package gateway
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 var (
@@ -191,22 +191,8 @@ func JobEventFromRecord(rec *JobRecord, sequence int64) JobEvent {
 	}
 }
 
-var (
-	authSchemePattern = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._\-+/=]+`)
-	skTokenPattern    = regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{8,}\b`)
-	kvSecretPattern   = regexp.MustCompile(`(?i)(["']?\b(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|oauth[_-]?token|client[_-]?secret|password|cookie|secret|token)\b["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;"'&]+)`)
-	urlKeyQueryPattern = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|token|access_token|secret)=)([^&\s"']+)`)
-)
-
 func SanitizeMessage(msg string) string {
-	if msg == "" {
-		return ""
-	}
-	out := authSchemePattern.ReplaceAllString(msg, "$1 [REDACTED]")
-	out = skTokenPattern.ReplaceAllString(out, "sk-[REDACTED]")
-	out = kvSecretPattern.ReplaceAllString(out, "$1[REDACTED]")
-	out = urlKeyQueryPattern.ReplaceAllString(out, "$1[REDACTED]")
-	return out
+	return vault.Redact(msg)
 }
 
 func AwaitJob(ctx context.Context, svc JobService, initial *JobRecord, onEvent func(JobEvent)) (*JobRecord, error) {
