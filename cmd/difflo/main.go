@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -21,7 +22,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 )
 
-const version = app.DefaultVersion
+var version = app.DefaultVersion
 
 type serveHooks struct {
 	listen          func(network, address string) (net.Listener, error)
@@ -58,6 +59,8 @@ func run(
 		}
 		_, _ = fmt.Fprintf(stdout, "difflo %s\n", version)
 		return 0
+	case "init":
+		return runInit(args[1:], stdout, stderr)
 	case "serve":
 		return runServe(ctx, args[1:], stdout, stderr, hooks)
 	case "mcp":
@@ -110,6 +113,14 @@ func runServe(
 		return 1
 	}
 
+	if err := rt.ValidateServeAddr(rt.Addr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo serve security error: %s\n", gateway.SanitizeMessage(err.Error()))
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = rt.Close(closeCtx)
+		cancel()
+		return 1
+	}
+
 	listenFn := hooks.listen
 	if listenFn == nil {
 		listenFn = net.Listen
@@ -122,6 +133,16 @@ func runServe(
 		_ = rt.Close(closeCtx)
 		cancel()
 		return 1
+	}
+	if ln.Addr() != nil {
+		if err := rt.ValidateServeAddr(ln.Addr().String()); err != nil {
+			_ = ln.Close()
+			_, _ = fmt.Fprintf(stderr, "difflo serve security error: %s\n", gateway.SanitizeMessage(err.Error()))
+			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = rt.Close(closeCtx)
+			cancel()
+			return 1
+		}
 	}
 
 	bgCfg := rt.DefaultBackgroundConfig()
@@ -335,28 +356,33 @@ func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 }
 
 func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string) (*app.Runtime, error) {
-	trimmedCfg := strings.TrimSpace(cfgPath)
+	resolvedCfg, autoDiscovered := discoverConfigPath(cfgPath, dataDir)
 	trimmedDataDir := strings.TrimSpace(dataDir)
-	if trimmedCfg == "" && trimmedDataDir == "" {
+	if resolvedCfg == "" && trimmedDataDir == "" {
 		return app.Build(app.Config{
-			Addr:    addr,
-			Version: version,
-			DBPath:  dbPath,
+			Addr:     addr,
+			APIToken: config.ResolveAPIToken(config.Config{}),
+			Version:  version,
+			DBPath:   dbPath,
 		})
 	}
 
 	var cfg config.Config
-	if trimmedCfg != "" {
-		loaded, err := config.Load(trimmedCfg)
+	if resolvedCfg != "" {
+		loaded, err := config.Load(resolvedCfg)
 		if err != nil {
 			return nil, err
 		}
 		cfg = loaded
 	}
+	effectiveDataDir := trimmedDataDir
+	if effectiveDataDir == "" && autoDiscovered && strings.TrimSpace(cfg.DataDir) == "" {
+		effectiveDataDir = filepath.Dir(resolvedCfg)
+	}
 	return app.BuildFromConfig(ctx, cfg, app.BuildOptions{
 		Addr:    addr,
 		Version: version,
-		DataDir: trimmedDataDir,
+		DataDir: effectiveDataDir,
 		DBPath:  dbPath,
 	})
 }
@@ -365,6 +391,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Difflo - Unified gateway for AI image and video generation models.")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Usage:")
+	_, _ = fmt.Fprintln(w, "  difflo init [--data-dir dir] [--force]                                      Initialize difflo.json and master.key")
 	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]\n", app.DefaultAddr)
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
 	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")

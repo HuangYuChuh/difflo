@@ -214,8 +214,8 @@ func runAuthDelete(args []string, stdout, stderr io.Writer) int {
 
 func openAuthVault(cfgPath, dataDirFlag string) (*vault.FileVault, config.Config, string, error) {
 	var cfg config.Config
-	if trimmedCfg := strings.TrimSpace(cfgPath); trimmedCfg != "" {
-		loaded, err := config.Load(trimmedCfg)
+	if resolvedCfg, _ := discoverConfigPath(cfgPath, dataDirFlag); resolvedCfg != "" {
+		loaded, err := config.Load(resolvedCfg)
 		if err != nil {
 			return nil, config.Config{}, "", err
 		}

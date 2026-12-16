@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,12 +21,14 @@ import (
 )
 
 const (
-	DefaultListenAddr = "127.0.0.1:3426"
-	MasterKeyEnvVar   = "DIFFLO_MASTER_KEY"
-	MasterKeyFileName = "master.key"
-	VaultFileName     = "vault.enc"
-	LedgerDBFileName  = "difflo.db"
-	MasterKeyBytes    = 32
+	DefaultListenAddr     = "127.0.0.1:3426"
+	DefaultConfigFileName = "difflo.json"
+	APITokenEnvVar        = "DIFFLO_API_TOKEN"
+	MasterKeyEnvVar       = "DIFFLO_MASTER_KEY"
+	MasterKeyFileName     = "master.key"
+	VaultFileName         = "vault.enc"
+	LedgerDBFileName      = "difflo.db"
+	MasterKeyBytes        = 32
 )
 
 var (
@@ -37,6 +41,7 @@ var (
 type Config struct {
 	DataDir             string                    `json:"data_dir,omitempty"`
 	ListenAddr          string                    `json:"listen_addr,omitempty"`
+	APIToken            string                    `json:"api_token,omitempty"`
 	PublicBaseURL       string                    `json:"public_base_url,omitempty"`
 	AssetRetentionHours int                       `json:"asset_retention_hours,omitempty"`
 	AssetMaxTotalMB     int64                     `json:"asset_max_total_mb,omitempty"`
@@ -243,6 +248,7 @@ func (c *Config) normalize() {
 	if c.ListenAddr == "" {
 		c.ListenAddr = DefaultListenAddr
 	}
+	c.APIToken = strings.TrimSpace(c.APIToken)
 	c.PublicBaseURL = strings.TrimRight(strings.TrimSpace(c.PublicBaseURL), "/")
 	if c.Providers == nil {
 		c.Providers = make(map[string]ProviderConfig)
@@ -318,6 +324,40 @@ func isValidBucketKind(kind domain.BucketKind) bool {
 	default:
 		return false
 	}
+}
+
+// ResolveAPIToken resolves the active HTTP gateway bearer token, prioritizing DIFFLO_API_TOKEN over cfg.APIToken.
+func ResolveAPIToken(cfg Config) string {
+	if envVal := strings.TrimSpace(os.Getenv(APITokenEnvVar)); envVal != "" {
+		return envVal
+	}
+	return strings.TrimSpace(cfg.APIToken)
+}
+
+// IsLoopbackAddr reports whether addr targets a strict local loopback host (127.0.0.0/8, ::1, or localhost).
+func IsLoopbackAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		host = trimmed
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().IsLoopback()
+	}
+	return false
 }
 
 // ResolveVaultKey returns the 32-byte AES-256-GCM master key.

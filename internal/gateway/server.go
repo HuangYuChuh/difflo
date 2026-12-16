@@ -61,6 +61,7 @@ func WithMaxBodyBytes(limit int64) Option {
 type Server struct {
 	Addr             string
 	Version          string
+	apiToken         string
 	mux              *http.ServeMux
 	jobs             JobService
 	assets           AssetStore
@@ -116,13 +117,13 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.wrapAuth(s.mux)
 }
 
 func (s *Server) ListenAndServe() error {
 	srv := &http.Server{
 		Addr:              s.Addr,
-		Handler:           s.mux,
+		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return srv.ListenAndServe()

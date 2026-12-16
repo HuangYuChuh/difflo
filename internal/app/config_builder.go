@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,11 +23,13 @@ import (
 
 // BuildOptions 允许 CLI 覆盖配置文件中的监听地址、数据目录或数据库路径。
 type BuildOptions struct {
-	Addr          string
-	PublicBaseURL string
-	Version       string
-	DataDir       string
-	DBPath        string
+	Addr            string
+	APIToken        string
+	PublicBaseURL   string
+	Version         string
+	DataDir         string
+	DBPath          string
+	MediaHTTPClient *http.Client
 }
 
 // QuotaSyncResult 记录单个账号执行上游实时余额同步的结果。
@@ -126,14 +129,21 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		prunePolicy.MaxTotalBytes = cfg.AssetMaxTotalMB << 20
 	}
 
+	apiToken := strings.TrimSpace(opts.APIToken)
+	if apiToken == "" {
+		apiToken = config.ResolveAPIToken(cfg)
+	}
+
 	rt, err := Build(Config{
 		Addr:             addr,
+		APIToken:         apiToken,
 		PublicBaseURL:    publicBaseURL,
 		Version:          opts.Version,
 		DBPath:           dbPath,
 		AssetStore:       assetStore,
 		AssetPrunePolicy: prunePolicy,
 		PersistOutputs:   true,
+		MediaHTTPClient:  opts.MediaHTTPClient,
 		Adapters:         adapters,
 	})
 	if err != nil {
