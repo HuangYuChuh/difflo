@@ -46,6 +46,8 @@ type Config struct {
 	Clock                func() time.Time
 	CostEstimator        func(spec domain.JobSpec, decision domain.RouteDecision) float64
 	ProbeGranter         func(now time.Time, accounts []domain.AccountState) map[string]bool
+	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
+	OnHealthRecordError  func(jobID string, accountID string, err error)
 }
 
 // DefaultConfig 返回带安全超时与回退阈值的默认配置。

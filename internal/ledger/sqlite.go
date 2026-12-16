@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS accounts (
 	cooldown_until_sec INTEGER,
 	cooldown_until_nsec INTEGER,
 	requires_probe INTEGER NOT NULL,
-	cooldown_reason TEXT NOT NULL DEFAULT ''
+	cooldown_reason TEXT NOT NULL DEFAULT '',
+	health_samples INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS account_buckets (
@@ -172,7 +173,57 @@ func (l *SQLiteLedger) initialize(ctx context.Context) error {
 	if _, err := l.db.ExecContext(ctx, sqliteSchemaDDL); err != nil {
 		return fmt.Errorf("ledger: migrate sqlite schema: %w", err)
 	}
+	if err := l.ensureAccountsHealthSamplesColumn(ctx); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (l *SQLiteLedger) ensureAccountsHealthSamplesColumn(ctx context.Context) error {
+	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		rows, err := conn.QueryContext(ctx, "PRAGMA table_info(accounts);")
+		if err != nil {
+			return fmt.Errorf("ledger: inspect accounts table columns: %w", err)
+		}
+		hasHealthSamples := false
+		for rows.Next() {
+			var (
+				cid       int
+				name      string
+				colType   string
+				notNull   int
+				dfltValue sql.NullString
+				pk        int
+			)
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("ledger: scan accounts table_info: %w", err)
+			}
+			if name == "health_samples" {
+				hasHealthSamples = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("ledger: iterate accounts table_info: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("ledger: close accounts table_info cursor: %w", err)
+		}
+		if hasHealthSamples {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN health_samples INTEGER NOT NULL DEFAULT 0;"); err != nil {
+			return fmt.Errorf("ledger: migrate accounts.health_samples column: %w", err)
+		}
+		if _, err := conn.ExecContext(
+			ctx,
+			"UPDATE accounts SET health_samples = 1 WHERE health_samples = 0 AND (success_rate > 0 OR ewma_latency_ns > 0);",
+		); err != nil {
+			return fmt.Errorf("ledger: backfill accounts.health_samples: %w", err)
+		}
+		return nil
+	})
 }
 
 // Close 关闭底层 SQLite 数据库连接池。
@@ -270,4 +321,7 @@ func boolToInt(v bool) int {
 	return 0
 }
 
-var _ Ledger = (*SQLiteLedger)(nil)
+var (
+	_ Ledger         = (*SQLiteLedger)(nil)
+	_ HealthRecorder = (*SQLiteLedger)(nil)
+)

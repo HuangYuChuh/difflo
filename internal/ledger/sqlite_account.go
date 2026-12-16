@@ -92,16 +92,33 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 			}
 		}
 
-		reason := ""
-		if cloned.Health.RequiresProbe || cloned.Health.CooldownUntil != nil {
-			var existingReason string
-			err := conn.QueryRowContext(ctx, `SELECT cooldown_reason FROM accounts WHERE id = ?`, cloned.ID).Scan(&existingReason)
-			if err == nil {
-				reason = existingReason
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("ledger: query existing cooldown reason: %w", err)
-			}
+		var (
+			existingSR      float64
+			existingEWMANS  int64
+			existingSamples int64
+			existingReason  string
+			hasExisting     bool
+		)
+		err = conn.QueryRowContext(
+			ctx,
+			`SELECT success_rate, ewma_latency_ns, health_samples, cooldown_reason FROM accounts WHERE id = ?`,
+			cloned.ID,
+		).Scan(&existingSR, &existingEWMANS, &existingSamples, &existingReason)
+		if err == nil {
+			hasExisting = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("ledger: query existing account health metadata: %w", err)
 		}
+
+		reason := ""
+		if hasExisting && (cloned.Health.RequiresProbe || cloned.Health.CooldownUntil != nil) {
+			reason = existingReason
+		}
+		existingHealth := domain.HealthSnapshot{
+			SuccessRate: existingSR,
+			EWMALatency: time.Duration(existingEWMANS),
+		}
+		healthSamples := resolveUpsertHealthSamples(cloned.Health, hasExisting, existingHealth, existingSamples)
 
 		var cooldownSec, cooldownNsec sql.NullInt64
 		if cloned.Health.CooldownUntil != nil {
@@ -115,8 +132,8 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 				id, provider, alias, channel, enabled, priority,
 				active_slots, max_concurrency, capabilities_json,
 				success_rate, ewma_latency_ns, queue_depth,
-				cooldown_until_sec, cooldown_until_nsec, requires_probe, cooldown_reason
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				cooldown_until_sec, cooldown_until_nsec, requires_probe, cooldown_reason, health_samples
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				provider = excluded.provider,
 				alias = excluded.alias,
@@ -132,7 +149,8 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 				cooldown_until_sec = excluded.cooldown_until_sec,
 				cooldown_until_nsec = excluded.cooldown_until_nsec,
 				requires_probe = excluded.requires_probe,
-				cooldown_reason = excluded.cooldown_reason`,
+				cooldown_reason = excluded.cooldown_reason,
+				health_samples = excluded.health_samples`,
 			cloned.ID,
 			cloned.Provider,
 			cloned.Alias,
@@ -149,6 +167,7 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 			cooldownNsec,
 			boolToInt(cloned.Health.RequiresProbe),
 			reason,
+			healthSamples,
 		); err != nil {
 			return fmt.Errorf("ledger: upsert account row: %w", err)
 		}
@@ -241,6 +260,97 @@ func (l *SQLiteLedger) MarkCooldown(ctx context.Context, accountID string, durat
 		}
 		if affected == 0 {
 			return fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
+		}
+		return nil
+	})
+}
+
+// RecordOutcome 在单次写事务中按 EWMA（alpha=0.2）持久化更新账号健康指标，并在成功时清除半开探针要求。
+func (l *SQLiteLedger) RecordOutcome(ctx context.Context, accountID string, succeeded bool, latency time.Duration) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	clampedLatency, err := validateRecordOutcomeArgs(accountID, latency)
+	if err != nil {
+		return err
+	}
+
+	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		var (
+			prevHealth    domain.HealthSnapshot
+			ewmaNS        int64
+			cooldownSec   sql.NullInt64
+			cooldownNsec  sql.NullInt64
+			requiresProbe int
+			prevReason    string
+			prevSamples   int64
+		)
+		err := conn.QueryRowContext(
+			ctx,
+			`SELECT success_rate, ewma_latency_ns, queue_depth,
+			        cooldown_until_sec, cooldown_until_nsec, requires_probe,
+			        cooldown_reason, health_samples
+			 FROM accounts WHERE id = ?`,
+			accountID,
+		).Scan(
+			&prevHealth.SuccessRate,
+			&ewmaNS,
+			&prevHealth.QueueDepth,
+			&cooldownSec,
+			&cooldownNsec,
+			&requiresProbe,
+			&prevReason,
+			&prevSamples,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
+		}
+		if err != nil {
+			return fmt.Errorf("ledger: select account health: %w", err)
+		}
+
+		prevHealth.EWMALatency = time.Duration(ewmaNS)
+		prevHealth.RequiresProbe = requiresProbe != 0
+		if cooldownSec.Valid {
+			cd := time.Unix(cooldownSec.Int64, cooldownNsec.Int64).UTC()
+			prevHealth.CooldownUntil = &cd
+		}
+
+		nextHealth, nextSamples, nextReason := computeNextHealth(
+			normalizeTime(l.clock()),
+			prevHealth,
+			prevSamples,
+			prevReason,
+			succeeded,
+			clampedLatency,
+		)
+
+		var nextCooldownSec, nextCooldownNsec sql.NullInt64
+		if nextHealth.CooldownUntil != nil {
+			nextCooldownSec = sql.NullInt64{Int64: nextHealth.CooldownUntil.Unix(), Valid: true}
+			nextCooldownNsec = sql.NullInt64{Int64: int64(nextHealth.CooldownUntil.Nanosecond()), Valid: true}
+		}
+
+		if _, err := conn.ExecContext(
+			ctx,
+			`UPDATE accounts
+			 SET success_rate = ?, ewma_latency_ns = ?,
+			     cooldown_until_sec = ?, cooldown_until_nsec = ?,
+			     requires_probe = ?, cooldown_reason = ?, health_samples = ?
+			 WHERE id = ?`,
+			nextHealth.SuccessRate,
+			int64(nextHealth.EWMALatency),
+			nextCooldownSec,
+			nextCooldownNsec,
+			boolToInt(nextHealth.RequiresProbe),
+			nextReason,
+			nextSamples,
+			accountID,
+		); err != nil {
+			return fmt.Errorf("ledger: update account health outcome: %w", err)
 		}
 		return nil
 	})

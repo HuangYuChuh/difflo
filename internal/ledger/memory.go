@@ -15,6 +15,7 @@ import (
 type memoryAccountRecord struct {
 	state          domain.AccountState
 	cooldownReason string
+	healthSamples  int64
 }
 
 type memoryReservationRecord struct {
@@ -84,7 +85,12 @@ func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 	}
 
 	reason := ""
-	if existing, ok := l.accounts[cloned.ID]; ok {
+	var existingHealth domain.HealthSnapshot
+	var existingSamples int64
+	existing, hasExisting := l.accounts[cloned.ID]
+	if hasExisting {
+		existingHealth = existing.state.Health
+		existingSamples = existing.healthSamples
 		if cloned.Health.RequiresProbe || cloned.Health.CooldownUntil != nil {
 			reason = existing.cooldownReason
 		}
@@ -93,6 +99,7 @@ func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 	l.accounts[cloned.ID] = &memoryAccountRecord{
 		state:          cloned,
 		cooldownReason: reason,
+		healthSamples:  resolveUpsertHealthSamples(cloned.Health, hasExisting, existingHealth, existingSamples),
 	}
 	return nil
 }
@@ -376,6 +383,40 @@ func (l *MemoryLedger) MarkCooldown(ctx context.Context, accountID string, durat
 	return nil
 }
 
+// RecordOutcome 按 EWMA（alpha=0.2）更新账号成功率与成功耗时，并在成功时清除半开探针标记。
+func (l *MemoryLedger) RecordOutcome(ctx context.Context, accountID string, succeeded bool, latency time.Duration) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	clampedLatency, err := validateRecordOutcomeArgs(accountID, latency)
+	if err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	accRec, ok := l.accounts[accountID]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
+	}
+
+	nextHealth, nextSamples, nextReason := computeNextHealth(
+		normalizeTime(l.clock()),
+		accRec.state.Health,
+		accRec.healthSamples,
+		accRec.cooldownReason,
+		succeeded,
+		clampedLatency,
+	)
+	accRec.state.Health = nextHealth
+	accRec.healthSamples = nextSamples
+	accRec.cooldownReason = nextReason
+	return nil
+}
+
 // Snapshot 返回按账号 ID 排序的全部账号深拷贝快照。
 func (l *MemoryLedger) Snapshot(ctx context.Context) ([]domain.AccountState, error) {
 	if err := ctx.Err(); err != nil {
@@ -423,4 +464,7 @@ func (l *MemoryLedger) countActiveBucketReservationsLocked(accountID string, buc
 	return count
 }
 
-var _ Ledger = (*MemoryLedger)(nil)
+var (
+	_ Ledger         = (*MemoryLedger)(nil)
+	_ HealthRecorder = (*MemoryLedger)(nil)
+)
