@@ -40,6 +40,7 @@ type Config struct {
 	DBPath            string
 	Ledger            ledger.Ledger
 	AssetStore        staging.AssetStore
+	AssetPrunePolicy  staging.PrunePolicy
 	PersistOutputs    bool
 	MediaHTTPClient   *http.Client
 	Adapters          map[string]adapter.ProviderAdapter
@@ -75,9 +76,10 @@ type Runtime struct {
 
 	addrMu         sync.RWMutex
 	adaptersByName map[string]adapter.ProviderAdapter
-	Vault          vault.Vault
-	AssetStore     staging.AssetStore
-	Ledger         ledger.Ledger
+	Vault            vault.Vault
+	AssetStore       staging.AssetStore
+	AssetPrunePolicy staging.PrunePolicy
+	Ledger           ledger.Ledger
 	Engine         *engine.Engine
 	JobService     *EngineJobService
 	MCP            *mcp.Server
@@ -186,9 +188,10 @@ func Build(cfg Config) (*Runtime, error) {
 		DBPath:         reportedDBPath,
 		LedgerBackend:  backend,
 		Adapters:       adapterNames,
-		adaptersByName: cleanAdapters,
-		AssetStore:     assetStore,
-		Ledger:         activeLedger,
+		adaptersByName:   cleanAdapters,
+		AssetStore:       assetStore,
+		AssetPrunePolicy: cfg.AssetPrunePolicy,
+		Ledger:           activeLedger,
 		ledgerCloser:   closer,
 	}
 

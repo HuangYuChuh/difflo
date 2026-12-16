@@ -265,3 +265,35 @@ func TestBuildFromConfigPreservesCooldownAndProbeAcrossRestart(t *testing.T) {
 		t.Fatalf("expected preserved cooldown and requires_probe=true, got %+v", h)
 	}
 }
+
+func TestBuildFromConfigForwardsAssetPrunePolicy(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	dataDir := filepath.Join(t.TempDir(), "difflo-data")
+
+	cfg := config.Config{
+		DataDir:             dataDir,
+		ListenAddr:          "127.0.0.1:0",
+		AssetRetentionHours: 24,
+		AssetMaxTotalMB:     512,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rt, err := BuildFromConfig(ctx, cfg, BuildOptions{Version: "0.2.0-test"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(ctx) }()
+
+	bgCfg := rt.DefaultBackgroundConfig()
+	if bgCfg.AssetPruneInterval != DefaultAssetPruneInterval {
+		t.Fatalf("expected AssetPruneInterval=%v, got %v", DefaultAssetPruneInterval, bgCfg.AssetPruneInterval)
+	}
+	if bgCfg.AssetPrunePolicy.MaxAge != 24*time.Hour {
+		t.Fatalf("expected MaxAge=24h, got %v", bgCfg.AssetPrunePolicy.MaxAge)
+	}
+	if bgCfg.AssetPrunePolicy.MaxTotalBytes != 512<<20 {
+		t.Fatalf("expected MaxTotalBytes=%d, got %d", int64(512<<20), bgCfg.AssetPrunePolicy.MaxTotalBytes)
+	}
+}

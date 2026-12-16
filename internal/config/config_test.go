@@ -140,6 +140,8 @@ func TestLoadValidationErrors(t *testing.T) {
 		{name: "negative concurrency", body: `{"accounts":[{"id":"a","provider":"payg","max_concurrency":-1}]}`},
 		{name: "bad bucket kind", body: `{"accounts":[{"id":"a","provider":"payg","buckets":[{"kind":"invalid","remaining":1}]}]}`},
 		{name: "negative remaining", body: `{"accounts":[{"id":"a","provider":"payg","buckets":[{"kind":"payg_cash","remaining":-5}]}]}`},
+		{name: "negative asset_retention_hours", body: `{"asset_retention_hours":-1}`},
+		{name: "negative asset_max_total_mb", body: `{"asset_max_total_mb":-10}`},
 	}
 
 	dir := t.TempDir()

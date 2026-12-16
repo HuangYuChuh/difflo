@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
@@ -117,14 +118,23 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		publicBaseURL = strings.TrimSpace(cfg.PublicBaseURL)
 	}
 
+	var prunePolicy staging.PrunePolicy
+	if cfg.AssetRetentionHours > 0 {
+		prunePolicy.MaxAge = time.Duration(cfg.AssetRetentionHours) * time.Hour
+	}
+	if cfg.AssetMaxTotalMB > 0 {
+		prunePolicy.MaxTotalBytes = cfg.AssetMaxTotalMB << 20
+	}
+
 	rt, err := Build(Config{
-		Addr:           addr,
-		PublicBaseURL:  publicBaseURL,
-		Version:        opts.Version,
-		DBPath:         dbPath,
-		AssetStore:     assetStore,
-		PersistOutputs: true,
-		Adapters:       adapters,
+		Addr:             addr,
+		PublicBaseURL:    publicBaseURL,
+		Version:          opts.Version,
+		DBPath:           dbPath,
+		AssetStore:       assetStore,
+		AssetPrunePolicy: prunePolicy,
+		PersistOutputs:   true,
+		Adapters:         adapters,
 	})
 	if err != nil {
 		return nil, err

@@ -124,10 +124,10 @@ func runServe(
 		return 1
 	}
 
-	rt.StartBackground(ctx, app.BackgroundConfig{
-		ReclaimInterval:   *reclaimInterval,
-		QuotaSyncInterval: *quotaSyncInterval,
-	})
+	bgCfg := rt.DefaultBackgroundConfig()
+	bgCfg.ReclaimInterval = *reclaimInterval
+	bgCfg.QuotaSyncInterval = *quotaSyncInterval
+	rt.StartBackground(ctx, bgCfg)
 
 	actualAddr := ln.Addr().String()
 	errCh := make(chan error, 1)

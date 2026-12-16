@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,8 +18,34 @@ import (
 
 const (
 	defaultMediaDownloadTimeout = 45 * time.Second
+	defaultMediaRetryAttempts   = 3
+	defaultMediaRetryBaseDelay  = 300 * time.Millisecond
 	assetURLPathPrefix          = "/v1/media/assets/"
 )
+
+// MediaPersistOptions configures transient retry behavior when downloading upstream media.
+type MediaPersistOptions struct {
+	MaxAttempts int
+	Backoff     func(attempt int) time.Duration
+}
+
+func defaultMediaPersistOptions() MediaPersistOptions {
+	return MediaPersistOptions{
+		MaxAttempts: defaultMediaRetryAttempts,
+		Backoff:     defaultMediaRetryBackoff,
+	}
+}
+
+func defaultMediaRetryBackoff(attempt int) time.Duration {
+	if attempt <= 0 {
+		return 0
+	}
+	delay := defaultMediaRetryBaseDelay
+	for i := 1; i < attempt; i++ {
+		delay *= 3
+	}
+	return delay
+}
 
 // NewStagingPersister 返回一个将上游临时链接或 data URI 自动落盘到 staging.AssetStore 的持久化函数。
 // baseURLFn 动态解析对外可访问的基础地址（优先 public_base_url，否则使用当前实际监听地址）。
@@ -26,6 +53,16 @@ func NewStagingPersister(
 	store staging.AssetStore,
 	baseURLFn func() string,
 	httpClient *http.Client,
+) func(ctx context.Context, mediaURLs []string) ([]string, error) {
+	return NewStagingPersisterWithOptions(store, baseURLFn, httpClient, MediaPersistOptions{})
+}
+
+// NewStagingPersisterWithOptions 返回可配置瞬态重试策略的媒体持久化函数。
+func NewStagingPersisterWithOptions(
+	store staging.AssetStore,
+	baseURLFn func() string,
+	httpClient *http.Client,
+	opts MediaPersistOptions,
 ) func(ctx context.Context, mediaURLs []string) ([]string, error) {
 	if store == nil {
 		return nil
@@ -36,6 +73,9 @@ func NewStagingPersister(
 	}
 
 	return func(ctx context.Context, mediaURLs []string) ([]string, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		if len(mediaURLs) == 0 {
 			return nil, nil
 		}
@@ -50,7 +90,7 @@ func NewStagingPersister(
 				continue
 			}
 
-			filename, declaredCT, data, err := fetchOrDecodeMedia(ctx, client, trimmed, idx)
+			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, client, trimmed, idx, opts)
 			if err != nil {
 				return nil, fmt.Errorf("media[%d]: %s", idx, vault.Redact(err.Error()))
 			}
@@ -85,14 +125,81 @@ func isAlreadyStagedAssetURL(raw string) bool {
 	return false
 }
 
+type retryableMediaError struct {
+	err error
+}
+
+func (e *retryableMediaError) Error() string { return e.err.Error() }
+func (e *retryableMediaError) Unwrap() error { return e.err }
+
 func fetchOrDecodeMedia(
 	ctx context.Context,
 	client *http.Client,
 	rawURL string,
 	idx int,
 ) (filename string, contentType string, data []byte, err error) {
+	return fetchOrDecodeMediaWithRetry(ctx, client, rawURL, idx, defaultMediaPersistOptions())
+}
+
+func fetchOrDecodeMediaWithRetry(
+	ctx context.Context,
+	client *http.Client,
+	rawURL string,
+	idx int,
+	opts MediaPersistOptions,
+) (filename string, contentType string, data []byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
 		return decodeDataURI(rawURL, idx)
+	}
+
+	maxAttempts := opts.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMediaRetryAttempts
+	}
+	backoff := opts.Backoff
+	if backoff == nil {
+		backoff = defaultMediaRetryBackoff
+	}
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		name, ct, body, fetchErr := fetchMediaOnce(ctx, client, rawURL, idx)
+		if fetchErr == nil {
+			return name, ct, body, nil
+		}
+
+		var retryErr *retryableMediaError
+		if !errors.As(fetchErr, &retryErr) || attempt == maxAttempts {
+			if errors.As(fetchErr, &retryErr) {
+				return "", "", nil, retryErr.err
+			}
+			return "", "", nil, fetchErr
+		}
+
+		if delay := backoff(attempt); delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", "", nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+
+	return "", "", nil, fmt.Errorf("upstream download failed after %d attempts", maxAttempts)
+}
+
+func fetchMediaOnce(
+	ctx context.Context,
+	client *http.Client,
+	rawURL string,
+	idx int,
+) (filename string, contentType string, data []byte, err error) {
+	if ctx.Err() != nil {
+		return "", "", nil, ctx.Err()
 	}
 
 	parsed, err := url.Parse(rawURL)
@@ -106,18 +213,38 @@ func fetchOrDecodeMedia(
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", nil, err
+		if ctx.Err() != nil {
+			return "", "", nil, ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) {
+			return "", "", nil, err
+		}
+		return "", "", nil, &retryableMediaError{err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", "", nil, fmt.Errorf("upstream download returned HTTP %d", resp.StatusCode)
+		statusErr := fmt.Errorf("upstream download returned HTTP %d", resp.StatusCode)
+		if isTransientHTTPStatus(resp.StatusCode) {
+			return "", "", nil, &retryableMediaError{err: statusErr}
+		}
+		return "", "", nil, statusErr
+	}
+
+	if resp.ContentLength > staging.MaxVideoBytes {
+		return "", "", nil, staging.ErrAssetTooLarge
 	}
 
 	limited := io.LimitReader(resp.Body, staging.MaxVideoBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return "", "", nil, err
+		if ctx.Err() != nil {
+			return "", "", nil, ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) {
+			return "", "", nil, err
+		}
+		return "", "", nil, &retryableMediaError{err: err}
 	}
 	if int64(len(body)) > staging.MaxVideoBytes {
 		return "", "", nil, staging.ErrAssetTooLarge
@@ -128,6 +255,21 @@ func fetchOrDecodeMedia(
 		name = fmt.Sprintf("output_%d", idx)
 	}
 	return name, resp.Header.Get("Content-Type"), body, nil
+}
+
+func isTransientHTTPStatus(code int) bool {
+	switch code {
+	case http.StatusNotFound,
+		http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
