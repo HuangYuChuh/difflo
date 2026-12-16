@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/app"
+	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 )
 
@@ -62,6 +63,8 @@ func run(
 		return runMCP(ctx, args[1:], stdin, stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "quota":
+		return runQuota(ctx, args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -81,7 +84,9 @@ func runServe(
 ) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", app.DefaultAddr, "HTTP listen address")
+	addr := fs.String("addr", "", "HTTP listen address")
+	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
+	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -94,11 +99,7 @@ func runServe(
 		return 2
 	}
 
-	rt, err := app.Build(app.Config{
-		Addr:    *addr,
-		Version: version,
-		DBPath:  *dbPath,
-	})
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -165,6 +166,8 @@ func runServe(
 func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
+	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -177,10 +180,7 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		return 2
 	}
 
-	rt, err := app.Build(app.Config{
-		Version: version,
-		DBPath:  *dbPath,
-	})
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo mcp init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -206,6 +206,8 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
+	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -219,10 +221,7 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 
 	trimmedDB := strings.TrimSpace(*dbPath)
-	rt, err := app.Build(app.Config{
-		Version: version,
-		DBPath:  trimmedDB,
-	})
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, trimmedDB)
 	if err != nil {
 		backend := app.LedgerBackendMemory
 		if trimmedDB != "" {
@@ -278,12 +277,87 @@ func writeDoctorJSON(stdout io.Writer, stderr io.Writer, report app.DoctorReport
 	}
 }
 
+func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
+	fs := flag.NewFlagSet("quota", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
+	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
+	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	syncLive := fs.Bool("sync", true, "Sync live quota from supported providers before reporting")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected arguments for quota: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
+		return 2
+	}
+
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo quota init error: %s\n", gateway.SanitizeMessage(err.Error()))
+		return 1
+	}
+
+	report, qErr := rt.Quota(ctx, *syncLive)
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	closeErr := rt.Close(closeCtx)
+	cancel()
+
+	if qErr != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo quota error: %s\n", gateway.SanitizeMessage(qErr.Error()))
+		return 1
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo quota encode error: %s\n", gateway.SanitizeMessage(err.Error()))
+		return 1
+	}
+	if closeErr != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo quota close error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+		return 1
+	}
+	return 0
+}
+
+func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string) (*app.Runtime, error) {
+	trimmedCfg := strings.TrimSpace(cfgPath)
+	trimmedDataDir := strings.TrimSpace(dataDir)
+	if trimmedCfg == "" && trimmedDataDir == "" {
+		return app.Build(app.Config{
+			Addr:    addr,
+			Version: version,
+			DBPath:  dbPath,
+		})
+	}
+
+	var cfg config.Config
+	if trimmedCfg != "" {
+		loaded, err := config.Load(trimmedCfg)
+		if err != nil {
+			return nil, err
+		}
+		cfg = loaded
+	}
+	return app.BuildFromConfig(ctx, cfg, app.BuildOptions{
+		Addr:    addr,
+		Version: version,
+		DataDir: trimmedDataDir,
+		DBPath:  dbPath,
+	})
+}
+
 func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Difflo - Unified gateway for AI image and video generation models.")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Usage:")
-	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--db path]   Start HTTP gateway\n", app.DefaultAddr)
-	_, _ = fmt.Fprintln(w, "  difflo mcp [--db path]                             Start MCP server over stdio")
-	_, _ = fmt.Fprintln(w, "  difflo doctor [--db path]                          Inspect runtime readiness")
-	_, _ = fmt.Fprintln(w, "  difflo version                                     Print Difflo version")
+	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path]   Start HTTP gateway\n", app.DefaultAddr)
+	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
+	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")
+	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]     Show account quota snapshot")
+	_, _ = fmt.Fprintln(w, "  difflo version                                                              Print Difflo version")
 }

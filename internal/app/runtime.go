@@ -18,6 +18,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/mcp"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 const (
@@ -47,6 +48,8 @@ type DoctorReport struct {
 	Status        string   `json:"status"`
 	Ready         bool     `json:"ready"`
 	Version       string   `json:"version"`
+	DataDir       string   `json:"data_dir,omitempty"`
+	VaultSource   string   `json:"vault_source,omitempty"`
 	LedgerBackend string   `json:"ledger_backend"`
 	DBPath        string   `json:"db_path,omitempty"`
 	AccountCount  int      `json:"account_count"`
@@ -58,16 +61,20 @@ type DoctorReport struct {
 type Runtime struct {
 	Addr          string
 	Version       string
+	DataDir       string
+	VaultSource   string
 	DBPath        string
 	LedgerBackend string
 	Adapters      []string
 
-	Ledger     ledger.Ledger
-	Engine     *engine.Engine
-	JobService *EngineJobService
-	MCP        *mcp.Server
-	Gateway    *gateway.Server
-	HTTPServer *http.Server
+	adaptersByName map[string]adapter.ProviderAdapter
+	Vault          vault.Vault
+	Ledger         ledger.Ledger
+	Engine         *engine.Engine
+	JobService     *EngineJobService
+	MCP            *mcp.Server
+	Gateway        *gateway.Server
+	HTTPServer     *http.Server
 
 	cancelHTTPBase context.CancelFunc
 	ledgerCloser   io.Closer
@@ -186,6 +193,7 @@ func Build(cfg Config) (*Runtime, error) {
 		DBPath:         reportedDBPath,
 		LedgerBackend:  backend,
 		Adapters:       adapterNames,
+		adaptersByName: cleanAdapters,
 		Ledger:         activeLedger,
 		Engine:         eng,
 		JobService:     jobSvc,
@@ -254,6 +262,8 @@ func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
 		Status:        "ok",
 		Ready:         true,
 		Version:       r.Version,
+		DataDir:       r.DataDir,
+		VaultSource:   r.VaultSource,
 		LedgerBackend: r.LedgerBackend,
 		DBPath:        r.DBPath,
 		AccountCount:  len(accounts),

@@ -1,0 +1,271 @@
+package config
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/HuangYuChuh/difflo/internal/domain"
+)
+
+func TestLoadValidConfigAndDefaults(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "difflo.json")
+	raw := `{
+		"data_dir": "` + filepath.ToSlash(filepath.Join(dir, "data")) + `",
+		"providers": {
+			"dreamina": {
+				"binary": "/usr/local/bin/dreamina",
+				"accounts": [
+					{
+						"id": "dreamina-1",
+						"enabled": true,
+						"priority": 1,
+						"max_concurrency": 2,
+						"home_dir": "` + filepath.ToSlash(filepath.Join(dir, "homes", "d1")) + `",
+						"expected_user_id": 123456,
+						"daily_soft_limit": 20,
+						"buckets": [
+							{"kind": "monthly_sub", "remaining": 100, "known_exact": true}
+						]
+					}
+				]
+			},
+			"libtv": {
+				"enabled": false,
+				"endpoint": "https://mcp.libtv.example/mcp",
+				"accounts": [
+					{
+						"id": "libtv-1",
+						"enabled": true,
+						"priority": 2,
+						"buckets": [
+							{"kind": "daily_free", "remaining": 10}
+						]
+					}
+				]
+			}
+		},
+		"accounts": [
+			{
+				"id": "payg-1",
+				"provider": "payg",
+				"alias": "PAYG Fallback",
+				"enabled": true,
+				"priority": 10,
+				"max_concurrency": 5,
+				"base_url": "https://api.example.com",
+				"vault_key": "payg/key1",
+				"cost_per_image": 0.04,
+				"buckets": [
+					{"kind": "payg_cash", "remaining": 50.5, "known_exact": true}
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.ListenAddr != DefaultListenAddr {
+		t.Fatalf("expected default listen_addr %q, got %q", DefaultListenAddr, cfg.ListenAddr)
+	}
+	if cfg.DataDir != filepath.Clean(filepath.Join(dir, "data")) {
+		t.Fatalf("unexpected data_dir: %q", cfg.DataDir)
+	}
+	if !cfg.ProviderEnabled("dreamina") {
+		t.Fatalf("expected dreamina provider enabled")
+	}
+	if cfg.ProviderEnabled("libtv") {
+		t.Fatalf("expected libtv provider disabled")
+	}
+
+	accounts := cfg.ResolvedAccounts()
+	if len(accounts) != 3 {
+		t.Fatalf("expected 3 resolved accounts, got %d", len(accounts))
+	}
+
+	byID := make(map[string]AccountConfig, len(accounts))
+	for _, acc := range accounts {
+		byID[acc.ID] = acc
+	}
+
+	d1 := byID["dreamina-1"]
+	if d1.Provider != "dreamina" || d1.Channel != domain.ChannelOfficialCLI || d1.Alias != "dreamina-1" {
+		t.Fatalf("unexpected dreamina-1 resolved metadata: %+v", d1)
+	}
+	if !d1.Enabled || d1.ExpectedUserID != 123456 {
+		t.Fatalf("unexpected dreamina-1 flags: %+v", d1)
+	}
+	if len(d1.Buckets) != 1 || d1.Buckets[0].DailySoftLimit != 20 {
+		t.Fatalf("expected daily_soft_limit=20 propagated to bucket, got %+v", d1.Buckets)
+	}
+
+	l1 := byID["libtv-1"]
+	if l1.Channel != domain.ChannelOfficialMCP || l1.Enabled {
+		t.Fatalf("expected libtv-1 channel=official_mcp and enabled=false (provider disabled), got %+v", l1)
+	}
+
+	p1 := byID["payg-1"]
+	if p1.Channel != domain.ChannelOfficialAPI || p1.Alias != "PAYG Fallback" || p1.CostPerImage != 0.04 {
+		t.Fatalf("unexpected payg-1 resolved metadata: %+v", p1)
+	}
+}
+
+func TestLoadValidationErrors(t *testing.T) {
+	if _, err := Load("   "); !errors.Is(err, ErrInvalidConfigPath) {
+		t.Fatalf("expected ErrInvalidConfigPath, got %v", err)
+	}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "bad json", body: `{`},
+		{name: "empty id", body: `{"accounts":[{"id":"","provider":"payg"}]}`},
+		{name: "duplicate id", body: `{"accounts":[{"id":"a","provider":"payg"},{"id":"a","provider":"payg"}]}`},
+		{name: "missing provider", body: `{"accounts":[{"id":"a"}]}`},
+		{name: "bad channel", body: `{"accounts":[{"id":"a","provider":"payg","channel":"scrape"}]}`},
+		{name: "negative concurrency", body: `{"accounts":[{"id":"a","provider":"payg","max_concurrency":-1}]}`},
+		{name: "bad bucket kind", body: `{"accounts":[{"id":"a","provider":"payg","buckets":[{"kind":"invalid","remaining":1}]}]}`},
+		{name: "negative remaining", body: `{"accounts":[{"id":"a","provider":"payg","buckets":[{"kind":"payg_cash","remaining":-5}]}]}`},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write temp config: %v", err)
+			}
+			if _, err := Load(p); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+		})
+	}
+}
+
+func TestDefaultDataDir(t *testing.T) {
+	fakeHome := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", fakeHome)
+	} else {
+		t.Setenv("HOME", fakeHome)
+	}
+	got := DefaultDataDir()
+	want := filepath.Join(fakeHome, ".difflo")
+	if got != want {
+		t.Fatalf("DefaultDataDir() = %q, want %q", got, want)
+	}
+}
+
+func TestResolveVaultKeyEnvFormatsAndNoSecretLeak(t *testing.T) {
+	dir := t.TempDir()
+	rawKey := bytes.Repeat([]byte{0x42}, MasterKeyBytes)
+
+	t.Run("hex", func(t *testing.T) {
+		t.Setenv(MasterKeyEnvVar, hex.EncodeToString(rawKey))
+		got, src, err := ResolveVaultKeyWithSource(dir)
+		if err != nil {
+			t.Fatalf("ResolveVaultKeyWithSource: %v", err)
+		}
+		if !bytes.Equal(got, rawKey) {
+			t.Fatalf("decoded key mismatch")
+		}
+		if src != "env:"+MasterKeyEnvVar {
+			t.Fatalf("unexpected source %q", src)
+		}
+		if _, statErr := os.Stat(filepath.Join(dir, MasterKeyFileName)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected master.key not created when env var is set")
+		}
+	})
+
+	t.Run("base64", func(t *testing.T) {
+		t.Setenv(MasterKeyEnvVar, base64.StdEncoding.EncodeToString(rawKey))
+		got, err := ResolveVaultKey(dir)
+		if err != nil {
+			t.Fatalf("ResolveVaultKey: %v", err)
+		}
+		if !bytes.Equal(got, rawKey) {
+			t.Fatalf("decoded base64 key mismatch")
+		}
+	})
+
+	t.Run("raw 32 bytes", func(t *testing.T) {
+		secret := "0123456789abcdef0123456789abcdef"
+		t.Setenv(MasterKeyEnvVar, secret)
+		got, err := ResolveVaultKey(dir)
+		if err != nil {
+			t.Fatalf("ResolveVaultKey: %v", err)
+		}
+		if string(got) != secret {
+			t.Fatalf("raw key mismatch")
+		}
+	})
+
+	t.Run("invalid env key does not leak raw secret", func(t *testing.T) {
+		badSecret := "super-secret-too-short-value"
+		t.Setenv(MasterKeyEnvVar, badSecret)
+		_, err := ResolveVaultKey(dir)
+		if !errors.Is(err, ErrInvalidMasterKey) {
+			t.Fatalf("expected ErrInvalidMasterKey, got %v", err)
+		}
+		if strings.Contains(err.Error(), badSecret) {
+			t.Fatalf("error leaked raw secret: %v", err)
+		}
+	})
+}
+
+func TestResolveVaultKeyFilePersistenceAndPermissions(t *testing.T) {
+	t.Setenv(MasterKeyEnvVar, "")
+	dataDir := filepath.Join(t.TempDir(), "nested", "difflo-data")
+
+	k1, src1, err := ResolveVaultKeyWithSource(dataDir)
+	if err != nil {
+		t.Fatalf("first ResolveVaultKeyWithSource: %v", err)
+	}
+	if len(k1) != MasterKeyBytes {
+		t.Fatalf("expected %d-byte key, got %d", MasterKeyBytes, len(k1))
+	}
+	keyPath := filepath.Join(dataDir, MasterKeyFileName)
+	if src1 != "file:"+keyPath {
+		t.Fatalf("unexpected source %q", src1)
+	}
+
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat master.key: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on master.key, got %#o", info.Mode().Perm())
+	}
+
+	k2, err := ResolveVaultKey(dataDir)
+	if err != nil {
+		t.Fatalf("second ResolveVaultKey: %v", err)
+	}
+	if !bytes.Equal(k1, k2) {
+		t.Fatalf("expected persisted master.key to reload identical key")
+	}
+
+	badFileSecret := "corrupt-secret-material-leak-check"
+	if err := os.WriteFile(keyPath, []byte(badFileSecret), 0o600); err != nil {
+		t.Fatalf("overwrite corrupt key: %v", err)
+	}
+	if _, err := ResolveVaultKey(dataDir); !errors.Is(err, ErrInvalidMasterKey) {
+		t.Fatalf("expected ErrInvalidMasterKey for corrupt file, got %v", err)
+	} else if strings.Contains(err.Error(), badFileSecret) {
+		t.Fatalf("error leaked corrupt master.key contents: %v", err)
+	}
+}
