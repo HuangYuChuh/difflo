@@ -41,6 +41,12 @@ func newJobEntry(job Job, now time.Time, subBufSize int, cancelFn context.Cancel
 	}
 }
 
+func (e *jobEntry) id() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.job.ID
+}
+
 func (e *jobEntry) snapshot() Job {
 	e.mu.Lock()
 	defer e.mu.Unlock()
