@@ -78,6 +78,7 @@ type Runtime struct {
 
 	cancelHTTPBase context.CancelFunc
 	ledgerCloser   io.Closer
+	bg             backgroundState
 	closeOnce      sync.Once
 	closeErr       error
 }
@@ -282,6 +283,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 
 	r.closeOnce.Do(func() {
 		var errs []error
+		bgDone, bgStarted := r.cancelBackground()
 		if r.cancelHTTPBase != nil {
 			r.cancelHTTPBase()
 		}
@@ -316,7 +318,13 @@ func (r *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("close engine: %w", err))
 			}
 		}
-		if r.ledgerCloser != nil {
+		var bgDrainErr error
+		if bgStarted {
+			if bgDrainErr = r.waitBackground(ctx, bgDone); bgDrainErr != nil {
+				errs = append(errs, bgDrainErr)
+			}
+		}
+		if r.ledgerCloser != nil && bgDrainErr == nil {
 			if err := r.ledgerCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close ledger: %w", err))
 			}
