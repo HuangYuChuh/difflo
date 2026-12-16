@@ -32,6 +32,7 @@ func (c *OAuthClient) SaveTokenBundle(accountID string, bundle TokenBundle) erro
 		ClientID:      bundle.ClientID,
 		ClientSecret:  bundle.ClientSecret.Expose(),
 		TokenEndpoint: bundle.TokenEndpoint,
+		Resource:      bundle.Resource,
 		ExpiresAt:     bundle.ExpiresAt,
 	}
 	raw, err := json.Marshal(rec)
@@ -70,6 +71,7 @@ func (c *OAuthClient) LoadTokenBundle(accountID string) (TokenBundle, error) {
 		ClientID:      rec.ClientID,
 		ClientSecret:  vault.NewSecretString(rec.ClientSecret),
 		TokenEndpoint: rec.TokenEndpoint,
+		Resource:      rec.Resource,
 		ExpiresAt:     rec.ExpiresAt,
 	}, nil
 }
@@ -106,6 +108,9 @@ func (c *OAuthClient) ValidAccessToken(ctx context.Context, accountID string) (v
 	if bundle.ClientID != "" {
 		form.Set("client_id", bundle.ClientID)
 	}
+	if cleanRes := strings.TrimSpace(bundle.Resource); cleanRes != "" {
+		form.Set("resource", cleanRes)
+	}
 	if !bundle.ClientSecret.IsEmpty() {
 		form.Set("client_secret", bundle.ClientSecret.Expose())
 	}
@@ -120,6 +125,7 @@ func (c *OAuthClient) ValidAccessToken(ctx context.Context, accountID string) (v
 	if refreshed.Scope == "" {
 		refreshed.Scope = bundle.Scope
 	}
+	refreshed.Resource = bundle.Resource
 	if err := c.SaveTokenBundle(accountID, refreshed); err != nil {
 		return vault.SecretString{}, err
 	}

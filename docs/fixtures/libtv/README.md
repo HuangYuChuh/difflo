@@ -3,8 +3,9 @@
 Extracted from MuseFlow's verified production LibTV Remote HTTP MCP integration (`app/integration/ai_providers/libtv/`).
 
 ## Protocol & OAuth 2.1
+- **Endpoint**: Official Remote HTTP MCP endpoint `https://mcp.liblib.tv/mcp`.
 - **Transport**: Streamable HTTP MCP (`MCP_PROTOCOL_VERSION = "2025-03-26"`), supporting both `application/json` and `text/event-stream` JSON-RPC 2.0 responses.
-- **Auth**: OAuth 2.1 Metadata Discovery (`/.well-known/oauth-authorization-server`), Dynamic Client Registration (DCR), and PKCE S256.
+- **Auth**: MCP OAuth 2.1 Protected Resource Metadata (`/.well-known/oauth-protected-resource/mcp` / `/.well-known/oauth-protected-resource`, RFC 9728) -> Authorization Server Metadata (`/.well-known/oauth-authorization-server`, RFC 8414), Dynamic Client Registration (DCR), PKCE S256, and RFC 8707 `resource` binding (`https://mcp.liblib.tv/mcp`).
 - **Scopes**: `libtv:account:read libtv:project:read libtv:project:write libtv:media:write libtv:task:write libtv:export:write`.
 - **Quota**: Black-box (`adapter.ErrQuotaUnsupported`); track via optimistic shadow ledger + `daily_soft_limit` + quota-error circuit breaking.
 

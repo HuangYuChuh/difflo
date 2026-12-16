@@ -226,8 +226,12 @@ func buildConfiguredAdapters(
 					}, nil
 				}
 			}
+			mcpEndpoint := strings.TrimSpace(pc.Endpoint)
+			if mcpEndpoint == "" {
+				mcpEndpoint = libtv.DefaultMCPEndpointURL()
+			}
 			adapters["libtv"] = libtv.New(libtv.Config{
-				MCPEndpoint:     pc.Endpoint,
+				MCPEndpoint:     mcpEndpoint,
 				Vault:           v,
 				Accounts:        libtvAccounts,
 				ReferenceLoader: refLoader,

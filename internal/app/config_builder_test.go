@@ -8,10 +8,51 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/libtv"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
 )
+
+func TestBuildFromConfigDefaultsLibTVEndpointToOfficialRemoteMCP(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	cfg := config.Config{
+		DataDir:    filepath.Join(t.TempDir(), "difflo-data"),
+		ListenAddr: "127.0.0.1:0",
+		Providers: map[string]config.ProviderConfig{
+			"libtv": {
+				Accounts: []config.AccountConfig{
+					{
+						ID:             "libtv-main",
+						Enabled:        true,
+						MaxConcurrency: 1,
+					},
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rt, err := BuildFromConfig(ctx, cfg, BuildOptions{Version: "0.2.0-test"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig: %v", err)
+	}
+	defer func() {
+		if err := rt.Close(ctx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}()
+
+	adp, ok := rt.adaptersByName["libtv"].(*libtv.Adapter)
+	if !ok {
+		t.Fatalf("expected *libtv.Adapter registered, got %T", rt.adaptersByName["libtv"])
+	}
+	if adp.MCPEndpoint() != libtv.DefaultMCPEndpointURL() {
+		t.Fatalf("MCPEndpoint() = %q, want %q", adp.MCPEndpoint(), libtv.DefaultMCPEndpointURL())
+	}
+}
 
 func TestBuildFromConfigRegistersAllThreeOfficialAdaptersAndQuota(t *testing.T) {
 	t.Setenv(config.MasterKeyEnvVar, "")

@@ -111,13 +111,18 @@ type MCPClient struct {
 // NewMCPClient 创建 Streamable HTTP MCP 客户端。
 func NewMCPClient(endpoint string, httpClient *http.Client) *MCPClient {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+		httpClient = newDefaultHTTPClient(60 * time.Second)
 	}
 	return &MCPClient{
 		endpoint:   strings.TrimSpace(endpoint),
 		httpClient: httpClient,
 		sessions:   make(map[string]string),
 	}
+}
+
+// Endpoint 返回客户端绑定的 Remote HTTP MCP 端点 URL。
+func (c *MCPClient) Endpoint() string {
+	return c.endpoint
 }
 
 // CallTool 在严格校验工具白名单后发起 tools/call，并自动解析 JSON 或 SSE 响应。

@@ -80,11 +80,15 @@ type Adapter struct {
 func New(cfg Config) *Adapter {
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+		httpClient = newDefaultHTTPClient(60 * time.Second)
 	}
 	clock := cfg.Clock
 	if clock == nil {
 		clock = time.Now
+	}
+	mcpEndpoint := strings.TrimSpace(cfg.MCPEndpoint)
+	if mcpEndpoint == "" {
+		mcpEndpoint = DefaultMCPEndpointURL()
 	}
 	accounts := make(map[string]AccountConfig, len(cfg.Accounts))
 	for id, acc := range cfg.Accounts {
@@ -92,7 +96,7 @@ func New(cfg Config) *Adapter {
 	}
 	return &Adapter{
 		oauth:          NewOAuthClient(cfg.Vault, httpClient, clock),
-		mcp:            NewMCPClient(cfg.MCPEndpoint, httpClient),
+		mcp:            NewMCPClient(mcpEndpoint, httpClient),
 		httpClient:     httpClient,
 		accounts:       accounts,
 		refLoader:      cfg.ReferenceLoader,
@@ -105,6 +109,11 @@ func New(cfg Config) *Adapter {
 // OAuth 返回底层 OAuth 2.1 客户端，供上层执行授权发现、PKCE 与凭据绑定。
 func (a *Adapter) OAuth() *OAuthClient {
 	return a.oauth
+}
+
+// MCPEndpoint 返回当前适配器绑定的 Remote HTTP MCP 端点 URL。
+func (a *Adapter) MCPEndpoint() string {
+	return a.mcp.Endpoint()
 }
 
 func (a *Adapter) Name() string {

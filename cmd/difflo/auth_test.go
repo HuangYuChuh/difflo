@@ -640,3 +640,120 @@ func TestConcurrentAuthCommandsAndServeUsage(t *testing.T) {
 		t.Fatal("serve did not shut down cleanly with active background loops")
 	}
 }
+
+func TestDefaultLibTVEndpointAndRFC9728ResourceBinding(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+
+	wantDefault := (&url.URL{Scheme: "https", Host: "mcp.liblib.tv", Path: "/mcp"}).String()
+	if got := defaultLibTVEndpointURL(); got != wantDefault {
+		t.Fatalf("defaultLibTVEndpointURL() = %q, want %q", got, wantDefault)
+	}
+
+	var (
+		srvURL           string
+		seenExchangeRes  string
+		subpath404Hits   atomic.Int32
+		issuedAuthCode   = "code_rfc9728_7788"
+		issuedAccessTok  = "at_rfc9728_secret_1122"
+		issuedRefreshTok = "rt_rfc9728_secret_3344"
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource":              srvURL + "/mcp",
+			"authorization_servers": []string{srvURL + "/"},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                 srvURL + "/",
+			"authorization_endpoint": srvURL + "/authorize",
+			"token_endpoint":         srvURL + "/token",
+			"registration_endpoint":  srvURL + "/register",
+		})
+	})
+	mux.HandleFunc("/mcp/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		subpath404Hits.Add(1)
+		http.NotFound(w, nil)
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
+		var req libtv.DCRRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"client_id":     "dcr_public_client_9728",
+			"client_name":   req.ClientName,
+			"redirect_uris": req.RedirectURIs,
+		})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(raw))
+		seenExchangeRes = vals.Get("resource")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  issuedAccessTok,
+			"refresh_token": issuedRefreshTok,
+			"token_type":    "Bearer",
+			"scope":         libtv.DefaultScopes,
+			"expires_in":    3600,
+		})
+	})
+
+	srv, httpClient := newOfflineOAuthTestServer(t, mux)
+	srvURL = srv.URL
+	hooks := serveHooks{oauthHTTPClient: httpClient}
+	dataDir := filepath.Join(t.TempDir(), "libtv-9728")
+
+	var stdout, stderr bytes.Buffer
+	code := run(
+		context.Background(),
+		[]string{"auth", "libtv-login", "--account", "libtv-main", "--endpoint", srv.URL + "/mcp", "--data-dir", dataDir},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		hooks,
+	)
+	if code != 0 {
+		t.Fatalf("libtv-login initiate failed: code=%d stderr=%s", code, stderr.String())
+	}
+	if subpath404Hits.Load() != 0 {
+		t.Fatalf("expected 0 hits on /mcp/.well-known/oauth-authorization-server, got %d", subpath404Hits.Load())
+	}
+	var initOut libtvLoginInitOutput
+	if err := json.Unmarshal(stdout.Bytes(), &initOut); err != nil {
+		t.Fatalf("decode init JSON: %v", err)
+	}
+	parsedAuth, err := url.Parse(initOut.AuthorizeURL)
+	if err != nil {
+		t.Fatalf("parse authorize_url: %v", err)
+	}
+	if gotRes := parsedAuth.Query().Get("resource"); gotRes != srv.URL+"/mcp" {
+		t.Fatalf("expected authorize_url resource=%q, got %q", srv.URL+"/mcp", gotRes)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	cb := initOut.RedirectURI + "?code=" + url.QueryEscape(issuedAuthCode) + "&state=" + url.QueryEscape(initOut.State)
+	code = run(
+		context.Background(),
+		[]string{"auth", "libtv-login", "--account", "libtv-main", "--callback-url", cb, "--data-dir", dataDir},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		hooks,
+	)
+	if code != 0 {
+		t.Fatalf("libtv-login exchange failed: code=%d stderr=%s", code, stderr.String())
+	}
+	if seenExchangeRes != srv.URL+"/mcp" {
+		t.Fatalf("expected token exchange resource=%q, got %q", srv.URL+"/mcp", seenExchangeRes)
+	}
+}
