@@ -1,0 +1,69 @@
+# Difflo
+
+> **Difflo** is an open-source, self-hosted AI image and video generation gateway written in Go (`go 1.26.3`). Distributed as a zero-CGO single binary, it pools official creative subscriptions (Remote HTTP MCP servers with OAuth 2.1 and official vendor CLIs in isolated per-account sandboxes) alongside pay-as-you-go fallback APIs behind a unified asynchronous REST API, Server-Sent Events (SSE) stream, OpenAI-compatible image endpoint, and dual-mode Model Context Protocol (MCP) server (`stdio` and Streamable HTTP).
+
+Difflo is engineered for AI coding/design agents, creative studios, and internal media platforms (such as MuseFlow) bringing their own accounts (BYO-Account) without web scraping or reverse-engineered private web APIs.
+
+## Key Capabilities
+
+- **Official-Only Channel Pooling**: Supports `official_mcp` (OAuth 2.1 DCR + PKCE), `official_cli` (isolated per-account home/config directories), and `official_api` (pay-as-you-go fallback) across providers such as LibTV, Dreamina (即梦), Kling (可灵), and Vidu.
+- **Two-Phase Async Job State Machine**: Prevents double credit deductions by separating `preparing` (zero billing impact; safely retryable across candidate accounts) from `committed` (pinned to `(provider, account_id)` with `reconciling` timeout recovery instead of blind cross-account retries). Phases: `queued`, `preparing`, `committed`, `running`, `reconciling`, `succeeded`, `failed`, `canceled`.
+- **Credit-Aware Deterministic Smart Routing (`internal/router`)**: Pure, zero-I/O planner scoring accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) using four routing strategies:
+  - `smart_burn` (default): `daily_free` -> `monthly_sub` (ordered by burn-rate urgency `remaining / hours_until_reset`) -> `relax_free` -> `payg_cash`.
+  - `smart_value`: `relax_free` -> `daily_free` -> `monthly_sub` -> `payg_cash`.
+  - `smart_fast`: Ranks non-relax buckets by `(success_rate^2 * (60 / ewma_latency_sec)) / (1 + 0.25 * queue_depth)`.
+  - `order`: Strict operator-defined account `priority` ordering with failover.
+- **Shadow Credit Ledger (`internal/ledger`)**: `MemoryLedger` and pure-Go `modernc.org/sqlite` WAL `SQLiteLedger` tracking balances, concurrency slot locks, EWMA latency, cooldown windows, and half-open single-slot recovery probes.
+- **Encrypted Credential Vault (`internal/vault`)**: `AES-256-GCM` authenticated encryption (`MemoryVault` and atomic `0600` `FileVault` with 12-byte random GCM nonces and entry-key AAD), `SecretString` zeroing, and automatic secret redaction across logs, errors, and JSON/SSE/MCP outputs.
+
+## Documentation
+
+- [README (English)](README.md): Project overview, quick start, architecture diagram, CLI usage, and API/MCP reference.
+- [Architecture Specification](docs/architecture.md): Detailed system topology, protocol contracts, state machine transitions, shadow credit ledger model, and provider adapter contract.
+- [Repository Rules & Guardrails](AGENTS.md): Non-negotiable engineering constraints, secret hygiene rules, and package layout.
+- [LibTV Official Remote MCP Fixtures](docs/fixtures/libtv/README.md): Streamable HTTP MCP, OAuth 2.1 DCR + PKCE scopes, tool whitelist, and two-phase node lifecycle notes.
+- [Dreamina Official CLI Fixtures](docs/fixtures/dreamina/README.md): Official `dreamina` CLI stdout/stderr contract, multi-account sandbox isolation, and credit reconciliation findings.
+- [简体中文 README](README.zh-CN.md): Simplified Chinese documentation.
+- [日本語 README](README.ja.md): Japanese documentation.
+- [繁體中文 README](README.zh-TW.md): Traditional Chinese documentation.
+- [한국어 README](README.ko.md): Korean documentation.
+- [Español README](README.es.md): Spanish documentation.
+
+## CLI Reference (`cmd/difflo`)
+
+- `difflo serve [--addr 127.0.0.1:3426] [--db <sqlite-path>]`: Starts the unified HTTP server (`REST` + `SSE` + `OpenAI` + `POST /mcp`). Defaults to `127.0.0.1:3426` and in-memory ledger when `--db` is omitted.
+- `difflo mcp [--db <sqlite-path>]`: Starts the JSON-RPC 2.0 MCP server over `stdio` (`stdin`/`stdout`).
+- `difflo version`: Prints the binary version (`difflo 0.1.0-dev`).
+
+## HTTP & OpenAI-Compatible Endpoints (`internal/gateway`)
+
+- `GET /healthz`: Returns JSON service health, version, and UTC timestamp.
+- `POST /v1/media/jobs`: Submits an async `image` or `video` generation job (`202 Accepted`). Accepts `kind`, `model`, `prompt`, `aspect_ratio`, `resolution`, `duration_sec`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key` (or `Idempotency-Key` header), and `extra`.
+- `GET /v1/media/jobs/{job_id}`: Returns normalized job record (`phase`, `progress`, `provider`, `account_id`, `media_urls`, `assets`, `error`).
+- `GET /v1/media/jobs/{job_id}/events`: Streams `job.update` Server-Sent Events (`text/event-stream`) until a terminal phase is reached.
+- `POST /v1/media/jobs/{job_id}/cancel`: Cancels an in-flight job and releases its slot.
+- `POST /v1/images/generations`: OpenAI-compatible synchronous image generation endpoint (`response_format: "url"`, automatic `WIDTHxHEIGHT` to `aspect_ratio`/`resolution` mapping, plus optional `route_mode`, `allow_relax`, `reference_ids`, `idempotency_key`).
+- `POST /mcp`: Streamable HTTP MCP transport supporting JSON-RPC 2.0 requests and SSE `notifications/progress` streaming.
+
+## MCP Tools (`internal/mcp`)
+
+- `generate_image`: Synchronous image generation tool streaming MCP `notifications/progress` (`0-100`) until completion (`prompt` required; optional `model`, `aspect_ratio`, `resolution`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key`).
+- `submit_video_job`: Non-blocking video submission tool returning `job_id` immediately to avoid 60s MCP client tool timeouts (`prompt`, `model` required; optional `aspect_ratio`, `resolution`, `duration_sec`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key`).
+- `get_media_job`: Queries normalized status, `0-100` progress, output `media_urls`, and structured errors for a `job_id`.
+
+## Source Layout
+
+- `cmd/difflo/main.go`: CLI entrypoint and runtime wiring (`serve`, `mcp`, `version`).
+- `internal/domain/types.go`: Domain types (`MediaKind`, `RouteMode`, `JobPhase`, `BucketKind`, `ChannelKind`, `AccountState`, `JobSpec`, `RouteDecision`).
+- `internal/adapter/adapter.go`: Official `ProviderAdapter` contract (`Capabilities`, `Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`).
+- `internal/router/planner.go`: Deterministic route planner (`Plan`).
+- `internal/engine/`: Two-phase async job execution state machine and background reconciliation.
+- `internal/ledger/`: In-memory and pure-Go SQLite WAL shadow credit ledgers.
+- `internal/vault/`: AES-256-GCM credential vault (`MemoryVault`, `FileVault`), `SecretString`, and secret redaction.
+- `internal/gateway/`: HTTP REST, SSE, and OpenAI-compatible handlers.
+- `internal/mcp/`: Dual-mode `stdio` and Streamable HTTP MCP server.
+
+## Repository
+
+- GitHub: https://github.com/HuangYuChuh/difflo
+- Go Module: `github.com/HuangYuChuh/difflo`
