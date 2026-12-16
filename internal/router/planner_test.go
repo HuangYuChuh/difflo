@@ -145,3 +145,74 @@ func TestPlanSmartValueUsesRelaxWhenAllowed(t *testing.T) {
 		t.Fatalf("expected vidu-relax first with UseRelax=true, got %+v", plan)
 	}
 }
+
+func TestPlanFiltersByAspectRatioResolutionAndDuration(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+
+	accounts := []domain.AccountState{
+		{
+			ID:             "short-video",
+			Provider:       "kling",
+			Enabled:        true,
+			MaxConcurrency: 2,
+			Capabilities: domain.CapabilitySet{
+				MediaKinds:     []domain.MediaKind{domain.MediaVideo},
+				AspectRatios:   []string{"16:9", "9:16"},
+				Resolutions:    []string{"720p", "1080p"},
+				MaxDurationSec: 5,
+			},
+			Buckets: []domain.CreditBucket{{Kind: domain.BucketMonthlySub, Remaining: 100, KnownExact: true}},
+		},
+		{
+			ID:             "wrong-ratio",
+			Provider:       "vidu",
+			Enabled:        true,
+			MaxConcurrency: 2,
+			Capabilities: domain.CapabilitySet{
+				MediaKinds:     []domain.MediaKind{domain.MediaVideo},
+				AspectRatios:   []string{"1:1"},
+				Resolutions:    []string{"1080p"},
+				MaxDurationSec: 10,
+			},
+			Buckets: []domain.CreditBucket{{Kind: domain.BucketMonthlySub, Remaining: 100, KnownExact: true}},
+		},
+		{
+			ID:             "wrong-res",
+			Provider:       "dreamina",
+			Enabled:        true,
+			MaxConcurrency: 2,
+			Capabilities: domain.CapabilitySet{
+				MediaKinds:     []domain.MediaKind{domain.MediaVideo},
+				AspectRatios:   []string{"16:9"},
+				Resolutions:    []string{"720p"},
+				MaxDurationSec: 10,
+			},
+			Buckets: []domain.CreditBucket{{Kind: domain.BucketMonthlySub, Remaining: 100, KnownExact: true}},
+		},
+		{
+			ID:             "matching-video",
+			Provider:       "kling",
+			Enabled:        true,
+			MaxConcurrency: 2,
+			Capabilities: domain.CapabilitySet{
+				MediaKinds:     []domain.MediaKind{domain.MediaVideo},
+				AspectRatios:   []string{"16:9", "9:16"},
+				Resolutions:    []string{"720p", "1080p"},
+				MaxDurationSec: 10,
+			},
+			Buckets: []domain.CreditBucket{{Kind: domain.BucketMonthlySub, Remaining: 100, KnownExact: true}},
+		},
+	}
+
+	plan := Plan(now, domain.JobSpec{
+		Kind:        domain.MediaVideo,
+		AspectRatio: "16:9",
+		Resolution:  "1080p",
+		DurationSec: 10,
+		RouteMode:   domain.RouteSmartBurn,
+	}, accounts, nil)
+
+	if len(plan) != 1 || plan[0].AccountID != "matching-video" {
+		t.Fatalf("expected only matching-video, got %+v", plan)
+	}
+}

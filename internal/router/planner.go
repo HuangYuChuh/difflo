@@ -65,6 +65,15 @@ func supportsSpec(cap domain.CapabilitySet, spec domain.JobSpec) bool {
 	if spec.Model != "" && len(cap.Models) > 0 && !slices.Contains(cap.Models, spec.Model) {
 		return false
 	}
+	if spec.AspectRatio != "" && len(cap.AspectRatios) > 0 && !slices.Contains(cap.AspectRatios, spec.AspectRatio) {
+		return false
+	}
+	if spec.Resolution != "" && len(cap.Resolutions) > 0 && !slices.Contains(cap.Resolutions, spec.Resolution) {
+		return false
+	}
+	if cap.MaxDurationSec > 0 && spec.DurationSec > cap.MaxDurationSec {
+		return false
+	}
 	if cap.MaxReferences > 0 && len(spec.ReferenceIDs) > cap.MaxReferences {
 		return false
 	}

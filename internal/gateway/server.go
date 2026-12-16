@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 )
@@ -58,7 +59,19 @@ func (s *Server) ListenAndServe() error {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		log.Printf("difflo gateway marshal response error: %v", err)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		if _, werr := w.Write([]byte(`{"error":"internal_encode_error","message":"failed to encode response"}` + "\n")); werr != nil {
+			log.Printf("difflo gateway write fallback response error: %v", werr)
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	if _, err := w.Write(append(body, '\n')); err != nil {
+		log.Printf("difflo gateway write response error: %v", err)
+	}
 }
