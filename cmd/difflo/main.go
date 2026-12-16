@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,163 +16,274 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/HuangYuChuh/difflo/internal/adapter"
-	"github.com/HuangYuChuh/difflo/internal/engine"
+	"github.com/HuangYuChuh/difflo/internal/app"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
-	"github.com/HuangYuChuh/difflo/internal/ledger"
-	"github.com/HuangYuChuh/difflo/internal/mcp"
 )
 
-const version = "0.1.0-dev"
+const version = app.DefaultVersion
 
-type runtimeComponents struct {
-	ledgerCloser io.Closer
-	engine       *engine.Engine
-	jobService   gateway.JobService
-	mcpServer    *mcp.Server
-}
-
-func buildRuntime(dbPath string) (*runtimeComponents, error) {
-	var (
-		l      ledger.Ledger
-		closer io.Closer
-	)
-	if trimmed := strings.TrimSpace(dbPath); trimmed != "" {
-		sqlLedger, err := ledger.NewSQLiteLedger(trimmed)
-		if err != nil {
-			return nil, fmt.Errorf("init sqlite ledger: %w", err)
-		}
-		l = sqlLedger
-		closer = sqlLedger
-	} else {
-		memLedger := ledger.NewMemoryLedger()
-		l = memLedger
-		closer = memLedger
-	}
-
-	eng := engine.New(l, map[string]adapter.ProviderAdapter{}, engine.DefaultConfig())
-	jobSvc := gateway.NewEngineJobService(eng)
-	mcpSrv := mcp.NewServer(version, jobSvc)
-
-	return &runtimeComponents{
-		ledgerCloser: closer,
-		engine:       eng,
-		jobService:   jobSvc,
-		mcpServer:    mcpSrv,
-	}, nil
-}
-
-func (rc *runtimeComponents) Close(ctx context.Context) error {
-	var errs []error
-	if rc.engine != nil {
-		if err := rc.engine.Close(ctx); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if rc.ledgerCloser != nil {
-		if err := rc.ledgerCloser.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+type serveHooks struct {
+	listen      func(network, address string) (net.Listener, error)
+	onListening func(addr string)
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(2)
+	log.SetOutput(os.Stderr)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(sigCtx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, serveHooks{})
+	stop()
+	os.Exit(code)
+}
+
+func run(
+	ctx context.Context,
+	args []string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	hooks serveHooks,
+) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
 	}
 
-	switch os.Args[1] {
+	switch args[0] {
 	case "version":
-		fmt.Printf("difflo %s\n", version)
+		if len(args) > 1 {
+			_, _ = fmt.Fprintf(stderr, "unexpected arguments for version: %s\n", gateway.SanitizeMessage(strings.Join(args[1:], " ")))
+			return 2
+		}
+		_, _ = fmt.Fprintf(stdout, "difflo %s\n", version)
+		return 0
 	case "serve":
-		fs := flag.NewFlagSet("serve", flag.ExitOnError)
-		addr := fs.String("addr", "127.0.0.1:3426", "HTTP listen address")
-		dbPath := fs.String("db", "", "Optional SQLite ledger database path (defaults to in-memory ledger)")
-		_ = fs.Parse(os.Args[2:])
-
-		rt, err := buildRuntime(*dbPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "difflo init error: %v\n", err)
-			os.Exit(1)
-		}
-
-		srv := gateway.NewServer(
-			*addr,
-			version,
-			gateway.WithJobService(rt.jobService),
-			gateway.WithMCPHandler(rt.mcpServer.StreamableHTTPHandler()),
-		)
-		httpSrv := &http.Server{
-			Addr:              *addr,
-			Handler:           srv.Handler(),
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-
-		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- httpSrv.ListenAndServe()
-		}()
-
-		fmt.Printf("difflo %s listening on http://%s (REST + SSE + OpenAI + /mcp)\n", version, *addr)
-
-		select {
-		case err := <-errCh:
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				fmt.Fprintf(os.Stderr, "difflo serve error: %v\n", err)
-				_ = rt.Close(context.Background())
-				os.Exit(1)
-			}
-		case <-sigCtx.Done():
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-				fmt.Fprintf(os.Stderr, "difflo http shutdown error: %v\n", err)
-			}
-			if err := rt.Close(shutdownCtx); err != nil {
-				fmt.Fprintf(os.Stderr, "difflo runtime close error: %v\n", err)
-				os.Exit(1)
-			}
-		}
+		return runServe(ctx, args[1:], stdout, stderr, hooks)
 	case "mcp":
-		fs := flag.NewFlagSet("mcp", flag.ExitOnError)
-		dbPath := fs.String("db", "", "Optional SQLite ledger database path (defaults to in-memory ledger)")
-		_ = fs.Parse(os.Args[2:])
-
-		rt, err := buildRuntime(*dbPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "difflo init error: %v\n", err)
-			os.Exit(1)
-		}
-
-		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-
-		serveErr := rt.mcpServer.ServeStdio(sigCtx, os.Stdin, os.Stdout)
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = rt.Close(closeCtx)
-
-		if serveErr != nil && !errors.Is(serveErr, context.Canceled) {
-			fmt.Fprintf(os.Stderr, "difflo mcp stdio error: %v\n", serveErr)
-			os.Exit(1)
-		}
+		return runMCP(ctx, args[1:], stdin, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
-		printUsage()
-		os.Exit(2)
+		_, _ = fmt.Fprintf(stderr, "unknown command: %s\n", gateway.SanitizeMessage(args[0]))
+		printUsage(stderr)
+		return 2
 	}
 }
 
-func printUsage() {
-	fmt.Println("Difflo — One flow for every image and video model.")
-	fmt.Println("")
-	fmt.Println("Usage:")
-	fmt.Println("  difflo serve [--addr 127.0.0.1:3426] [--db path]   Start HTTP REST/SSE/OpenAI/MCP gateway")
-	fmt.Println("  difflo mcp [--db path]                             Start MCP server over stdio")
-	fmt.Println("  difflo version                                     Print Difflo version")
+func runServe(
+	ctx context.Context,
+	args []string,
+	stdout io.Writer,
+	stderr io.Writer,
+	hooks serveHooks,
+) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", app.DefaultAddr, "HTTP listen address")
+	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected arguments for serve: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
+		return 2
+	}
+
+	rt, err := app.Build(app.Config{
+		Addr:    *addr,
+		Version: version,
+		DBPath:  *dbPath,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", gateway.SanitizeMessage(err.Error()))
+		return 1
+	}
+
+	listenFn := hooks.listen
+	if listenFn == nil {
+		listenFn = net.Listen
+	}
+
+	ln, err := listenFn("tcp", rt.Addr)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo listen error: %s\n", gateway.SanitizeMessage(err.Error()))
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = rt.Close(closeCtx)
+		cancel()
+		return 1
+	}
+
+	actualAddr := ln.Addr().String()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- rt.Serve(ln)
+	}()
+
+	_, _ = fmt.Fprintf(stdout, "difflo %s listening on %s (REST + SSE + OpenAI + /mcp)\n", version, actualAddr)
+	if hooks.onListening != nil {
+		hooks.onListening(actualAddr)
+	}
+
+	select {
+	case serveErr := <-errCh:
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		closeErr := rt.Close(closeCtx)
+		cancel()
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			_, _ = fmt.Fprintf(stderr, "difflo serve error: %s\n", gateway.SanitizeMessage(serveErr.Error()))
+			return 1
+		}
+		if closeErr != nil {
+			_, _ = fmt.Fprintf(stderr, "difflo shutdown error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+			return 1
+		}
+		return 0
+
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		closeErr := rt.Close(shutdownCtx)
+		cancel()
+
+		serveErr := <-errCh
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			_, _ = fmt.Fprintf(stderr, "difflo serve error: %s\n", gateway.SanitizeMessage(serveErr.Error()))
+			return 1
+		}
+		if closeErr != nil {
+			_, _ = fmt.Fprintf(stderr, "difflo shutdown error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+			return 1
+		}
+		return 0
+	}
+}
+
+func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected arguments for mcp: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
+		return 2
+	}
+
+	rt, err := app.Build(app.Config{
+		Version: version,
+		DBPath:  *dbPath,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo mcp init error: %s\n", gateway.SanitizeMessage(err.Error()))
+		return 1
+	}
+
+	serveErr := rt.MCP.ServeStdio(ctx, stdin, stdout)
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	closeErr := rt.Close(closeCtx)
+	cancel()
+
+	if serveErr != nil && !errors.Is(serveErr, context.Canceled) {
+		_, _ = fmt.Fprintf(stderr, "difflo mcp stdio error: %s\n", gateway.SanitizeMessage(serveErr.Error()))
+		return 1
+	}
+	if closeErr != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo mcp close error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+		return 1
+	}
+	return 0
+}
+
+func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "unexpected arguments for doctor: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
+		return 2
+	}
+
+	trimmedDB := strings.TrimSpace(*dbPath)
+	rt, err := app.Build(app.Config{
+		Version: version,
+		DBPath:  trimmedDB,
+	})
+	if err != nil {
+		backend := app.LedgerBackendMemory
+		if trimmedDB != "" {
+			backend = app.LedgerBackendSQLite
+		}
+		cleanErr := gateway.SanitizeMessage(err.Error())
+		report := app.DoctorReport{
+			Status:        "error",
+			Ready:         false,
+			Version:       version,
+			LedgerBackend: backend,
+			DBPath:        gateway.SanitizeMessage(trimmedDB),
+			Adapters:      []string{},
+			Error:         cleanErr,
+		}
+		writeDoctorJSON(stdout, stderr, report)
+		_, _ = fmt.Fprintf(stderr, "difflo doctor error: %s\n", cleanErr)
+		return 1
+	}
+
+	report, docErr := rt.Doctor(ctx)
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	closeErr := rt.Close(closeCtx)
+	cancel()
+
+	if closeErr != nil && report.Error == "" {
+		report.Ready = false
+		report.Status = "degraded"
+		report.Error = gateway.SanitizeMessage(closeErr.Error())
+	}
+
+	writeDoctorJSON(stdout, stderr, report)
+	if docErr != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo doctor check failed: %s\n", gateway.SanitizeMessage(docErr.Error()))
+		return 1
+	}
+	if closeErr != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo doctor close error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+		return 1
+	}
+	if !report.Ready {
+		return 1
+	}
+	return 0
+}
+
+func writeDoctorJSON(stdout io.Writer, stderr io.Writer, report app.DoctorReport) {
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo doctor encode error: %s\n", gateway.SanitizeMessage(err.Error()))
+	}
+}
+
+func printUsage(w io.Writer) {
+	_, _ = fmt.Fprintln(w, "Difflo - Unified gateway for AI image and video generation models.")
+	_, _ = fmt.Fprintln(w, "")
+	_, _ = fmt.Fprintln(w, "Usage:")
+	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--db path]   Start HTTP gateway\n", app.DefaultAddr)
+	_, _ = fmt.Fprintln(w, "  difflo mcp [--db path]                             Start MCP server over stdio")
+	_, _ = fmt.Fprintln(w, "  difflo doctor [--db path]                          Inspect runtime readiness")
+	_, _ = fmt.Fprintln(w, "  difflo version                                     Print Difflo version")
 }
