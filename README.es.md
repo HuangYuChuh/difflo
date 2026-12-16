@@ -29,6 +29,7 @@
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 </div>
 
@@ -238,4 +239,4 @@ Implementadas en [`internal/mcp/tools.go`](internal/mcp/tools.go):
 
 ### Licencia
 
-Todavía no se ha publicado un archivo `LICENSE` formal de código abierto en este repositorio. Hasta que los mantenedores añadan un archivo de licencia explícito, se aplican las normas estándar de derechos de autor; abre un Issue si necesitas confirmar los términos de licencia para redistribución en producción.
+Publicado bajo la licencia [MIT License](LICENSE).

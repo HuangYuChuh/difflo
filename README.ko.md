@@ -29,6 +29,7 @@
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 </div>
 
@@ -238,4 +239,4 @@ Issue와 Pull Request를 언제나 환영합니다! 변경 사항을 제출하�
 
 ### 라이선스 (License)
 
-이 저장소에는 아직 공식 오픈소스 `LICENSE` 파일이 게시되지 않았습니다. 메인테이너가 명시적인 라이선스 파일을 추가하기 전까지는 표준 저작권 규정이 적용되므로, 프로덕션 재배포를 위한 라이선스 조건 확인이 필요한 경우 Issue를 등록해 문의해 주세요.
+[MIT License](LICENSE)에 따라 배포됩니다.

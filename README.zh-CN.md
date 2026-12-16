@@ -29,6 +29,7 @@
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 </div>
 
@@ -238,4 +239,4 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 
 ### 许可证（License）
 
-当前仓库尚未添加正式的 `LICENSE` 开源许可证文件。在维护者正式发布许可证文件前，适用默认版权保护条款；如需确认生产环境分发或商用授权细节，请通过 Issue 与维护者联系。
+本项目基于 [MIT License](LICENSE) 开源。

@@ -29,6 +29,7 @@
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 </div>
 
@@ -238,4 +239,4 @@ Issue や Pull Request を歓迎します！変更を提案する前に [`AGENTS
 
 ### ライセンス
 
-本リポジトリには現在、正式なオープンソース `LICENSE` ファイルがまだ追加されていません。メンテナによって明示的なライセンスファイルが公開されるまでは通常の著作権保護が適用されます。商用再配布などのライセンス条件を確認したい場合は Issue を作成してお問い合わせください。
+[MIT License](LICENSE) の下で公開されています。

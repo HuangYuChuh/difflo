@@ -67,3 +67,4 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 
 - GitHub: https://github.com/HuangYuChuh/difflo
 - Go Module: `github.com/HuangYuChuh/difflo`
+- License: [MIT License](LICENSE)
