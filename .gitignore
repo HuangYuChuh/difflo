@@ -1,0 +1,22 @@
+# Binaries
+/difflo
+/difflo.exe
+/bin/
+*.exe
+*.test
+*.out
+
+# Local state & secrets
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+.difflo/
+credentials/
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

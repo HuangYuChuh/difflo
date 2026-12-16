@@ -1,0 +1,60 @@
+package adapter
+
+import (
+	"context"
+	"errors"
+
+	"github.com/HuangYuChuh/difflo/internal/domain"
+)
+
+// ErrQuotaUnsupported 表示上游官方通道未提供实时余额查询接口（如 LibTV 官方 MCP）。
+var ErrQuotaUnsupported = errors.New("provider does not expose live quota endpoint")
+
+// PreparedPayload 保存准备阶段（素材转存与参数标准化）产出的可执行载荷。
+type PreparedPayload struct {
+	Provider       string
+	AccountID      string
+	UploadedAssets map[string]string
+	Params         map[string]any
+}
+
+// UpstreamReceipt 保存上游确认受理后的不可变凭据，用于账号粘性轮询与对账。
+type UpstreamReceipt struct {
+	Provider      string
+	AccountID     string
+	UpstreamJobID string
+}
+
+// UpstreamStatus 描述上游任务状态与产出的媒体地址。
+type UpstreamStatus struct {
+	Phase      domain.JobPhase
+	Progress   int
+	MediaURLs  []string
+	ErrorCode  string
+	ErrorText  string
+	CreditCost float64
+}
+
+// QuotaSnapshot 描述从上游实时读取的账号积分状态。
+type QuotaSnapshot struct {
+	AccountID string
+	Buckets   []domain.CreditBucket
+}
+
+// ProviderAdapter 定义官方 CLI / Remote MCP / 按量 API 渠道的统一契约。
+type ProviderAdapter interface {
+	Name() string
+	Channel() domain.ChannelKind
+	Capabilities() domain.CapabilitySet
+
+	// Prepare 执行参数校验与参考素材预上传；失败无扣费影响，可切换账号重试。
+	Prepare(ctx context.Context, accountID string, spec domain.JobSpec) (PreparedPayload, error)
+	// Submit 向上游正式提交任务；一旦返回 UpstreamReceipt 即进入已提交态，禁止盲目重发。
+	Submit(ctx context.Context, prepared PreparedPayload) (UpstreamReceipt, error)
+	// Poll 在原账号上查询上游任务进度。
+	Poll(ctx context.Context, receipt UpstreamReceipt) (UpstreamStatus, error)
+	// Reconcile 在提交或轮询超时时于原账号对账，防止重复扣积分。
+	Reconcile(ctx context.Context, accountID string, idempotencyKey string) (UpstreamStatus, error)
+	// Quota 查询账号实时积分；无余额接口的通道返回 ErrQuotaUnsupported。
+	Quota(ctx context.Context, accountID string) (QuotaSnapshot, error)
+}

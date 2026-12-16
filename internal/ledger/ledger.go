@@ -1,0 +1,26 @@
+package ledger
+
+import (
+	"context"
+	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/domain"
+)
+
+// Reservation 表示为一次任务预占的账号并发槽位与影子积分。
+type Reservation struct {
+	ID         string
+	AccountID  string
+	BucketKind domain.BucketKind
+	Estimated  float64
+	ReservedAt time.Time
+}
+
+// Ledger 定义影子积分账本与并发槽位锁的核心接口。
+type Ledger interface {
+	AcquireSlot(ctx context.Context, accountID string, bucket domain.BucketKind, estimatedCost float64) (Reservation, error)
+	Commit(ctx context.Context, reservationID string, actualCost float64) error
+	Release(ctx context.Context, reservationID string) error
+	MarkCooldown(ctx context.Context, accountID string, duration time.Duration, reason string) error
+	Snapshot(ctx context.Context) ([]domain.AccountState, error)
+}
