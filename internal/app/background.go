@@ -6,25 +6,41 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/staging"
 )
 
 const (
-	DefaultReclaimInterval   = 30 * time.Second
-	DefaultQuotaSyncInterval = 5 * time.Minute
-	minBackgroundDrainGrace  = 250 * time.Millisecond
+	DefaultReclaimInterval    = 30 * time.Second
+	DefaultQuotaSyncInterval  = 5 * time.Minute
+	DefaultAssetPruneInterval = 10 * time.Minute
+	minBackgroundDrainGrace   = 250 * time.Millisecond
 )
 
 type BackgroundConfig struct {
-	ReclaimInterval   time.Duration
-	QuotaSyncInterval time.Duration
-	Clock             func() time.Time
+	ReclaimInterval    time.Duration
+	QuotaSyncInterval  time.Duration
+	AssetPruneInterval time.Duration
+	AssetPrunePolicy   staging.PrunePolicy
+	Clock              func() time.Time
 }
 
 func DefaultBackgroundConfig() BackgroundConfig {
 	return BackgroundConfig{
-		ReclaimInterval:   DefaultReclaimInterval,
-		QuotaSyncInterval: DefaultQuotaSyncInterval,
+		ReclaimInterval:    DefaultReclaimInterval,
+		QuotaSyncInterval:  DefaultQuotaSyncInterval,
+		AssetPruneInterval: DefaultAssetPruneInterval,
 	}
+}
+
+// DefaultBackgroundConfig returns the default background maintenance configuration
+// populated with any AssetPrunePolicy wired into the Runtime (e.g. from BuildFromConfig).
+func (r *Runtime) DefaultBackgroundConfig() BackgroundConfig {
+	cfg := DefaultBackgroundConfig()
+	if r != nil {
+		cfg.AssetPrunePolicy = r.AssetPrunePolicy
+	}
+	return cfg
 }
 
 type backgroundState struct {
@@ -68,7 +84,10 @@ func (r *Runtime) StartBackground(ctx context.Context, cfg BackgroundConfig) {
 		}
 	}
 
-	if cfg.ReclaimInterval <= 0 && cfg.QuotaSyncInterval <= 0 {
+	pruner, canPrune := r.AssetStore.(staging.PrunableAssetStore)
+	pruneEnabled := canPrune && cfg.AssetPruneInterval > 0 && cfg.AssetPrunePolicy.Enabled()
+
+	if cfg.ReclaimInterval <= 0 && cfg.QuotaSyncInterval <= 0 && !pruneEnabled {
 		return
 	}
 
@@ -90,6 +109,9 @@ func (r *Runtime) StartBackground(ctx context.Context, cfg BackgroundConfig) {
 	if cfg.QuotaSyncInterval > 0 {
 		workerCount++
 	}
+	if pruneEnabled {
+		workerCount++
+	}
 
 	bgCtx, bgCancel := context.WithCancel(ctx)
 	genDone := make(chan struct{})
@@ -109,6 +131,9 @@ func (r *Runtime) StartBackground(ctx context.Context, cfg BackgroundConfig) {
 	}
 	if cfg.QuotaSyncInterval > 0 {
 		go r.runQuotaSyncLoop(bgCtx, cfg.QuotaSyncInterval, markWorkerDone)
+	}
+	if pruneEnabled {
+		go r.runAssetPruneLoop(bgCtx, pruner, cfg.AssetPruneInterval, cfg.AssetPrunePolicy, clock, markWorkerDone)
 	}
 }
 
@@ -144,6 +169,31 @@ func (r *Runtime) runQuotaSyncLoop(ctx context.Context, interval time.Duration, 
 				return
 			}
 			_ = r.SyncQuotas(ctx)
+		}
+	}
+}
+
+func (r *Runtime) runAssetPruneLoop(
+	ctx context.Context,
+	pruner staging.PrunableAssetStore,
+	interval time.Duration,
+	policy staging.PrunePolicy,
+	clock func() time.Time,
+	onDone func(),
+) {
+	defer onDone()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = pruner.Prune(ctx, clock(), policy)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,11 +35,13 @@ var (
 
 // Config defines the JSON configuration loaded by Difflo CLI subcommands.
 type Config struct {
-	DataDir       string                    `json:"data_dir,omitempty"`
-	ListenAddr    string                    `json:"listen_addr,omitempty"`
-	PublicBaseURL string                    `json:"public_base_url,omitempty"`
-	Providers     map[string]ProviderConfig `json:"providers,omitempty"`
-	Accounts      []AccountConfig           `json:"accounts,omitempty"`
+	DataDir             string                    `json:"data_dir,omitempty"`
+	ListenAddr          string                    `json:"listen_addr,omitempty"`
+	PublicBaseURL       string                    `json:"public_base_url,omitempty"`
+	AssetRetentionHours int                       `json:"asset_retention_hours,omitempty"`
+	AssetMaxTotalMB     int64                     `json:"asset_max_total_mb,omitempty"`
+	Providers           map[string]ProviderConfig `json:"providers,omitempty"`
+	Accounts            []AccountConfig           `json:"accounts,omitempty"`
 }
 
 // ProviderConfig configures an official provider channel and its pooled accounts.
@@ -247,6 +250,18 @@ func (c *Config) normalize() {
 }
 
 func (c Config) validate() error {
+	if c.AssetRetentionHours < 0 {
+		return fmt.Errorf("%w: asset_retention_hours must be >= 0", ErrInvalidConfig)
+	}
+	if int64(c.AssetRetentionHours) > math.MaxInt64/int64(time.Hour) {
+		return fmt.Errorf("%w: asset_retention_hours exceeds maximum duration", ErrInvalidConfig)
+	}
+	if c.AssetMaxTotalMB < 0 {
+		return fmt.Errorf("%w: asset_max_total_mb must be >= 0", ErrInvalidConfig)
+	}
+	if c.AssetMaxTotalMB > math.MaxInt64>>20 {
+		return fmt.Errorf("%w: asset_max_total_mb exceeds maximum bytes", ErrInvalidConfig)
+	}
 	seenIDs := make(map[string]struct{})
 	for _, acc := range c.ResolvedAccounts() {
 		if acc.ID == "" {

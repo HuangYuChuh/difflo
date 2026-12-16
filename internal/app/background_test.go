@@ -12,6 +12,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
+	"github.com/HuangYuChuh/difflo/internal/staging"
 )
 
 type quotaControllableAdapter struct {
@@ -259,6 +260,70 @@ func TestBackgroundDisableFlagsAndGoroutineCleanExit(t *testing.T) {
 		}
 		if !settled {
 			t.Fatalf("possible goroutine leak: baseline=%d current=%d", baseGoroutines, runtime.NumGoroutine())
+		}
+	})
+
+	t.Run("asset_prune_runs_periodically_and_exits_cleanly", func(t *testing.T) {
+		ctx := context.Background()
+		mem := ledger.NewMemoryLedger()
+		store := staging.NewMemoryAssetStore()
+		// Save two valid PNGs so total bytes exceeds MaxTotalBytes=1.
+		for i := 0; i < 2; i++ {
+			if _, err := store.Save(ctx, "a.png", staging.MimePNG, makeTestPNG(t)); err != nil {
+				t.Fatalf("store.Save: %v", err)
+			}
+		}
+
+		rt, err := Build(Config{
+			Ledger:     mem,
+			AssetStore: store,
+		})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+
+		def := DefaultBackgroundConfig()
+		if def.AssetPruneInterval != 10*time.Minute {
+			t.Fatalf("expected default AssetPruneInterval=10m, got %v", def.AssetPruneInterval)
+		}
+
+		baseGoroutines := runtime.NumGoroutine()
+		rt.StartBackground(ctx, BackgroundConfig{
+			AssetPruneInterval: 5 * time.Millisecond,
+			AssetPrunePolicy: staging.PrunePolicy{
+				MaxTotalBytes: 1, // forces all assets evicted
+			},
+		})
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			res, err := store.Prune(ctx, time.Now(), staging.PrunePolicy{})
+			if err != nil {
+				t.Fatalf("Prune inspect: %v", err)
+			}
+			if res.RemainingCount == 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		res, _ := store.Prune(ctx, time.Now(), staging.PrunePolicy{})
+		if res.RemainingCount != 0 {
+			t.Fatalf("expected background prune to evict assets, remaining=%d", res.RemainingCount)
+		}
+
+		if err := rt.Close(context.Background()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		settled := false
+		for i := 0; i < 20; i++ {
+			if runtime.NumGoroutine() <= baseGoroutines+1 {
+				settled = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !settled {
+			t.Fatalf("possible goroutine leak after asset prune close: baseline=%d current=%d", baseGoroutines, runtime.NumGoroutine())
 		}
 	})
 
