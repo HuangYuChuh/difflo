@@ -14,6 +14,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
@@ -33,8 +34,11 @@ const (
 	LedgerBackendCustom = "custom"
 )
 
+var ErrNonLoopbackRequiresAPIToken = errors.New("non-loopback listen address requires api_token or DIFFLO_API_TOKEN")
+
 type Config struct {
 	Addr              string
+	APIToken          string
 	PublicBaseURL     string
 	Version           string
 	DBPath            string
@@ -74,17 +78,17 @@ type Runtime struct {
 	LedgerBackend string
 	Adapters      []string
 
-	addrMu         sync.RWMutex
-	adaptersByName map[string]adapter.ProviderAdapter
+	addrMu           sync.RWMutex
+	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
 	AssetStore       staging.AssetStore
 	AssetPrunePolicy staging.PrunePolicy
 	Ledger           ledger.Ledger
-	Engine         *engine.Engine
-	JobService     *EngineJobService
-	MCP            *mcp.Server
-	Gateway        *gateway.Server
-	HTTPServer     *http.Server
+	Engine           *engine.Engine
+	JobService       *EngineJobService
+	MCP              *mcp.Server
+	Gateway          *gateway.Server
+	HTTPServer       *http.Server
 
 	cancelHTTPBase context.CancelFunc
 	ledgerCloser   io.Closer
@@ -182,17 +186,17 @@ func Build(cfg Config) (*Runtime, error) {
 	}
 
 	rt := &Runtime{
-		Addr:           addr,
-		PublicBaseURL:  strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
-		Version:        version,
-		DBPath:         reportedDBPath,
-		LedgerBackend:  backend,
-		Adapters:       adapterNames,
+		Addr:             addr,
+		PublicBaseURL:    strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
+		Version:          version,
+		DBPath:           reportedDBPath,
+		LedgerBackend:    backend,
+		Adapters:         adapterNames,
 		adaptersByName:   cleanAdapters,
 		AssetStore:       assetStore,
 		AssetPrunePolicy: cfg.AssetPrunePolicy,
 		Ledger:           activeLedger,
-		ledgerCloser:   closer,
+		ledgerCloser:     closer,
 	}
 
 	engineCfg := cfg.EngineConfig
@@ -204,13 +208,16 @@ func Build(cfg Config) (*Runtime, error) {
 	jobSvc := NewEngineJobService(eng)
 	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
 
-	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+4)
+	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+5)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
 		gateway.WithQuoteService(gateway.QuoteServiceFunc(activeLedger.Snapshot)),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
+	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
+		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
+	}
 	gwOpts = append(gwOpts, cfg.GatewayOptions...)
 	gwSrv := gateway.NewServer(addr, version, gwOpts...)
 
@@ -234,9 +241,32 @@ func Build(cfg Config) (*Runtime, error) {
 	return rt, nil
 }
 
+func (r *Runtime) HasAPIToken() bool {
+	return r != nil && r.Gateway != nil && r.Gateway.HasAPIToken()
+}
+
+func (r *Runtime) ValidateServeAddr(addr string) error {
+	if r == nil || r.Gateway == nil {
+		return gateway.ErrServiceUnavailable
+	}
+	target := strings.TrimSpace(addr)
+	if target == "" {
+		r.addrMu.RLock()
+		target = r.Addr
+		r.addrMu.RUnlock()
+	}
+	if !config.IsLoopbackAddr(target) && !r.HasAPIToken() {
+		return fmt.Errorf("%w: %s", ErrNonLoopbackRequiresAPIToken, gateway.SanitizeMessage(target))
+	}
+	return nil
+}
+
 func (r *Runtime) ListenAndServe() error {
 	if r == nil || r.HTTPServer == nil {
 		return gateway.ErrServiceUnavailable
+	}
+	if err := r.ValidateServeAddr(r.HTTPServer.Addr); err != nil {
+		return err
 	}
 	return r.HTTPServer.ListenAndServe()
 }

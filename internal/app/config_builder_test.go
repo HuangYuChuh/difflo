@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"math"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -295,5 +298,54 @@ func TestBuildFromConfigForwardsAssetPrunePolicy(t *testing.T) {
 	}
 	if bgCfg.AssetPrunePolicy.MaxTotalBytes != 512<<20 {
 		t.Fatalf("expected MaxTotalBytes=%d, got %d", int64(512<<20), bgCfg.AssetPrunePolicy.MaxTotalBytes)
+	}
+}
+
+func TestBuildFromConfigAPITokenAndNonLoopbackGuard(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	t.Setenv(config.APITokenEnvVar, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rtNoToken, err := BuildFromConfig(ctx, config.Config{ListenAddr: "0.0.0.0:3426"}, BuildOptions{Version: "0.1.0"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig without token: %v", err)
+	}
+	defer func() { _ = rtNoToken.Close(ctx) }()
+
+	if rtNoToken.HasAPIToken() {
+		t.Fatal("expected HasAPIToken() == false")
+	}
+	if err := rtNoToken.ValidateServeAddr("0.0.0.0:3426"); !errors.Is(err, ErrNonLoopbackRequiresAPIToken) {
+		t.Fatalf("expected ErrNonLoopbackRequiresAPIToken, got %v", err)
+	}
+	if err := rtNoToken.ValidateServeAddr("127.0.0.1:3426"); err != nil {
+		t.Fatalf("expected loopback addr allowed without token, got %v", err)
+	}
+
+	const secret = "app_config_api_token_secret_112233"
+	rtWithToken, err := BuildFromConfig(ctx, config.Config{
+		ListenAddr: "0.0.0.0:3426",
+		APIToken:   secret,
+	}, BuildOptions{Version: "0.1.0"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig with token: %v", err)
+	}
+	defer func() { _ = rtWithToken.Close(ctx) }()
+
+	if !rtWithToken.HasAPIToken() {
+		t.Fatal("expected HasAPIToken() == true")
+	}
+	if err := rtWithToken.ValidateServeAddr("0.0.0.0:3426"); err != nil {
+		t.Fatalf("expected non-loopback addr allowed when api_token is set, got %v", err)
+	}
+	doc, err := rtWithToken.Doctor(ctx)
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	rawDoc, _ := json.Marshal(doc)
+	if strings.Contains(string(rawDoc), secret) {
+		t.Fatal("DoctorReport JSON leaked api_token")
 	}
 }

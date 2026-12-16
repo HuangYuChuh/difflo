@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional existing Git tag to build and upload (leave empty for dry-run build)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.tag || 'auto' }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Vet & Race Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Race Test
+        run: go test -race -count=1 ./...
+
+  release:
+    name: Build Cross-Platform Binaries & Publish Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      - name: Build 5 Zero-CGO Release Archives & SHA256SUMS.txt
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_TAG=""
+          if [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            RELEASE_TAG="$REF_NAME"
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+              echo "::error::Invalid release tag format: $RELEASE_TAG"
+              exit 1
+            fi
+            BUILD_VERSION="${RELEASE_TAG#v}"
+          else
+            BUILD_VERSION="0.1.0-dev+${SHORT_SHA:0:7}"
+          fi
+
+          rm -rf dist build-stage
+          mkdir -p dist
+
+          targets=(
+            "linux/amd64"
+            "linux/arm64"
+            "darwin/amd64"
+            "darwin/arm64"
+            "windows/amd64"
+          )
+
+          for target in "${targets[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            BIN_NAME="difflo"
+            if [[ "$GOOS" == "windows" ]]; then
+              BIN_NAME="difflo.exe"
+            fi
+
+            STAGE_DIR="build-stage/difflo_${BUILD_VERSION}_${GOOS}_${GOARCH}"
+            mkdir -p "$STAGE_DIR"
+
+            echo "Building ${GOOS}/${GOARCH} (version=${BUILD_VERSION})..."
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath \
+              -ldflags "-s -w -X main.version=${BUILD_VERSION}" \
+              -o "${STAGE_DIR}/${BIN_NAME}" \
+              ./cmd/difflo
+
+            cp LICENSE README.md difflo.example.json "$STAGE_DIR/"
+
+            if [[ "$GOOS" == "windows" ]]; then
+              (cd "$STAGE_DIR" && zip -q -r "../../dist/difflo_${BUILD_VERSION}_${GOOS}_${GOARCH}.zip" .)
+            else
+              tar -C "$STAGE_DIR" -czf "dist/difflo_${BUILD_VERSION}_${GOOS}_${GOARCH}.tar.gz" .
+            fi
+          done
+
+          "build-stage/difflo_${BUILD_VERSION}_linux_amd64/difflo" version
+
+          (
+            cd dist
+            sha256sum difflo_* > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          else
+            RELEASE_TAG="$REF_NAME"
+          fi
+
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Invalid release tag format: $RELEASE_TAG"
+            exit 1
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* \
+              --verify-tag \
+              --generate-notes \
+              --title "Difflo ${RELEASE_TAG}"
+          fi

@@ -75,6 +75,7 @@ func (l *memPipeListener) DialContext(ctx context.Context, _, _ string) (net.Con
 }
 
 func TestCLIVersionAndDoctor(t *testing.T) {
+	setIsolatedHome(t)
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"version"}, strings.NewReader(""), &stdout, &stderr, serveHooks{})
 	if code != 0 {
@@ -115,6 +116,7 @@ func TestCLIVersionAndDoctor(t *testing.T) {
 }
 
 func TestCLIMCPStdioStdoutPurityAndArgValidation(t *testing.T) {
+	setIsolatedHome(t)
 	t.Run("jsonrpc_only_on_stdout", func(t *testing.T) {
 		input := strings.Join([]string{
 			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"cli-test","version":"1.0"}}}`,
@@ -176,6 +178,7 @@ func TestCLIMCPStdioStdoutPurityAndArgValidation(t *testing.T) {
 }
 
 func TestCLIServeHealthAndGracefulShutdown(t *testing.T) {
+	setIsolatedHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

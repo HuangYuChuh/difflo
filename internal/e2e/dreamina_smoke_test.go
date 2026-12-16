@@ -104,7 +104,10 @@ func TestDreaminaFullStackSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	rt, err := app.BuildFromConfig(ctx, loadedCfg, app.BuildOptions{Version: "0.2.0-smoke"})
+	rt, err := app.BuildFromConfig(ctx, loadedCfg, app.BuildOptions{
+		Version:         "0.2.0-smoke",
+		MediaHTTPClient: netHarness.client,
+	})
 	if err != nil {
 		t.Fatalf("app.BuildFromConfig: %v", err)
 	}

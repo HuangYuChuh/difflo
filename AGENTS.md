@@ -11,7 +11,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 5. **Pure routing core**: Keep `internal/router` deterministic and free of network/database I/O so every routing policy is exhaustively covered by fast unit tests.
 
 ## Directory Layout
-- `cmd/difflo/`: CLI entrypoint (`serve`, `mcp`, `auth`, `doctor`, `quota`, `version`).
+- `cmd/difflo/`: CLI entrypoint (`init`, `serve`, `mcp`, `auth`, `doctor`, `quota`, `version`).
 - `internal/app/`: Runtime wiring (`Build`, `BuildFromConfig`, `Runtime`, `StartBackground`, `DoctorReport`, `QuotaReport`) and `EngineJobService` bridge between `internal/engine` and `internal/gateway`, plus end-to-end integration tests.
 - `internal/config/`: JSON configuration loader, account resolution, and `master.key` / `DIFFLO_MASTER_KEY` resolution.
 - `internal/domain/`: Core types for jobs, media assets, accounts, credit buckets, capabilities, and route modes.

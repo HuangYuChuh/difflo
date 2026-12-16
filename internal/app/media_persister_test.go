@@ -41,7 +41,7 @@ type staticMediaAdapter struct {
 	cost      float64
 }
 
-func (a *staticMediaAdapter) Name() string               { return a.name }
+func (a *staticMediaAdapter) Name() string                { return a.name }
 func (a *staticMediaAdapter) Channel() domain.ChannelKind { return domain.ChannelOfficialAPI }
 func (a *staticMediaAdapter) Capabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{MediaKinds: []domain.MediaKind{domain.MediaImage}}
@@ -67,12 +67,51 @@ func (a *staticMediaAdapter) Quota(_ context.Context, _ string) (adapter.QuotaSn
 	return adapter.QuotaSnapshot{}, adapter.ErrQuotaUnsupported
 }
 
+func newOfflineOrLocalHTTPServer(t *testing.T, addr string, h http.Handler) (*httptest.Server, *memPipeListener) {
+	t.Helper()
+	if ln, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+		srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: h}}
+		srv.Start()
+		t.Cleanup(srv.Close)
+		return srv, nil
+	}
+	pl := newMemPipeListener(addr)
+	srv := &httptest.Server{Listener: pl, Config: &http.Server{Handler: h}}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv, pl
+}
+
 func TestPersistOutputsEndToEndSurvivesUpstreamShutdown(t *testing.T) {
 	pngBytes := makeTestPNG(t)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream, upPipe := newOfflineOrLocalHTTPServer(t, "127.0.0.1:46001", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write(pngBytes)
 	}))
+
+	var ln net.Listener
+	var rtPipe *memPipeListener
+	if tcpLn, err := net.Listen("tcp", "127.0.0.1:0"); err == nil {
+		ln = tcpLn
+	} else {
+		rtPipe = newMemPipeListener("127.0.0.1:46002")
+		ln = rtPipe
+	}
+
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if upPipe != nil && addr == "127.0.0.1:46001" {
+				return upPipe.DialContext(ctx, network, addr)
+			}
+			if rtPipe != nil && addr == "127.0.0.1:46002" {
+				return rtPipe.DialContext(ctx, network, addr)
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	httpClient := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 
 	memLedger := ledger.NewMemoryLedger()
 	if err := memLedger.UpsertAccount(context.Background(), domain.AccountState{
@@ -90,10 +129,11 @@ func TestPersistOutputsEndToEndSurvivesUpstreamShutdown(t *testing.T) {
 	engCfg.PollInterval = 10 * time.Millisecond
 
 	rt, err := Build(Config{
-		Addr:           "127.0.0.1:0",
-		Ledger:         memLedger,
-		AssetStore:     staging.NewMemoryAssetStore(),
-		PersistOutputs: true,
+		Addr:            "127.0.0.1:0",
+		Ledger:          memLedger,
+		AssetStore:      staging.NewMemoryAssetStore(),
+		PersistOutputs:  true,
+		MediaHTTPClient: httpClient,
 		Adapters: map[string]adapter.ProviderAdapter{
 			"stub": &staticMediaAdapter{name: "stub", mediaURLs: []string{upstream.URL + "/temp-signed.png?x-expires=1"}, cost: 6},
 		},
@@ -104,10 +144,6 @@ func TestPersistOutputsEndToEndSurvivesUpstreamShutdown(t *testing.T) {
 	}
 	defer func() { _ = rt.Close(context.Background()) }()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
 	go func() { _ = rt.Serve(ln) }()
 
 	// Wait briefly for Serve to bind rt.Addr.
@@ -147,7 +183,7 @@ func TestPersistOutputsEndToEndSurvivesUpstreamShutdown(t *testing.T) {
 	// Shut down upstream server to prove Difflo's persisted URL stays downloadable independently.
 	upstream.Close()
 
-	resp, err := http.Get(stableURL)
+	resp, err := httpClient.Get(stableURL)
 	if err != nil {
 		t.Fatalf("GET persisted asset URL %q: %v", stableURL, err)
 	}
@@ -187,10 +223,15 @@ func TestStagingPersisterDataURIAndPublicBaseURL(t *testing.T) {
 }
 
 func TestPersistFailureFailsLoudlyAndCommitsLedger(t *testing.T) {
-	badUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	badUpstream, badPipe := newOfflineOrLocalHTTPServer(t, "127.0.0.1:46003", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
-	defer badUpstream.Close()
+	var httpClient *http.Client
+	if badPipe != nil {
+		tr := &http.Transport{DialContext: badPipe.DialContext}
+		defer tr.CloseIdleConnections()
+		httpClient = &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	}
 
 	memLedger := ledger.NewMemoryLedger()
 	if err := memLedger.UpsertAccount(context.Background(), domain.AccountState{
@@ -208,10 +249,11 @@ func TestPersistFailureFailsLoudlyAndCommitsLedger(t *testing.T) {
 	engCfg.PollInterval = 10 * time.Millisecond
 
 	rt, err := Build(Config{
-		Addr:           "127.0.0.1:0",
-		Ledger:         memLedger,
-		AssetStore:     staging.NewMemoryAssetStore(),
-		PersistOutputs: true,
+		Addr:            "127.0.0.1:0",
+		Ledger:          memLedger,
+		AssetStore:      staging.NewMemoryAssetStore(),
+		PersistOutputs:  true,
+		MediaHTTPClient: httpClient,
 		Adapters: map[string]adapter.ProviderAdapter{
 			"stub": &staticMediaAdapter{name: "stub", mediaURLs: []string{badUpstream.URL + "/broken.png"}, cost: 10},
 		},

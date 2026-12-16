@@ -1,0 +1,78 @@
+{
+  "data_dir": "",
+  "listen_addr": "127.0.0.1:3426",
+  "api_token": "",
+  "public_base_url": "",
+  "asset_retention_hours": 0,
+  "asset_max_total_mb": 0,
+  "providers": {
+    "dreamina": {
+      "channel": "official_cli",
+      "binary": "dreamina",
+      "accounts": [
+        {
+          "id": "dreamina-example",
+          "alias": "Dreamina Official CLI Example",
+          "enabled": false,
+          "priority": 1,
+          "max_concurrency": 2,
+          "home_dir": "/path/to/difflo-data/accounts/dreamina-example",
+          "daily_soft_limit": 20,
+          "buckets": [
+            {
+              "kind": "monthly_sub",
+              "remaining": 0,
+              "known_exact": false,
+              "daily_soft_limit": 20
+            }
+          ]
+        }
+      ]
+    },
+    "libtv": {
+      "channel": "official_mcp",
+      "endpoint": "https://mcp.libtv.example/mcp",
+      "accounts": [
+        {
+          "id": "libtv-example",
+          "alias": "LibTV Official Remote MCP Example",
+          "enabled": false,
+          "priority": 2,
+          "max_concurrency": 2,
+          "project_prefix": "difflo",
+          "daily_soft_limit": 50,
+          "buckets": [
+            {
+              "kind": "monthly_sub",
+              "remaining": 0,
+              "known_exact": false,
+              "daily_soft_limit": 50
+            }
+          ]
+        }
+      ]
+    },
+    "payg": {
+      "channel": "official_api",
+      "endpoint": "https://api.openai.example",
+      "accounts": [
+        {
+          "id": "payg-example",
+          "alias": "Pay-As-You-Go API Fallback Example",
+          "enabled": false,
+          "priority": 10,
+          "max_concurrency": 4,
+          "vault_key": "payg/default",
+          "cost_per_image": 0.04,
+          "buckets": [
+            {
+              "kind": "payg_cash",
+              "remaining": 0,
+              "known_exact": true
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

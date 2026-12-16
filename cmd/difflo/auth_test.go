@@ -76,6 +76,7 @@ func openDataDirVault(t *testing.T, dataDir string) *vault.FileVault {
 }
 
 func TestAuthSetKeyListDeleteAndSecretHygiene(t *testing.T) {
+	setIsolatedHome(t)
 	t.Setenv(config.MasterKeyEnvVar, "")
 	dataDir := filepath.Join(t.TempDir(), "difflo-auth-data")
 	envSecret := "sk-live-super-secret-env-key-99887766"
@@ -214,6 +215,7 @@ func TestAuthSetKeyListDeleteAndSecretHygiene(t *testing.T) {
 }
 
 func TestAuthLibTVLoginOAuth21DCRPKCEAndEncryptedPersistence(t *testing.T) {
+	setIsolatedHome(t)
 	t.Setenv(config.MasterKeyEnvVar, "")
 
 	dcrClientSecret := "dcr_client_secret_confidential_9012"
@@ -537,6 +539,7 @@ func TestAuthLibTVLoginOAuth21DCRPKCEAndEncryptedPersistence(t *testing.T) {
 }
 
 func TestConcurrentAuthCommandsAndServeUsage(t *testing.T) {
+	setIsolatedHome(t)
 	t.Setenv(config.MasterKeyEnvVar, "")
 
 	var helpOut, helpErr bytes.Buffer

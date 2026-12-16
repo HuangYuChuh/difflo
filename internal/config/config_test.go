@@ -271,3 +271,69 @@ func TestResolveVaultKeyFilePersistenceAndPermissions(t *testing.T) {
 		t.Fatalf("error leaked corrupt master.key contents: %v", err)
 	}
 }
+
+func TestIsLoopbackAddrAndResolveAPIToken(t *testing.T) {
+	loopbackCases := []struct {
+		addr string
+		want bool
+	}{
+		{addr: "127.0.0.1:3426", want: true},
+		{addr: "127.0.0.1", want: true},
+		{addr: "127.25.88.9:8080", want: true},
+		{addr: "localhost:3426", want: true},
+		{addr: "LOCALHOST:3426", want: true},
+		{addr: "localhost", want: true},
+		{addr: "[::1]:3426", want: true},
+		{addr: "::1", want: true},
+		{addr: "[::1]", want: true},
+		{addr: "[::ffff:127.0.0.1]:3426", want: true},
+		{addr: "0.0.0.0:3426", want: false},
+		{addr: "0.0.0.0", want: false},
+		{addr: "[::]:3426", want: false},
+		{addr: "::", want: false},
+		{addr: ":3426", want: false},
+		{addr: "", want: false},
+		{addr: "   ", want: false},
+		{addr: "192.168.1.10:3426", want: false},
+		{addr: "10.0.0.8:3426", want: false},
+		{addr: "example.com:3426", want: false},
+	}
+
+	for _, tc := range loopbackCases {
+		if got := IsLoopbackAddr(tc.addr); got != tc.want {
+			t.Fatalf("IsLoopbackAddr(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+
+	t.Setenv(APITokenEnvVar, "")
+	if got := ResolveAPIToken(Config{}); got != "" {
+		t.Fatalf("expected empty token, got %q", got)
+	}
+	if got := ResolveAPIToken(Config{APIToken: "  cfg-token-123  "}); got != "cfg-token-123" {
+		t.Fatalf("expected cfg token, got %q", got)
+	}
+
+	t.Setenv(APITokenEnvVar, "  env-override-token-456  ")
+	if got := ResolveAPIToken(Config{APIToken: "cfg-token-123"}); got != "env-override-token-456" {
+		t.Fatalf("expected DIFFLO_API_TOKEN to take precedence, got %q", got)
+	}
+}
+
+func TestLoadRepositoryExampleConfig(t *testing.T) {
+	examplePath := filepath.Join("..", "..", "difflo.example.json")
+	cfg, err := Load(examplePath)
+	if err != nil {
+		t.Fatalf("Load(%q) failed: %v", examplePath, err)
+	}
+	if cfg.ListenAddr != DefaultListenAddr {
+		t.Fatalf("expected listen_addr=%q, got %q", DefaultListenAddr, cfg.ListenAddr)
+	}
+	for _, prov := range []string{"dreamina", "libtv", "payg"} {
+		if _, ok := cfg.Providers[prov]; !ok {
+			t.Fatalf("expected provider %q in difflo.example.json", prov)
+		}
+	}
+	if len(cfg.ResolvedAccounts()) != 3 {
+		t.Fatalf("expected 3 example accounts in difflo.example.json, got %d", len(cfg.ResolvedAccounts()))
+	}
+}
