@@ -18,6 +18,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/mcp"
+	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -37,6 +38,7 @@ type Config struct {
 	Version           string
 	DBPath            string
 	Ledger            ledger.Ledger
+	AssetStore        staging.AssetStore
 	Adapters          map[string]adapter.ProviderAdapter
 	EngineConfig      engine.Config
 	GatewayOptions    []gateway.Option
@@ -69,6 +71,7 @@ type Runtime struct {
 
 	adaptersByName map[string]adapter.ProviderAdapter
 	Vault          vault.Vault
+	AssetStore     staging.AssetStore
 	Ledger         ledger.Ledger
 	Engine         *engine.Engine
 	JobService     *EngineJobService
@@ -166,13 +169,20 @@ func Build(cfg Config) (*Runtime, error) {
 	}
 	slices.Sort(adapterNames)
 
+	assetStore := cfg.AssetStore
+	if assetStore == nil {
+		assetStore = staging.NewMemoryAssetStore()
+	}
+
 	eng := engine.New(activeLedger, cleanAdapters, cfg.EngineConfig)
 	jobSvc := NewEngineJobService(eng)
 	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
 
-	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+2)
+	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+4)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
+		gateway.WithAssetStore(assetStore),
+		gateway.WithQuoteService(gateway.QuoteServiceFunc(activeLedger.Snapshot)),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
 	gwOpts = append(gwOpts, cfg.GatewayOptions...)
@@ -195,6 +205,7 @@ func Build(cfg Config) (*Runtime, error) {
 		LedgerBackend:  backend,
 		Adapters:       adapterNames,
 		adaptersByName: cleanAdapters,
+		AssetStore:     assetStore,
 		Ledger:         activeLedger,
 		Engine:         eng,
 		JobService:     jobSvc,

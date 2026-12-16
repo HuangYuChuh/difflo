@@ -15,6 +15,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
+	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -96,14 +97,26 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		vaultSource = "memory"
 	}
 
+	var assetStore staging.AssetStore
+	if dataDir != "" {
+		fs, err := staging.NewFileAssetStore(filepath.Join(dataDir, "assets"))
+		if err != nil {
+			return nil, fmt.Errorf("init asset store: %w", err)
+		}
+		assetStore = fs
+	} else {
+		assetStore = staging.NewMemoryAssetStore()
+	}
+
 	resolvedAccounts := cfg.ResolvedAccounts()
-	adapters := buildConfiguredAdapters(cfg, resolvedAccounts, v)
+	adapters := buildConfiguredAdapters(cfg, resolvedAccounts, v, assetStore)
 
 	rt, err := Build(Config{
-		Addr:     addr,
-		Version:  opts.Version,
-		DBPath:   dbPath,
-		Adapters: adapters,
+		Addr:       addr,
+		Version:    opts.Version,
+		DBPath:     dbPath,
+		AssetStore: assetStore,
+		Adapters:   adapters,
 	})
 	if err != nil {
 		return nil, err
@@ -129,6 +142,7 @@ func buildConfiguredAdapters(
 	cfg config.Config,
 	accounts []config.AccountConfig,
 	v vault.Vault,
+	assetStore staging.AssetStore,
 ) map[string]adapter.ProviderAdapter {
 	adapters := make(map[string]adapter.ProviderAdapter)
 
@@ -178,10 +192,25 @@ func buildConfiguredAdapters(
 
 	if pc, hasLibTV := cfg.Providers["libtv"]; (hasLibTV && pc.IsEnabled()) || len(libtvAccounts) > 0 {
 		if cfg.ProviderEnabled("libtv") {
+			var refLoader libtv.ReferenceLoader
+			if assetStore != nil {
+				refLoader = func(ctx context.Context, refID string) (libtv.ReferenceAsset, error) {
+					loaded, err := assetStore.Load(ctx, refID)
+					if err != nil {
+						return libtv.ReferenceAsset{}, err
+					}
+					return libtv.ReferenceAsset{
+						Filename:    loaded.Meta.Filename,
+						ContentType: loaded.Meta.MimeType,
+						Data:        loaded.Data,
+					}, nil
+				}
+			}
 			adapters["libtv"] = libtv.New(libtv.Config{
-				MCPEndpoint: pc.Endpoint,
-				Vault:       v,
-				Accounts:    libtvAccounts,
+				MCPEndpoint:     pc.Endpoint,
+				Vault:           v,
+				Accounts:        libtvAccounts,
+				ReferenceLoader: refLoader,
 			})
 		}
 	}
