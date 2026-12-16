@@ -63,10 +63,13 @@ type Server struct {
 	Version          string
 	mux              *http.ServeMux
 	jobs             JobService
+	assets           AssetStore
+	quotes           QuoteService
 	mcpHandler       http.Handler
 	syncImageTimeout time.Duration
 	sseHeartbeat     time.Duration
 	maxBodyBytes     int64
+	nowFn            func() time.Time
 }
 
 func NewServer(addr, version string, opts ...Option) *Server {
@@ -77,6 +80,7 @@ func NewServer(addr, version string, opts ...Option) *Server {
 		syncImageTimeout: defaultSyncImageTimeout,
 		sseHeartbeat:     defaultSSEHeartbeat,
 		maxBodyBytes:     defaultMaxBodyBytes,
+		nowFn:            time.Now,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -87,8 +91,17 @@ func NewServer(addr, version string, opts ...Option) *Server {
 	return s
 }
 
+func (s *Server) nowUTC() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("POST /v1/media/assets", s.handleUploadAsset)
+	s.mux.HandleFunc("POST /v1/media/quote", s.handleQuoteMedia)
 	s.mux.HandleFunc("POST /v1/media/jobs", s.handleCreateJob)
 	s.mux.HandleFunc("GET /v1/media/jobs/{job_id}", s.handleGetJob)
 	s.mux.HandleFunc("GET /v1/media/jobs/{job_id}/events", s.handleJobEvents)
@@ -118,7 +131,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 		"status":  "ok",
 		"service": "difflo",
 		"version": s.Version,
-		"time":    time.Now().UTC().Format(time.RFC3339),
+		"time":    s.nowUTC().Format(time.RFC3339),
 	})
 }
 
@@ -142,55 +155,9 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req createJobRequest
-	if err := decodeJSONBody(w, r, s.maxBodyBytes, &req, true); err != nil {
-		writeDecodeError(w, err)
+	spec, ok := parseAndValidateJobSpec(w, r, s.maxBodyBytes)
+	if !ok {
 		return
-	}
-
-	if !IsValidMediaKind(req.Kind) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "kind must be 'image' or 'video'")
-		return
-	}
-	if strings.TrimSpace(req.Prompt) == "" {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "prompt is required")
-		return
-	}
-	model := strings.TrimSpace(req.Model)
-	if model == "" {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "model is required")
-		return
-	}
-	if req.DurationSec < 0 {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "duration_sec cannot be negative")
-		return
-	}
-
-	routeMode := req.RouteMode
-	if routeMode == "" {
-		routeMode = domain.RouteSmartBurn
-	} else if !IsValidRouteMode(routeMode) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "route_mode must be one of smart_burn, smart_value, smart_fast, order")
-		return
-	}
-
-	idempKey := strings.TrimSpace(req.IdempotencyKey)
-	if idempKey == "" {
-		idempKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	}
-
-	spec := domain.JobSpec{
-		IdempotencyKey: idempKey,
-		Kind:           req.Kind,
-		Model:          model,
-		Prompt:         req.Prompt,
-		AspectRatio:    strings.TrimSpace(req.AspectRatio),
-		Resolution:     strings.TrimSpace(req.Resolution),
-		DurationSec:    req.DurationSec,
-		ReferenceIDs:   req.ReferenceIDs,
-		RouteMode:      routeMode,
-		AllowRelax:     req.AllowRelax,
-		Extra:          req.Extra,
 	}
 
 	rec, err := s.jobs.SubmitJob(r.Context(), spec)
@@ -211,7 +178,7 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		clean.Model = spec.Model
 	}
 	if clean.CreatedAt.IsZero() {
-		clean.CreatedAt = time.Now().UTC()
+		clean.CreatedAt = s.nowUTC()
 	}
 	if clean.UpdatedAt.IsZero() {
 		clean.UpdatedAt = clean.CreatedAt
@@ -476,47 +443,6 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		log.Printf("difflo gateway internal service error: %s", SanitizeMessage(err.Error()))
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 	}
-}
-
-var errPayloadTooLarge = errors.New("request body exceeds maximum allowed size")
-
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any, disallowUnknown bool) error {
-	if r.Body == nil {
-		return fmt.Errorf("%w: empty request body", ErrInvalidRequest)
-	}
-	limited := http.MaxBytesReader(w, r.Body, maxBytes)
-	defer func() {
-		_ = limited.Close()
-	}()
-
-	dec := json.NewDecoder(limited)
-	if disallowUnknown {
-		dec.DisallowUnknownFields()
-	}
-	if err := dec.Decode(dst); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return errPayloadTooLarge
-		}
-		return fmt.Errorf("%w: %v", ErrInvalidRequest, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return errPayloadTooLarge
-		}
-		return fmt.Errorf("%w: unexpected trailing JSON data", ErrInvalidRequest)
-	}
-	return nil
-}
-
-func writeDecodeError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errPayloadTooLarge) {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, "request_too_large", err.Error())
-		return
-	}
-	writeAPIError(w, http.StatusBadRequest, "invalid_json", err.Error())
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
