@@ -1,0 +1,48 @@
+{
+  "result_allowed_hosts": ["libtv-res.liblib.art"],
+  "idempotency_key_regex": "^[A-Za-z0-9._:-]{8,255}$",
+  "models": {
+    "gemini-3-pro-image-preview": {
+      "libtv_model": "nebula-ultra",
+      "family": "nebula",
+      "tier_key": "quality",
+      "search_key": "searchable",
+      "resolutions": ["2K", "4K"],
+      "ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "3:2", "2:3"],
+      "expected_count": 1
+    },
+    "gemini-3.1-flash-image-preview": {
+      "libtv_model": "nebula-2-flash",
+      "family": "nebula",
+      "tier_key": "quality",
+      "search_key": "search_enabled",
+      "resolutions": ["1K", "2K", "4K"],
+      "ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "3:2", "2:3"],
+      "expected_count": 1
+    },
+    "gpt-image-2": {
+      "libtv_model": "lib-image-2",
+      "family": "lib",
+      "tier_key": "resolution",
+      "resolutions": ["1K", "2K", "4K"],
+      "ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "9:21", "3:2", "2:3"],
+      "expected_count": 1
+    },
+    "doubao-seedream-5-5": {
+      "libtv_model": "doubao-seedream-5-5",
+      "family": "seedream",
+      "resolutions": ["1K", "2K"],
+      "ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "3:2", "2:3"],
+      "quality_override": "2K",
+      "expected_count": 1
+    },
+    "midjourney-v8.2": {
+      "libtv_model": "mj-v8.2",
+      "family": "midjourney",
+      "resolutions": ["1K", "2K", "4K", "any"],
+      "ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"],
+      "quality_override": "auto",
+      "expected_count": 4
+    }
+  }
+}

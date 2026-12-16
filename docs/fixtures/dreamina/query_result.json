@@ -1,0 +1,23 @@
+{
+  "submit_id": "00000000-0000-4000-8000-000000000001",
+  "gen_status": "success",
+  "result_json": {
+    "images": [
+      {
+        "item_id": "7700000000000000001",
+        "image_url": "https://p9-dreamina-sign.byteimg.com/tos-cn-i-example/sample~tplv-aigc_resize:0:0.png?x-expires=1797393600&x-signature=REDACTED",
+        "width": 2048,
+        "height": 2048
+      }
+    ],
+    "videos": []
+  },
+  "credit_count": 6,
+  "queue_info": {
+    "queue_idx": 0,
+    "priority": 1,
+    "queue_status": "Finish",
+    "queue_length": 0,
+    "debug_info": "{\"queue_name\":\"high_aes_general_v55\"}"
+  }
+}

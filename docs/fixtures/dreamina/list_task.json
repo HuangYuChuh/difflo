@@ -1,0 +1,33 @@
+[
+  {
+    "submit_id": "00000000-0000-4000-8000-000000000001",
+    "gen_task_type": "text2image",
+    "gen_status": "success",
+    "fail_reason": "",
+    "result_json": {
+      "images": [
+        {
+          "item_id": "7700000000000000001",
+          "width": 2048,
+          "height": 2048
+        }
+      ],
+      "videos": []
+    },
+    "commerce_info": {
+      "credit_count": 6,
+      "triplet": {
+        "resource_type": "",
+        "resource_id": "",
+        "benefit_type": ""
+      },
+      "triplets": [
+        {
+          "resource_type": "aigc",
+          "resource_id": "generate_img",
+          "benefit_type": "image_basic_v55_2k"
+        }
+      ]
+    }
+  }
+]
