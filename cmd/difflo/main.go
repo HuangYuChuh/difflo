@@ -24,8 +24,9 @@ import (
 const version = app.DefaultVersion
 
 type serveHooks struct {
-	listen      func(network, address string) (net.Listener, error)
-	onListening func(addr string)
+	listen          func(network, address string) (net.Listener, error)
+	onListening     func(addr string)
+	oauthHTTPClient *http.Client
 }
 
 func main() {
@@ -65,6 +66,8 @@ func run(
 		return runDoctor(ctx, args[1:], stdout, stderr)
 	case "quota":
 		return runQuota(ctx, args[1:], stdout, stderr)
+	case "auth":
+		return runAuth(ctx, args[1:], stdin, stdout, stderr, hooks)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -88,6 +91,8 @@ func runServe(
 	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
 	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	reclaimInterval := fs.Duration("reclaim-interval", app.DefaultReclaimInterval, "Background expired slot lease reclaim interval (<=0 to disable)")
+	quotaSyncInterval := fs.Duration("quota-sync-interval", app.DefaultQuotaSyncInterval, "Background live account quota sync interval (<=0 to disable)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -118,6 +123,11 @@ func runServe(
 		cancel()
 		return 1
 	}
+
+	rt.StartBackground(ctx, app.BackgroundConfig{
+		ReclaimInterval:   *reclaimInterval,
+		QuotaSyncInterval: *quotaSyncInterval,
+	})
 
 	actualAddr := ln.Addr().String()
 	errCh := make(chan error, 1)
@@ -355,9 +365,10 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Difflo - Unified gateway for AI image and video generation models.")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Usage:")
-	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path]   Start HTTP gateway\n", app.DefaultAddr)
+	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]\n", app.DefaultAddr)
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
 	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")
 	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]     Show account quota snapshot")
+	_, _ = fmt.Fprintln(w, "  difflo auth <set-key|list|delete|libtv-login> [flags]                       Manage encrypted credentials & OAuth")
 	_, _ = fmt.Fprintln(w, "  difflo version                                                              Print Difflo version")
 }

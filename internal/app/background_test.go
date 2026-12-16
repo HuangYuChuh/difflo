@@ -1,0 +1,306 @@
+package app
+
+import (
+	"context"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
+	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/ledger"
+)
+
+type quotaControllableAdapter struct {
+	controllableAdapter
+	quotaFn func(ctx context.Context, accountID string) (adapter.QuotaSnapshot, error)
+}
+
+func (a *quotaControllableAdapter) Quota(ctx context.Context, accountID string) (adapter.QuotaSnapshot, error) {
+	if a.quotaFn != nil {
+		return a.quotaFn(ctx, accountID)
+	}
+	return adapter.QuotaSnapshot{}, adapter.ErrQuotaUnsupported
+}
+
+type spyLedger struct {
+	ledger.Ledger
+	reclaimCalls atomic.Int32
+	closed       atomic.Bool
+	raceAfterEnd atomic.Bool
+	reclaimCh    chan struct{}
+}
+
+func (s *spyLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, error) {
+	if s.closed.Load() {
+		s.raceAfterEnd.Store(true)
+	}
+	n, err := s.Ledger.ReclaimExpired(ctx, now)
+	s.reclaimCalls.Add(1)
+	select {
+	case s.reclaimCh <- struct{}{}:
+	default:
+	}
+	return n, err
+}
+
+func (s *spyLedger) Snapshot(ctx context.Context) ([]domain.AccountState, error) {
+	if s.closed.Load() {
+		s.raceAfterEnd.Store(true)
+	}
+	return s.Ledger.Snapshot(ctx)
+}
+
+func (s *spyLedger) UpsertAccount(ctx context.Context, state domain.AccountState) error {
+	if s.closed.Load() {
+		s.raceAfterEnd.Store(true)
+	}
+	if up, ok := s.Ledger.(accountUpserter); ok {
+		return up.UpsertAccount(ctx, state)
+	}
+	return nil
+}
+
+func (s *spyLedger) Close() error {
+	s.closed.Store(true)
+	if c, ok := s.Ledger.(interface{ Close() error }); ok {
+		return c.Close()
+	}
+	return nil
+}
+
+func TestDefaultBackgroundConfigValues(t *testing.T) {
+	cfg := DefaultBackgroundConfig()
+	if cfg.ReclaimInterval != 30*time.Second {
+		t.Fatalf("expected default ReclaimInterval=30s, got %v", cfg.ReclaimInterval)
+	}
+	if cfg.QuotaSyncInterval != 5*time.Minute {
+		t.Fatalf("expected default QuotaSyncInterval=5m, got %v", cfg.QuotaSyncInterval)
+	}
+}
+
+func TestBackgroundReclaimAndQuotaSyncWithGracefulClose(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "bg-sqlite.db")
+	sqlLedger, err := ledger.NewSQLiteLedger(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteLedger: %v", err)
+	}
+	spy := &spyLedger{
+		Ledger:    sqlLedger,
+		reclaimCh: make(chan struct{}, 16),
+	}
+
+	acc := testAccount("acc-bg-1", "quotaprov", 1, 50.0)
+	if err := sqlLedger.UpsertAccount(ctx, acc); err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+
+	res, err := sqlLedger.AcquireSlot(ctx, "acc-bg-1", domain.BucketDailyFree, 10.0, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AcquireSlot: %v", err)
+	}
+	if res.ID == "" {
+		t.Fatal("expected non-empty reservation ID")
+	}
+
+	var quotaCalls atomic.Int32
+	quotaSyncedCh := make(chan struct{}, 16)
+	adp := &quotaControllableAdapter{
+		controllableAdapter: controllableAdapter{name: "quotaprov"},
+		quotaFn: func(_ context.Context, accountID string) (adapter.QuotaSnapshot, error) {
+			n := quotaCalls.Add(1)
+			select {
+			case quotaSyncedCh <- struct{}{}:
+			default:
+			}
+			return adapter.QuotaSnapshot{
+				AccountID: accountID,
+				Buckets: []domain.CreditBucket{
+					{
+						Kind:       domain.BucketDailyFree,
+						Remaining:  80.0 + float64(n),
+						KnownExact: true,
+					},
+				},
+			}, nil
+		},
+	}
+
+	rt, err := Build(Config{
+		Version:  "0.1.0-bg-test",
+		Ledger:   spy,
+		Adapters: map[string]adapter.ProviderAdapter{"quotaprov": adp},
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	time.Sleep(10 * time.Millisecond)
+
+	rt.StartBackground(ctx, BackgroundConfig{
+		ReclaimInterval:   8 * time.Millisecond,
+		QuotaSyncInterval: 10 * time.Millisecond,
+	})
+
+	deadline := time.After(3 * time.Second)
+	for {
+		snaps, snapErr := sqlLedger.Snapshot(ctx)
+		if snapErr != nil {
+			t.Fatalf("Snapshot: %v", snapErr)
+		}
+		if len(snaps) == 1 && snaps[0].ActiveSlots == 0 && snaps[0].Buckets[0].Remaining >= 81.0 && spy.reclaimCalls.Load() >= 1 && quotaCalls.Load() >= 1 {
+			break
+		}
+		select {
+		case <-spy.reclaimCh:
+		case <-quotaSyncedCh:
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatalf("timed out waiting for background reclaim and quota sync; reclaimCalls=%d quotaCalls=%d snaps=%+v",
+				spy.reclaimCalls.Load(), quotaCalls.Load(), snaps)
+		}
+	}
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := rt.Close(closeCtx); err != nil {
+		t.Fatalf("rt.Close: %v", err)
+	}
+
+	if spy.raceAfterEnd.Load() {
+		t.Fatal("background worker accessed ledger after Ledger.Close()")
+	}
+
+	reclaimAtClose := spy.reclaimCalls.Load()
+	quotaAtClose := quotaCalls.Load()
+	time.Sleep(35 * time.Millisecond)
+	if got := spy.reclaimCalls.Load(); got != reclaimAtClose {
+		t.Fatalf("reclaim continued after Close: before=%d after=%d", reclaimAtClose, got)
+	}
+	if got := quotaCalls.Load(); got != quotaAtClose {
+		t.Fatalf("quota sync continued after Close: before=%d after=%d", quotaAtClose, got)
+	}
+}
+
+func TestBackgroundDisableFlagsAndGoroutineCleanExit(t *testing.T) {
+	t.Run("zero_and_negative_intervals_disable_each_worker", func(t *testing.T) {
+		ctx := context.Background()
+		mem := ledger.NewMemoryLedger()
+		_ = mem.UpsertAccount(ctx, testAccount("acc-dis", "quotaprov", 1, 20.0))
+		spy := &spyLedger{Ledger: mem, reclaimCh: make(chan struct{}, 8)}
+
+		var quotaCalls atomic.Int32
+		adp := &quotaControllableAdapter{
+			controllableAdapter: controllableAdapter{name: "quotaprov"},
+			quotaFn: func(_ context.Context, accountID string) (adapter.QuotaSnapshot, error) {
+				quotaCalls.Add(1)
+				return adapter.QuotaSnapshot{AccountID: accountID}, nil
+			},
+		}
+
+		rt, err := Build(Config{
+			Ledger:   spy,
+			Adapters: map[string]adapter.ProviderAdapter{"quotaprov": adp},
+		})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+
+		baseGoroutines := runtime.NumGoroutine()
+		rt.StartBackground(ctx, BackgroundConfig{
+			ReclaimInterval:   0,
+			QuotaSyncInterval: -1 * time.Second,
+		})
+		time.Sleep(25 * time.Millisecond)
+		if spy.reclaimCalls.Load() != 0 || quotaCalls.Load() != 0 {
+			t.Fatalf("expected 0 calls when disabled, got reclaim=%d quota=%d", spy.reclaimCalls.Load(), quotaCalls.Load())
+		}
+
+		rt.StartBackground(ctx, BackgroundConfig{
+			ReclaimInterval:   8 * time.Millisecond,
+			QuotaSyncInterval: 0,
+		})
+		select {
+		case <-spy.reclaimCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected reclaim tick when ReclaimInterval > 0")
+		}
+		if quotaCalls.Load() != 0 {
+			t.Fatalf("expected quota sync disabled when QuotaSyncInterval == 0, got %d", quotaCalls.Load())
+		}
+
+		rt.StartBackground(ctx, BackgroundConfig{
+			ReclaimInterval:   -5 * time.Millisecond,
+			QuotaSyncInterval: 8 * time.Millisecond,
+		})
+		deadline := time.Now().Add(2 * time.Second)
+		for quotaCalls.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if quotaCalls.Load() == 0 {
+			t.Fatal("expected quota sync tick when QuotaSyncInterval > 0")
+		}
+
+		if err := rt.Close(context.Background()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+
+		settled := false
+		for i := 0; i < 20; i++ {
+			if runtime.NumGoroutine() <= baseGoroutines+1 {
+				settled = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !settled {
+			t.Fatalf("possible goroutine leak: baseline=%d current=%d", baseGoroutines, runtime.NumGoroutine())
+		}
+	})
+
+	t.Run("concurrent_start_and_close_is_race_free", func(t *testing.T) {
+		for iter := 0; iter < 10; iter++ {
+			mem := ledger.NewMemoryLedger()
+			_ = mem.UpsertAccount(context.Background(), testAccount("acc-race", "quotaprov", 1, 10.0))
+			adp := &quotaControllableAdapter{
+				controllableAdapter: controllableAdapter{name: "quotaprov"},
+				quotaFn: func(qCtx context.Context, accountID string) (adapter.QuotaSnapshot, error) {
+					select {
+					case <-qCtx.Done():
+						return adapter.QuotaSnapshot{}, qCtx.Err()
+					case <-time.After(2 * time.Millisecond):
+						return adapter.QuotaSnapshot{AccountID: accountID}, nil
+					}
+				},
+			}
+			rt, err := Build(Config{
+				Ledger:   mem,
+				Adapters: map[string]adapter.ProviderAdapter{"quotaprov": adp},
+			})
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				rt.StartBackground(context.Background(), BackgroundConfig{
+					ReclaimInterval:   2 * time.Millisecond,
+					QuotaSyncInterval: 2 * time.Millisecond,
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				time.Sleep(3 * time.Millisecond)
+				_ = rt.Close(context.Background())
+			}()
+			wg.Wait()
+			_ = rt.Close(context.Background())
+		}
+	})
+}
