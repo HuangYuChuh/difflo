@@ -1,0 +1,318 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
+	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/engine"
+	"github.com/HuangYuChuh/difflo/internal/gateway"
+	"github.com/HuangYuChuh/difflo/internal/ledger"
+	"github.com/HuangYuChuh/difflo/internal/mcp"
+)
+
+const (
+	DefaultAddr              = "127.0.0.1:3426"
+	DefaultVersion           = "0.1.0-dev"
+	defaultReadHeaderTimeout = 10 * time.Second
+	fallbackEngineDrainLimit = 5 * time.Second
+
+	LedgerBackendMemory = "memory"
+	LedgerBackendSQLite = "sqlite"
+	LedgerBackendCustom = "custom"
+)
+
+type Config struct {
+	Addr              string
+	Version           string
+	DBPath            string
+	Ledger            ledger.Ledger
+	Adapters          map[string]adapter.ProviderAdapter
+	EngineConfig      engine.Config
+	GatewayOptions    []gateway.Option
+	MCPOptions        []mcp.Option
+	ReadHeaderTimeout time.Duration
+}
+
+type DoctorReport struct {
+	Status        string   `json:"status"`
+	Ready         bool     `json:"ready"`
+	Version       string   `json:"version"`
+	LedgerBackend string   `json:"ledger_backend"`
+	DBPath        string   `json:"db_path,omitempty"`
+	AccountCount  int      `json:"account_count"`
+	AdapterCount  int      `json:"adapter_count"`
+	Adapters      []string `json:"adapters"`
+	Error         string   `json:"error,omitempty"`
+}
+
+type Runtime struct {
+	Addr          string
+	Version       string
+	DBPath        string
+	LedgerBackend string
+	Adapters      []string
+
+	Ledger     ledger.Ledger
+	Engine     *engine.Engine
+	JobService *EngineJobService
+	MCP        *mcp.Server
+	Gateway    *gateway.Server
+	HTTPServer *http.Server
+
+	cancelHTTPBase context.CancelFunc
+	ledgerCloser   io.Closer
+	closeOnce      sync.Once
+	closeErr       error
+}
+
+func DefaultAdapters() map[string]adapter.ProviderAdapter {
+	return map[string]adapter.ProviderAdapter{
+		dreamina.ProviderName: dreamina.New(dreamina.Config{}),
+	}
+}
+
+func Build(cfg Config) (*Runtime, error) {
+	addr := strings.TrimSpace(cfg.Addr)
+	if addr == "" {
+		addr = DefaultAddr
+	}
+	version := strings.TrimSpace(cfg.Version)
+	if version == "" {
+		version = DefaultVersion
+	}
+	readHeaderTimeout := cfg.ReadHeaderTimeout
+	if readHeaderTimeout <= 0 {
+		readHeaderTimeout = defaultReadHeaderTimeout
+	}
+
+	var (
+		activeLedger   ledger.Ledger
+		closer         io.Closer
+		backend        string
+		cleanDBPath    = strings.TrimSpace(cfg.DBPath)
+		reportedDBPath string
+	)
+
+	if cfg.Ledger != nil {
+		activeLedger = cfg.Ledger
+		if c, ok := cfg.Ledger.(io.Closer); ok {
+			closer = c
+		}
+		switch cfg.Ledger.(type) {
+		case *ledger.MemoryLedger:
+			backend = LedgerBackendMemory
+		case *ledger.SQLiteLedger:
+			backend = LedgerBackendSQLite
+			reportedDBPath = gateway.SanitizeMessage(cleanDBPath)
+		default:
+			backend = LedgerBackendCustom
+		}
+	} else if cleanDBPath != "" {
+		sqlLedger, err := ledger.NewSQLiteLedger(cleanDBPath)
+		if err != nil {
+			return nil, fmt.Errorf("init sqlite ledger: %w", err)
+		}
+		activeLedger = sqlLedger
+		closer = sqlLedger
+		backend = LedgerBackendSQLite
+		reportedDBPath = gateway.SanitizeMessage(cleanDBPath)
+	} else {
+		memLedger := ledger.NewMemoryLedger()
+		activeLedger = memLedger
+		closer = memLedger
+		backend = LedgerBackendMemory
+	}
+
+	rawAdapters := cfg.Adapters
+	if rawAdapters == nil {
+		rawAdapters = DefaultAdapters()
+	}
+
+	cleanAdapters := make(map[string]adapter.ProviderAdapter, len(rawAdapters))
+	adapterNames := make([]string, 0, len(rawAdapters))
+	for key, adp := range rawAdapters {
+		if adp == nil {
+			continue
+		}
+		name := strings.TrimSpace(key)
+		if name == "" {
+			name = strings.TrimSpace(adp.Name())
+		}
+		if name == "" {
+			continue
+		}
+		if _, exists := cleanAdapters[name]; !exists {
+			adapterNames = append(adapterNames, name)
+		}
+		cleanAdapters[name] = adp
+	}
+	slices.Sort(adapterNames)
+
+	eng := engine.New(activeLedger, cleanAdapters, cfg.EngineConfig)
+	jobSvc := NewEngineJobService(eng)
+	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
+
+	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+2)
+	gwOpts = append(gwOpts,
+		gateway.WithJobService(jobSvc),
+		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
+	)
+	gwOpts = append(gwOpts, cfg.GatewayOptions...)
+	gwSrv := gateway.NewServer(addr, version, gwOpts...)
+
+	httpBaseCtx, cancelHTTPBase := context.WithCancel(context.Background())
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           gwSrv.Handler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+		BaseContext: func(net.Listener) context.Context {
+			return httpBaseCtx
+		},
+	}
+
+	return &Runtime{
+		Addr:           addr,
+		Version:        version,
+		DBPath:         reportedDBPath,
+		LedgerBackend:  backend,
+		Adapters:       adapterNames,
+		Ledger:         activeLedger,
+		Engine:         eng,
+		JobService:     jobSvc,
+		MCP:            mcpSrv,
+		Gateway:        gwSrv,
+		HTTPServer:     httpSrv,
+		cancelHTTPBase: cancelHTTPBase,
+		ledgerCloser:   closer,
+	}, nil
+}
+
+func (r *Runtime) ListenAndServe() error {
+	if r == nil || r.HTTPServer == nil {
+		return gateway.ErrServiceUnavailable
+	}
+	return r.HTTPServer.ListenAndServe()
+}
+
+func (r *Runtime) Serve(ln net.Listener) error {
+	if r == nil || r.HTTPServer == nil {
+		return gateway.ErrServiceUnavailable
+	}
+	if ln != nil && ln.Addr() != nil {
+		bound := ln.Addr().String()
+		r.Addr = bound
+		r.HTTPServer.Addr = bound
+		if r.Gateway != nil {
+			r.Gateway.Addr = bound
+		}
+	}
+	return r.HTTPServer.Serve(ln)
+}
+
+func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r == nil || r.Ledger == nil || r.Engine == nil || r.JobService == nil || r.Gateway == nil || r.MCP == nil {
+		return DoctorReport{
+			Status:   "unavailable",
+			Ready:    false,
+			Adapters: []string{},
+		}, gateway.ErrServiceUnavailable
+	}
+
+	adapters := slices.Clone(r.Adapters)
+	if adapters == nil {
+		adapters = []string{}
+	}
+
+	accounts, err := r.Ledger.Snapshot(ctx)
+	if err != nil {
+		return DoctorReport{
+			Status:        "degraded",
+			Ready:         false,
+			Version:       r.Version,
+			LedgerBackend: r.LedgerBackend,
+			DBPath:        r.DBPath,
+			AdapterCount:  len(adapters),
+			Adapters:      adapters,
+			Error:         gateway.SanitizeMessage(err.Error()),
+		}, err
+	}
+
+	return DoctorReport{
+		Status:        "ok",
+		Ready:         true,
+		Version:       r.Version,
+		LedgerBackend: r.LedgerBackend,
+		DBPath:        r.DBPath,
+		AccountCount:  len(accounts),
+		AdapterCount:  len(adapters),
+		Adapters:      adapters,
+	}, nil
+}
+
+func (r *Runtime) Close(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	r.closeOnce.Do(func() {
+		var errs []error
+		if r.cancelHTTPBase != nil {
+			r.cancelHTTPBase()
+		}
+		if r.HTTPServer != nil {
+			httpCtx := ctx
+			var httpCancel context.CancelFunc
+			if dl, ok := ctx.Deadline(); ok {
+				if half := time.Until(dl) / 2; half > 0 {
+					httpCtx, httpCancel = context.WithTimeout(ctx, half)
+				}
+			}
+			err := r.HTTPServer.Shutdown(httpCtx)
+			if httpCancel != nil {
+				httpCancel()
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				_ = r.HTTPServer.Close()
+				errs = append(errs, fmt.Errorf("shutdown http server: %w", err))
+			}
+		}
+		if r.Engine != nil {
+			engineCtx := ctx
+			var engineCancel context.CancelFunc
+			if engineCtx.Err() != nil {
+				engineCtx, engineCancel = context.WithTimeout(context.Background(), fallbackEngineDrainLimit)
+			}
+			err := r.Engine.Close(engineCtx)
+			if engineCancel != nil {
+				engineCancel()
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("close engine: %w", err))
+			}
+		}
+		if r.ledgerCloser != nil {
+			if err := r.ledgerCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close ledger: %w", err))
+			}
+		}
+		r.closeErr = errors.Join(errs...)
+	})
+
+	return r.closeErr
+}
