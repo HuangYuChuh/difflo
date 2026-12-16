@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -194,8 +195,10 @@ func TestNonceUniquenessTamperingWrongKeyAndCrossKeyAAD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat initial vault file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("initial vault perm = %04o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("initial vault perm = %04o, want 0600", perm)
+		}
 	}
 
 	const plaintext = "dreamina-secret-credential-value-123456"
@@ -241,8 +244,10 @@ func TestNonceUniquenessTamperingWrongKeyAndCrossKeyAAD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat updated vault file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("updated vault perm = %04o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("updated vault perm = %04o, want 0600", perm)
+		}
 	}
 
 	if err := os.Chmod(vaultPath, 0o644); err != nil {
@@ -256,8 +261,10 @@ func TestNonceUniquenessTamperingWrongKeyAndCrossKeyAAD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat reopened vault file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("reopened vault perm = %04o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("reopened vault perm = %04o, want 0600", perm)
+		}
 	}
 	got1, err := reopened.Get("dreamina/acc1")
 	if err != nil || got1.Expose() != plaintext {
