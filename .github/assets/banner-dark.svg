@@ -1,0 +1,613 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="Difflo — Unified AI Image and Video Smart Routing Gateway">
+  <title>Difflo — AI Image &amp; Video Smart Routing Gateway</title>
+  <desc>Unified MCP, REST, and OpenAI media gateway with credit-aware smart_burn routing, two-phase preparing-to-committed anti-double-deduction state machine, and official channel pooling for LibTV, Dreamina, Kling, and Vidu.</desc>
+  <defs>
+    <linearGradient id="canvasBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#121211"/>
+      <stop offset="100%" stop-color="#171715"/>
+    </linearGradient>
+    <linearGradient id="duskSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3B2E24"/>
+      <stop offset="100%" stop-color="#574333"/>
+    </linearGradient>
+    <linearGradient id="activeCableGrad" gradientUnits="userSpaceOnUse" x1="872" y1="310" x2="928" y2="302">
+      <stop offset="0%" stop-color="#F26624"/>
+      <stop offset="100%" stop-color="#25C26E"/>
+    </linearGradient>
+    <pattern id="workbenchDots" x="0" y="0" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="14" r="0.8" fill="#63615B" opacity="0.22"/>
+    </pattern>
+    <filter id="ambientBlur" x="-15%" y="-15%" width="130%" height="140%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="9"/>
+    </filter>
+    <clipPath id="canvasClip">
+      <rect x="0" y="0" width="1280" height="640" rx="16"/>
+    </clipPath>
+    <clipPath id="mediaFrameClip">
+      <rect x="960" y="404" width="240" height="86" rx="8"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#canvasClip)">
+    <!-- Workbench Base Surface -->
+    <rect x="0" y="0" width="1280" height="640" fill="url(#canvasBg)"/>
+    <rect x="24" y="114" width="1232" height="472" fill="url(#workbenchDots)"/>
+    <rect x="0.5" y="0.5" width="1279" height="639" rx="15.5" fill="none" stroke="#262623" stroke-width="1"/>
+
+    <!-- Swiss / Editorial Registration Crosshairs -->
+    <g stroke="#5A5953" stroke-width="1" opacity="0.65">
+    <line x1="23" y1="28" x2="33" y2="28"/>
+    <line x1="28" y1="23" x2="28" y2="33"/>
+  </g>
+    <g stroke="#5A5953" stroke-width="1" opacity="0.65">
+    <line x1="1247" y1="28" x2="1257" y2="28"/>
+    <line x1="1252" y1="23" x2="1252" y2="33"/>
+  </g>
+    <g stroke="#5A5953" stroke-width="1" opacity="0.65">
+    <line x1="23" y1="612" x2="33" y2="612"/>
+    <line x1="28" y1="607" x2="28" y2="617"/>
+  </g>
+    <g stroke="#5A5953" stroke-width="1" opacity="0.65">
+    <line x1="1247" y1="612" x2="1257" y2="612"/>
+    <line x1="1252" y1="607" x2="1252" y2="617"/>
+  </g>
+
+    <!-- ==================== TOP EDITORIAL HEADER ==================== -->
+    <g id="header">
+      <!-- Brand Emblem with Separated Contact Shadow -->
+      <rect x="49" y="43" width="44" height="44" rx="11" fill="#000000" opacity="0.24"/>
+      <rect x="48" y="40" width="44" height="44" rx="11" fill="#F3F2EE" stroke="#FFFFFF" stroke-width="1"/>
+      <circle cx="60" cy="53" r="2" fill="#F26624"/>
+      <circle cx="60" cy="62" r="2" fill="#141413" opacity="0.85"/>
+      <circle cx="60" cy="71" r="2" fill="#141413" opacity="0.55"/>
+      <path d="M 62 53 C 68 53, 68 62, 73 62 M 62 62 L 73 62 M 62 71 C 68 71, 68 62, 73 62" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round"/>
+      <circle cx="75" cy="62" r="2.6" fill="#25C26E"/>
+      <path d="M 78 62 L 83 62 M 80.5 59.3 L 83.5 62 L 80.5 64.7" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <!-- Brand Title & Tag -->
+      <text x="106" y="66" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="29" font-weight="700" letter-spacing="-0.7" fill="#F3F2EE">Difflo</text>
+      <rect x="194" y="46" width="222" height="23" rx="6" fill="#232320" stroke="#32322E" stroke-width="1"/>
+      <text x="305" y="61.5" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="600" letter-spacing="0.5" fill="#A5A39C">AI MEDIA SMART GATEWAY · GO</text>
+
+      <!-- Value Proposition Subtitle -->
+      <text x="106" y="90" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="13.5" font-weight="400" fill="#A5A39C">One MCP, REST &amp; OpenAI flow for official image and video subscriptions — credit-aware routing, zero double deduction.</text>
+
+      <!-- Right Symmetrically-Machined Telemetry Pills (Aligned to x=1232) -->
+      <g>
+        <rect x="880" y="45" width="182" height="27" rx="7.5" fill="#1B1B19" stroke="#2C2C29" stroke-width="1"/>
+        <circle cx="896" cy="58.5" r="3.5" fill="#25C26E"/>
+        <text x="908" y="62.5" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="600" letter-spacing="0.25" fill="#F3F2EE">OFFICIAL CHANNELS ONLY</text>
+
+        <rect x="1070" y="45" width="162" height="27" rx="7.5" fill="#1B1B19" stroke="#2C2C29" stroke-width="1"/>
+        <circle cx="1086" cy="58.5" r="3.5" fill="#F26624"/>
+        <text x="1098" y="62.5" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="600" letter-spacing="0.25" fill="#F3F2EE">2-PHASE SLOT LOCK</text>
+
+        <text x="1232" y="90" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="500" fill="#73716A">ZERO CGO · SQLITE WAL · AES-256-GCM</text>
+      </g>
+    </g>
+
+    <!-- ==================== PATCH-BAY ROUTING CABLES (BEHIND CARDS) ==================== -->
+    <g id="patch-cables">
+      <!-- Ingress -> Gateway Cable -->
+      <path d="M 352 330 C 374 330, 386 330, 408 330" fill="none" stroke="#2F2F2B" stroke-width="3" stroke-linecap="round"/>
+      <path d="M 352 330 C 374 330, 386 330, 408 330" fill="none" stroke="#F26624" stroke-width="2.2" stroke-linecap="round" opacity="0.88">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.04;0.18;0.86;0.95;1"
+          values="0.22;0.98;0.88;0.88;0.22;0.22"/>
+      </path>
+
+      <!-- Gateway -> 4 Official Channels Patch Cables -->
+      <path d="M 872 310 C 898 310, 902 210, 928 210" fill="none" stroke="#2F2F2B" stroke-width="1.75"/>
+      <path d="M 872 310 C 898 310, 902 256, 928 256" fill="none" stroke="#2F2F2B" stroke-width="1.75"/>
+      <path d="M 872 310 C 898 310, 902 348, 928 348" fill="none" stroke="#2F2F2B" stroke-width="1.75"/>
+
+      <!-- Active Routed Cable -> Kling (Row 3) -->
+      <path d="M 872 310 C 898 310, 902 302, 928 302" fill="none" stroke="#3E3D38" stroke-width="2.8"/>
+      <path d="M 872 310 C 898 310, 902 302, 928 302" fill="none" stroke="url(#activeCableGrad)" stroke-width="2.5" stroke-linecap="round" opacity="1">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.36;0.45;0.86;0.95;1"
+          values="0.14;0.14;1;1;0.14;0.14"/>
+      </path>
+
+      <!-- Traveling Signal Pulse 1: Ingress -> Gateway (0.15s .. 1.25s) -->
+      <g opacity="0">
+        <circle cx="0" cy="0" r="7" fill="#F26624" opacity="0.24"/>
+        <circle cx="0" cy="0" r="3.4" fill="#F26624"/>
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.02;0.04;0.15;0.18;1"
+          values="0;0;1;1;0;0"/>
+        <animateMotion dur="7.2s" repeatCount="indefinite" path="M 352 330 C 374 330, 386 330, 408 330"
+          keyPoints="0;0;1;1" keyTimes="0;0.02;0.17;1"
+          calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1"/>
+      </g>
+
+      <!-- Traveling Signal Pulse 2: Gateway -> Kling Official Channel (2.75s .. 3.9s) -->
+      <g opacity="0">
+        <circle cx="0" cy="0" r="7.5" fill="#25C26E" opacity="0.25"/>
+        <circle cx="0" cy="0" r="3.5" fill="#25C26E"/>
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.37;0.40;0.52;0.55;1"
+          values="0;0;1;1;0;0"/>
+        <animateMotion dur="7.2s" repeatCount="indefinite" path="M 872 310 C 898 310, 902 302, 928 302"
+          keyPoints="0;0;1;1" keyTimes="0;0.38;0.54;1"
+          calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1"/>
+      </g>
+    </g>
+
+    <!-- ==================== STAGE 01: UNIFIED INGRESS (LEFT) ==================== -->
+    <g id="stage-01-ingress">
+      <g>
+    <rect x="52" y="146" width="296" height="424" rx="18" fill="#000000" opacity="0.42" filter="url(#ambientBlur)"></rect>
+    <rect x="49" y="140" width="302" height="427" rx="16" fill="#000000" opacity="0.24"/>
+    <rect x="48" y="137.5" width="304" height="428" rx="16" fill="#000000" opacity="0.18"/>
+  </g>
+      <rect x="48" y="136" width="304" height="428" rx="16" fill="#1B1B19" stroke="#2C2C29" stroke-width="1"/>
+
+      <!-- Card Header -->
+      <rect x="66" y="150" width="26" height="20" rx="5" fill="#232320"/>
+      <text x="79" y="164" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#A5A39C">01</text>
+      <text x="100" y="164.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.4" fill="#F3F2EE">UNIFIED INGRESS</text>
+      <text x="332" y="164" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="500" fill="#73716A">1 API SURFACE</text>
+      <line x1="48" y1="180" x2="352" y2="180" stroke="#262623" stroke-width="1"/>
+
+      <!-- 3-Protocol Segmented Bar (MCP / REST / OpenAI) -->
+      <rect x="66" y="194" width="268" height="34" rx="8.5" fill="#131311" stroke="#272724" stroke-width="1"/>
+      <rect x="70" y="198" width="84" height="26" rx="6" fill="#272724" stroke="#3A3A35" stroke-width="1"/>
+      <circle cx="84" cy="211" r="3" fill="#F26624">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite" keyTimes="0;0.06;0.18;0.88;1" values="0.5;1;0.9;0.9;0.5"/>
+      </circle>
+      <text x="118" y="215" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="700" fill="#F3F2EE">MCP</text>
+      <text x="200" y="215" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="500" fill="#A5A39C">REST / SSE</text>
+      <text x="288" y="215" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="500" fill="#A5A39C">OpenAI</text>
+
+      <!-- Normalized Job Payload Well -->
+      <rect x="66" y="242" width="268" height="184" rx="11" fill="#151513" stroke="#272724" stroke-width="1">
+        <animate attributeName="stroke" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.03;0.14;0.24;1"
+          values="#272724;#F26624;#F26624;#272724;#272724"/>
+      </rect>
+      <line x1="66" y1="272" x2="334" y2="272" stroke="#272724" stroke-width="1"/>
+      <rect x="78" y="250" width="40" height="15" rx="4" fill="#F3F2EE"/>
+      <text x="98" y="261" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#141413">POST</text>
+      <text x="125" y="261.5" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="600" fill="#F3F2EE">/v1/media/jobs</text>
+      <text x="322" y="261" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">202</text>
+
+      <!-- Payload Key-Values -->
+      <text x="80" y="295" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" fill="#73716A">kind</text>
+      <text x="164" y="295" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="600" fill="#F3F2EE">"video" · 16:9</text>
+
+      <text x="80" y="319" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" fill="#73716A">model</text>
+      <text x="164" y="319" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="600" fill="#F3F2EE">"kling-v2"</text>
+
+      <text x="80" y="343" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" fill="#73716A">route_mode</text>
+      <rect x="160" y="330" width="96" height="19" rx="4.5" fill="#281912" stroke="#5C321E" stroke-width="1"/>
+      <text x="208" y="343.5" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#F26624">"smart_burn"</text>
+
+      <text x="80" y="367" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" fill="#73716A">idem_key</text>
+      <text x="164" y="367" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="500" fill="#A5A39C">"shot-001-v1"</text>
+
+      <rect x="78" y="384" width="244" height="28" rx="6" fill="#1B1B19" stroke="#262623" stroke-width="1"/>
+      <text x="88" y="402" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="11" fill="#A5A39C">Prompt: "Dusk architectural tracking..."</text>
+
+      <!-- Caller Source Chip 1: Coding & Design Agents with Precision Terminal Tile -->
+      <rect x="66" y="440" width="268" height="48" rx="10" fill="#151513" stroke="#262623" stroke-width="1"/>
+      <rect x="76" y="451" width="26" height="26" rx="6.5" fill="#1E1E1C" stroke="#2E2E2A" stroke-width="1"/>
+      <path d="M 83.5 460.5 L 87.5 464 L 83.5 467.5 M 89.5 467.5 L 94.5 467.5" fill="none" stroke="#F3F2EE" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="112" y="460" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#F3F2EE">Coding &amp; Design Agents</text>
+      <text x="112" y="476" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">submit_video_job · generate_image</text>
+
+      <!-- Caller Source Chip 2: Creative Studios & Apps with Precision Frame Tile -->
+      <rect x="66" y="498" width="268" height="48" rx="10" fill="#151513" stroke="#262623" stroke-width="1"/>
+      <rect x="76" y="509" width="26" height="26" rx="6.5" fill="#1E1E1C" stroke="#2E2E2A" stroke-width="1"/>
+      <rect x="82.5" y="516.5" width="13" height="11" rx="2" fill="none" stroke="#E09B2D" stroke-width="1.4"/>
+      <circle cx="86.5" cy="520.5" r="1.2" fill="#E09B2D"/>
+      <text x="112" y="518" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#F3F2EE">Creative Studios &amp; Apps</text>
+      <text x="112" y="534" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">Async REST + SSE · /v1/images</text>
+
+      <!-- Right Output Socket -->
+      <g>
+    <rect x="345" y="318" width="14" height="24" rx="4" fill="#191917" stroke="#30302C" stroke-width="1"/>
+    <circle cx="349.5" cy="326" r="1.3" fill="#8C8A82"/>
+    <circle cx="354.5" cy="326" r="1.3" fill="#8C8A82"/>
+    <circle cx="349.5" cy="334" r="1.3" fill="#8C8A82"/>
+    <circle cx="354.5" cy="334" r="1.3" fill="#8C8A82"/>
+  </g>
+    </g>
+
+    <!-- ==================== STAGE 02: DIFFLO CORE GATEWAY (CENTER HERO) ==================== -->
+    <g id="stage-02-gateway">
+      <g>
+    <rect x="412" y="140" width="456" height="444" rx="20" fill="#000000" opacity="0.55" filter="url(#ambientBlur)"><animate attributeName="opacity" dur="7.2s" repeatCount="indefinite" keyTimes="0;0.34;0.44;0.85;1" values="0.55;0.55;0.638;0.638;0.55"/></rect>
+    <rect x="409" y="130" width="462" height="447" rx="18" fill="#000000" opacity="0.24"/>
+    <rect x="408" y="127.5" width="464" height="448" rx="18" fill="#000000" opacity="0.18"/>
+  </g>
+      <rect x="408" y="126" width="464" height="448" rx="18" fill="#1E1E1C" stroke="#383732" stroke-width="1.2"/>
+
+      <!-- Left & Right Patch Sockets -->
+      <g>
+    <rect x="401" y="318" width="14" height="24" rx="4" fill="#191917" stroke="#30302C" stroke-width="1"/>
+    <circle cx="405.5" cy="326" r="1.3" fill="#8C8A82"/>
+    <circle cx="410.5" cy="326" r="1.3" fill="#8C8A82"/>
+    <circle cx="405.5" cy="334" r="1.3" fill="#8C8A82"/>
+    <circle cx="410.5" cy="334" r="1.3" fill="#8C8A82"/>
+  </g>
+      <g>
+    <rect x="865" y="298" width="14" height="24" rx="4" fill="#191917" stroke="#30302C" stroke-width="1"/>
+    <circle cx="869.5" cy="306" r="1.3" fill="#8C8A82"/>
+    <circle cx="874.5" cy="306" r="1.3" fill="#8C8A82"/>
+    <circle cx="869.5" cy="314" r="1.3" fill="#8C8A82"/>
+    <circle cx="874.5" cy="314" r="1.3" fill="#8C8A82"/>
+  </g>
+
+      <!-- Hero Card Header -->
+      <rect x="430" y="142" width="26" height="20" rx="5" fill="#F3F2EE"/>
+      <text x="443" y="156" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#141413">02</text>
+      <text x="466" y="156.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="13" font-weight="700" letter-spacing="0.4" fill="#F3F2EE">DIFFLO CORE GATEWAY</text>
+      <rect x="708" y="141" width="142" height="22" rx="6" fill="#151513" stroke="#272724" stroke-width="1"/>
+      <text x="779" y="155.5" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="600" fill="#A5A39C">127.0.0.1:3426 · WAL</text>
+      <line x1="408" y1="174" x2="872" y2="174" stroke="#262623" stroke-width="1"/>
+
+      <!-- SUB-MODULE A: CREDIT-AWARE SMART_BURN ROUTER -->
+      <text x="430" y="198" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="0.6" fill="#A5A39C">CREDIT-AWARE ROUTER</text>
+      <rect x="720" y="184" width="130" height="20" rx="5" fill="#281912" stroke="#5C321E" stroke-width="1"/>
+      <text x="785" y="197.5" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" fill="#F26624">mode: smart_burn</text>
+
+      <!-- Bucket 1: Daily Free (ACTIVE SELECTED — Separated Contact Shadow + Tactile Lift) -->
+      <rect x="432" y="213" width="416" height="39" rx="9.5" fill="#000000" opacity="0.18"/>
+      <g>
+        <animateTransform attributeName="transform" type="translate" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.14;0.24;0.86;0.95;1"
+          values="0 0; 0 0; 0 -1.5; 0 -1.5; 0 0; 0 0"
+          calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1"/>
+        <rect x="430" y="210" width="420" height="40" rx="9.5" fill="#281912" stroke="#F26624" stroke-width="1.25">
+          <animate attributeName="stroke-opacity" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.14;0.24;0.86;0.95;1"
+            values="0.32;0.32;1;1;0.32;0.32"/>
+        </rect>
+        <circle cx="446" cy="230" r="4" fill="#F26624"/>
+        <text x="458" y="234.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#F3F2EE">Daily Free</text>
+        <text x="548" y="234" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#A5A39C">daily_free</text>
+        <rect x="634" y="226.5" width="88" height="7" rx="3.5" fill="#282824"/>
+        <rect x="634" y="226.5" width="56" height="7" rx="3.5" fill="#F26624">
+          <animate attributeName="width" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.20;0.42;0.86;0.96;1"
+            values="76;76;54;54;76;76"
+            calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1"/>
+        </rect>
+        <text x="836" y="234" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#F26624">24h exp · #1</text>
+      </g>
+
+      <!-- Bucket 2: Monthly Sub -->
+      <g>
+        <rect x="430" y="256" width="420" height="38" rx="9" fill="#151513" stroke="#272724" stroke-width="1"/>
+        <circle cx="446" cy="275" r="3.5" fill="#E09B2D"/>
+        <text x="458" y="279.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#F3F2EE">Monthly Sub</text>
+        <text x="548" y="279" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">monthly_sub</text>
+        <rect x="634" y="272" width="88" height="6" rx="3" fill="#282824"/>
+        <rect x="634" y="272" width="72" height="6" rx="3" fill="#E09B2D" opacity="0.78"/>
+        <text x="836" y="279" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#A5A39C">rem / hrs · #2</text>
+      </g>
+
+      <!-- Bucket 3: Relax Queue -->
+      <g>
+        <rect x="430" y="300" width="420" height="38" rx="9" fill="#151513" stroke="#272724" stroke-width="1"/>
+        <circle cx="446" cy="319" r="3.5" fill="#24B38E"/>
+        <text x="458" y="323.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#F3F2EE">Relax Queue</text>
+        <text x="548" y="323" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">relax_free</text>
+        <rect x="634" y="316" width="88" height="6" rx="3" fill="#282824"/>
+        <rect x="634" y="316" width="88" height="6" rx="3" fill="#24B38E" opacity="0.42"/>
+        <text x="836" y="323" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#A5A39C">0-credit · #3</text>
+      </g>
+
+      <!-- Bucket 4: Pay-as-you-go -->
+      <g>
+        <rect x="430" y="344" width="420" height="38" rx="9" fill="#151513" stroke="#272724" stroke-width="1"/>
+        <circle cx="446" cy="363" r="3.5" fill="#85837C"/>
+        <text x="458" y="367.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#F3F2EE">Pay-as-you-go</text>
+        <text x="548" y="367" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">payg_cash</text>
+        <rect x="634" y="360" width="88" height="6" rx="3" fill="#282824"/>
+        <rect x="634" y="360" width="88" height="6" rx="3" fill="#85837C" opacity="0.45"/>
+        <text x="836" y="367" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">fallback · #4</text>
+      </g>
+
+      <line x1="430" y1="396" x2="850" y2="396" stroke="#262623" stroke-width="1"/>
+
+      <!-- SUB-MODULE B: TWO-PHASE ANTI-DOUBLE-DEDUCTION STATE MACHINE -->
+      <text x="430" y="418" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="0.6" fill="#A5A39C">TWO-PHASE STATE MACHINE</text>
+      <text x="850" y="418" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" fill="#25C26E">ZERO DOUBLE DEDUCTION</text>
+
+      <!-- Phase 1 Box: preparing (Braille Micro-Loader) -->
+      <g>
+        <rect x="430" y="430" width="192" height="80" rx="11" fill="#151513" stroke="#272724" stroke-width="1.25">
+          <animate attributeName="stroke" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.08;0.14;0.34;0.40;1"
+            values="#272724;#F26624;#F26624;#F26624;#272724;#272724"/>
+        </rect>
+        <g><circle cx="444.0" cy="444.0" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.070;0.150;0.250;0.340;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="448.2" cy="444.0" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.108;0.188;0.288;0.378;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="452.4" cy="444.0" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.146;0.226;0.326;0.416;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="456.6" cy="444.0" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.184;0.264;0.364;0.454;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="444.0" cy="448.2" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.108;0.188;0.288;0.378;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="448.2" cy="448.2" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.146;0.226;0.326;0.416;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="452.4" cy="448.2" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.184;0.264;0.364;0.454;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="456.6" cy="448.2" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.070;0.150;0.250;0.340;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="444.0" cy="452.4" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.146;0.226;0.326;0.416;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="448.2" cy="452.4" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.184;0.264;0.364;0.454;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="452.4" cy="452.4" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.070;0.150;0.250;0.340;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="456.6" cy="452.4" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.108;0.188;0.288;0.378;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="444.0" cy="456.6" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.184;0.264;0.364;0.454;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="448.2" cy="456.6" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.070;0.150;0.250;0.340;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="452.4" cy="456.6" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.108;0.188;0.288;0.378;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle>
+    <circle cx="456.6" cy="456.6" r="1.25" fill="#F26624" opacity="0.30">
+        <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.146;0.226;0.326;0.416;0.42;1"
+          values="0.26;0.26;1;0.38;0.96;0.24;0.26"/>
+      </circle></g>
+        <text x="468" y="455.5" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="13" font-weight="700" fill="#F3F2EE">preparing</text>
+        <text x="444" y="479" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="11" font-weight="500" fill="#A5A39C">0 upstream billing</text>
+        <text x="444" y="497" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">retry &amp; failover safe</text>
+      </g>
+
+      <!-- Phase Transition Connector Arrow -->
+      <g>
+        <line x1="627" y1="470" x2="649" y2="470" stroke="#73716A" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M 644 465.5 L 650 470 L 644 474.5" fill="none" stroke="#73716A" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+
+      <!-- Phase 2 Box: committed (Pinned Account Lock + Morphing Braille-to-Check Badge) -->
+      <rect x="658" y="433" width="190" height="79" rx="11" fill="#000000" opacity="0.18"/>
+      <g>
+        <animateTransform attributeName="transform" type="translate" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.34;0.41;0.86;0.95;1"
+          values="0 0; 0 0; 0 -1.5; 0 -1.5; 0 0; 0 0"
+          calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1"/>
+        <rect x="656" y="430" width="194" height="80" rx="11" fill="#13261C" stroke="#25C26E" stroke-width="1.3">
+          <animate attributeName="fill-opacity" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.34;0.41;0.86;0.95;1"
+            values="0.22;0.22;1;1;0.22;0.22"/>
+          <animate attributeName="stroke-opacity" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.34;0.41;0.86;0.95;1"
+            values="0.30;0.30;1;1;0.30;0.30"/>
+        </rect>
+        <g>
+    <g opacity="0">
+      <circle cx="673.5" cy="446.5" r="1.25" fill="#25C26E"/>
+      <circle cx="678" cy="446.5" r="1.25" fill="#25C26E"/>
+      <circle cx="682.5" cy="446.5" r="1.25" fill="#25C26E"/>
+      <circle cx="673.5" cy="451" r="1.25" fill="#25C26E"/>
+      <circle cx="678" cy="451" r="1.25" fill="#25C26E"/>
+      <circle cx="682.5" cy="451" r="1.25" fill="#25C26E"/>
+      <circle cx="673.5" cy="455.5" r="1.25" fill="#25C26E"/>
+      <circle cx="678" cy="455.5" r="1.25" fill="#25C26E"/>
+      <circle cx="682.5" cy="455.5" r="1.25" fill="#25C26E"/>
+      <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+        keyTimes="0;0.33;0.39;0.88;0.95;1"
+        values="0.72;0.78;0;0;0.72;0.72"/>
+    </g>
+    <rect x="668" y="441" width="20" height="20" rx="5.5" fill="#25C26E" opacity="1">
+      <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+        keyTimes="0;0.34;0.40;0.87;0.94;1"
+        values="0.14;0.14;1;1;0.14;0.14"/>
+    </rect>
+    <rect x="668" y="441" width="20" height="20" rx="5.5" fill="none" stroke="#25C26E" stroke-width="1" opacity="0.5"/>
+    <path d="M 673.5 451.3 L 676.7 454.5 L 682.8 447.8" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1">
+      <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+        keyTimes="0;0.36;0.42;0.87;0.93;1"
+        values="0;0;1;1;0;0"/>
+    </path>
+  </g>
+        <text x="696" y="455.5" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="13" font-weight="700" fill="#F3F2EE">committed</text>
+        <text x="668" y="479" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="11" font-weight="600" fill="#F3F2EE">Pinned (kling, acct_2)</text>
+        <text x="668" y="497" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="600" fill="#25C26E">slot locked · 0x retry</text>
+      </g>
+
+      <!-- Reconcile Safety Bar (Balanced Margins + Typographic Arrow) -->
+      <rect x="430" y="522" width="420" height="34" rx="8.5" fill="#131311" stroke="#272724" stroke-width="1"/>
+      <circle cx="446" cy="539" r="3.5" fill="#25C26E"/>
+      <text x="458" y="542.5" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="500" fill="#A5A39C">Timeout after commit &#8594; reconciling on same account (0x double charge)</text>
+    </g>
+
+    <!-- ==================== STAGE 03: OFFICIAL CHANNELS & OUTPUT (RIGHT) ==================== -->
+    <g id="stage-03-channels">
+      <g>
+    <rect x="932" y="146" width="296" height="424" rx="18" fill="#000000" opacity="0.42" filter="url(#ambientBlur)"></rect>
+    <rect x="929" y="140" width="302" height="427" rx="16" fill="#000000" opacity="0.24"/>
+    <rect x="928" y="137.5" width="304" height="428" rx="16" fill="#000000" opacity="0.18"/>
+  </g>
+      <rect x="928" y="136" width="304" height="428" rx="16" fill="#1B1B19" stroke="#2C2C29" stroke-width="1"/>
+
+      <!-- Left Input Sockets for the 4 Official Channels -->
+      <g>
+    <rect x="921" y="198" width="14" height="24" rx="4" fill="#191917" stroke="#30302C" stroke-width="1"/>
+    <circle cx="925.5" cy="206" r="1.3" fill="#8C8A82"/>
+    <circle cx="930.5" cy="206" r="1.3" fill="#8C8A82"/>
+    <circle cx="925.5" cy="214" r="1.3" fill="#8C8A82"/>
+    <circle cx="930.5" cy="214" r="1.3" fill="#8C8A82"/>
+  </g>
+      <g>
+    <rect x="921" y="244" width="14" height="24" rx="4" fill="#191917" stroke="#30302C" stroke-width="1"/>
+    <circle cx="925.5" cy="252" r="1.3" fill="#8C8A82"/>
+    <circle cx="930.5" cy="252" r="1.3" fill="#8C8A82"/>
+    <circle cx="925.5" cy="260" r="1.3" fill="#8C8A82"/>
+    <circle cx="930.5" cy="260" r="1.3" fill="#8C8A82"/>
+  </g>
+      <g>
+    <rect x="921" y="290" width="14" height="24" rx="4" fill="#13261C" stroke="#25C26E" stroke-width="1"/>
+    <circle cx="925.5" cy="298" r="1.3" fill="#25C26E"/>
+    <circle cx="930.5" cy="298" r="1.3" fill="#25C26E"/>
+    <circle cx="925.5" cy="306" r="1.3" fill="#25C26E"/>
+    <circle cx="930.5" cy="306" r="1.3" fill="#25C26E"/>
+  </g>
+      <g>
+    <rect x="921" y="336" width="14" height="24" rx="4" fill="#191917" stroke="#30302C" stroke-width="1"/>
+    <circle cx="925.5" cy="344" r="1.3" fill="#8C8A82"/>
+    <circle cx="930.5" cy="344" r="1.3" fill="#8C8A82"/>
+    <circle cx="925.5" cy="352" r="1.3" fill="#8C8A82"/>
+    <circle cx="930.5" cy="352" r="1.3" fill="#8C8A82"/>
+  </g>
+
+      <!-- Card Header -->
+      <rect x="946" y="150" width="26" height="20" rx="5" fill="#232320"/>
+      <text x="959" y="164" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#A5A39C">03</text>
+      <text x="980" y="164.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.4" fill="#F3F2EE">OFFICIAL CHANNELS</text>
+      <text x="1212" y="164" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#25C26E">0 SCRAPING</text>
+      <line x1="928" y1="180" x2="1232" y2="180" stroke="#262623" stroke-width="1"/>
+
+      <!-- Channel 1: LibTV MCP -->
+      <g>
+        <rect x="946" y="191" width="268" height="38" rx="9" fill="#151513" stroke="#272724" stroke-width="1"/>
+        <circle cx="962" cy="210" r="3.5" fill="#73716A"/>
+        <text x="974" y="214.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#F3F2EE">LibTV MCP</text>
+        <text x="1202" y="214" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">OAuth 2.1 MCP</text>
+      </g>
+
+      <!-- Channel 2: Dreamina CLI -->
+      <g>
+        <rect x="946" y="237" width="268" height="38" rx="9" fill="#151513" stroke="#272724" stroke-width="1"/>
+        <circle cx="962" cy="256" r="3.5" fill="#73716A"/>
+        <text x="974" y="260.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#F3F2EE">Dreamina CLI</text>
+        <text x="1202" y="260" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">CLI Sandbox</text>
+      </g>
+
+      <!-- Channel 3: Kling (ACTIVE ROUTED TARGET + Tactile Lift) -->
+      <rect x="948" y="286" width="264" height="37" rx="9" fill="#000000" opacity="0.18"/>
+      <g>
+        <animateTransform attributeName="transform" type="translate" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.42;0.50;0.86;0.95;1"
+          values="0 0; 0 0; 0 -1.5; 0 -1.5; 0 0; 0 0"
+          calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1"/>
+        <rect x="946" y="283" width="268" height="38" rx="9" fill="#13261C" stroke="#25C26E" stroke-width="1.3">
+          <animate attributeName="fill-opacity" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.42;0.50;0.86;0.95;1"
+            values="0.20;0.20;1;1;0.20;0.20"/>
+          <animate attributeName="stroke-opacity" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.42;0.50;0.86;0.95;1"
+            values="0.32;0.32;1;1;0.32;0.32"/>
+        </rect>
+        <circle cx="962" cy="302" r="4" fill="#25C26E"/>
+        <text x="974" y="306.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#F3F2EE">Kling</text>
+        <text x="1202" y="306" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" fill="#25C26E">MCP / CLI · ACTIVE</text>
+      </g>
+
+      <!-- Channel 4: Vidu -->
+      <g>
+        <rect x="946" y="329" width="268" height="38" rx="9" fill="#151513" stroke="#272724" stroke-width="1"/>
+        <circle cx="962" cy="348" r="3.5" fill="#73716A"/>
+        <text x="974" y="352.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#F3F2EE">Vidu</text>
+        <text x="1202" y="352" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" fill="#73716A">vidu-cli · nopeak</text>
+      </g>
+
+      <line x1="946" y1="380" x2="1214" y2="380" stroke="#262623" stroke-width="1"/>
+
+      <!-- Unified Media Asset Output Preview Card -->
+      <rect x="946" y="392" width="268" height="154" rx="12" fill="#151513" stroke="#272724" stroke-width="1"/>
+
+      <!-- Editorial Cinema Landscape Frame (Clipped 240x86 — Unobstructed Golden-Hour Sun at cx=1042) -->
+      <g clip-path="url(#mediaFrameClip)">
+        <rect x="960" y="404" width="240" height="86" fill="url(#duskSky)"/>
+        <circle cx="1042" cy="436" r="13.5" fill="#F46E2A" opacity="0.86"/>
+        <path d="M 956 492 Q 1024 448, 1104 474 T 1204 458 L 1204 494 L 956 494 Z" fill="#735A45"/>
+        <path d="M 956 494 Q 1054 458, 1146 480 T 1204 470 L 1204 494 L 956 494 Z" fill="#47372A"/>
+
+        <!-- Viewfinder Overlay & Timecode -->
+        <rect x="968" y="412" width="54" height="18" rx="4" fill="#121211" opacity="0.80"/>
+        <text x="995" y="424.5" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="9.5" font-weight="700" fill="#F3F2EE">16:9 HD</text>
+
+        <rect x="1122" y="412" width="70" height="18" rx="4" fill="#121211" opacity="0.80"/>
+        <text x="1157" y="424.5" text-anchor="middle" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="9.5" font-weight="600" fill="#F3F2EE">00:05.00</text>
+
+        <!-- Tactile Play Indicator Pill -->
+        <g opacity="1">
+          <animate attributeName="opacity" dur="7.2s" repeatCount="indefinite"
+            keyTimes="0;0.48;0.58;0.86;0.95;1"
+            values="0.45;0.45;1;1;0.45;0.45"/>
+          <circle cx="1084" cy="450" r="13.5" fill="#121211" opacity="0.84"/>
+          <path d="M 1081 444.5 L 1090.5 450 L 1081 455.5 Z" fill="#F3F2EE"/>
+        </g>
+      </g>
+      <rect x="960" y="404" width="240" height="86" rx="8" fill="none" stroke="#2C2C29" stroke-width="1"/>
+
+      <!-- SSE Progress Bar -->
+      <rect x="960" y="502" width="240" height="5" rx="2.5" fill="#282824"/>
+      <rect x="960" y="502" width="240" height="5" rx="2.5" fill="#25C26E">
+        <animate attributeName="width" dur="7.2s" repeatCount="indefinite"
+          keyTimes="0;0.42;0.60;0.86;0.96;1"
+          values="32;32;240;240;32;32"
+          calcMode="spline" keySplines="0 0 1 1; 0.22 1 0.36 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1"/>
+      </rect>
+
+      <!-- Delivery Status & Attribution -->
+      <circle cx="965" cy="527" r="3.5" fill="#25C26E"/>
+      <text x="975" y="531" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="700" fill="#F3F2EE">succeeded</text>
+      <text x="1200" y="531" text-anchor="end" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="500" fill="#A5A39C">media_urls · -30 cr</text>
+    </g>
+
+    <!-- ==================== BOTTOM EDITORIAL SPEC BASELINE ==================== -->
+    <g id="footer-specs" font-family="SFMono-Regular, Menlo, 'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="500" fill="#73716A">
+      <text x="48" y="608">01: UNIFIED MCP + REST + OPENAI</text>
+      <text x="364" y="608">02: DETERMINISTIC SMART_BURN ROUTER</text>
+      <text x="706" y="608">03: TWO-PHASE ANTI-DOUBLE-DEDUCTION</text>
+      <text x="1232" y="608" text-anchor="end">04: OFFICIAL CHANNELS ONLY</text>
+    </g>
+  </g>
+</svg>
