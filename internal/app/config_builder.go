@@ -126,8 +126,20 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	rt.Vault = v
 
 	if upserter, ok := rt.Ledger.(accountUpserter); ok {
+		existingAccounts, err := rt.Ledger.Snapshot(ctx)
+		if err != nil {
+			_ = rt.Close(ctx)
+			return nil, fmt.Errorf("snapshot existing ledger accounts: %w", err)
+		}
+		existingByID := make(map[string]domain.AccountState, len(existingAccounts))
+		for _, existing := range existingAccounts {
+			existingByID[existing.ID] = existing
+		}
 		for _, acc := range resolvedAccounts {
 			state := toAccountState(acc, adapters[acc.Provider])
+			if existing, found := existingByID[acc.ID]; found {
+				state = mergePersistedRuntimeState(state, existing)
+			}
 			if err := upserter.UpsertAccount(ctx, state); err != nil {
 				_ = rt.Close(ctx)
 				return nil, fmt.Errorf("register account %q: %w", acc.ID, err)
@@ -269,6 +281,58 @@ func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domai
 		Capabilities:   caps,
 		Buckets:        buckets,
 	}
+}
+
+// mergePersistedRuntimeState 保留 SQLite/内存账本中已持久化的健康度与积分运行态，
+// 避免重启服务或查询余额时被静态配置文件中的零值健康度与种子余额覆盖。
+func mergePersistedRuntimeState(configured, existing domain.AccountState) domain.AccountState {
+	merged := configured
+	merged.Health = cloneHealthSnapshot(existing.Health)
+	merged.Buckets = mergeConfiguredBuckets(configured.Buckets, existing.Buckets)
+	return merged
+}
+
+func cloneHealthSnapshot(h domain.HealthSnapshot) domain.HealthSnapshot {
+	cloned := h
+	if h.CooldownUntil != nil {
+		t := *h.CooldownUntil
+		cloned.CooldownUntil = &t
+	}
+	return cloned
+}
+
+func mergeConfiguredBuckets(configured, existing []domain.CreditBucket) []domain.CreditBucket {
+	if len(configured) == 0 {
+		out := make([]domain.CreditBucket, len(existing))
+		for i, b := range existing {
+			out[i] = cloneCreditBucket(b)
+		}
+		return out
+	}
+	existingByKind := make(map[domain.BucketKind]domain.CreditBucket, len(existing))
+	for _, b := range existing {
+		existingByKind[b.Kind] = b
+	}
+	out := make([]domain.CreditBucket, 0, len(configured))
+	for _, cfgBucket := range configured {
+		if prev, ok := existingByKind[cfgBucket.Kind]; ok {
+			kept := cloneCreditBucket(prev)
+			kept.DailySoftLimit = cfgBucket.DailySoftLimit
+			out = append(out, kept)
+			continue
+		}
+		out = append(out, cloneCreditBucket(cfgBucket))
+	}
+	return out
+}
+
+func cloneCreditBucket(b domain.CreditBucket) domain.CreditBucket {
+	cloned := b
+	if b.ResetsAt != nil {
+		t := *b.ResetsAt
+		cloned.ResetsAt = &t
+	}
+	return cloned
 }
 
 // SyncQuotas 对所有已启用且支持实时查余额的账号同步积分并写回账本。
