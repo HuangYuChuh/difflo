@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Vet, Race Test & Cross-Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Race Test
+        run: go test -race -count=1 ./...
+
+      - name: Build Zero-CGO Binaries (Linux, macOS, Windows)
+        run: |
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /tmp/difflo-linux-amd64   ./cmd/difflo
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/difflo-darwin-arm64  ./cmd/difflo
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/difflo-windows-amd64.exe ./cmd/difflo
+          /tmp/difflo-linux-amd64 version

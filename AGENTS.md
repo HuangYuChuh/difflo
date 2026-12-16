@@ -13,7 +13,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 ## Directory Layout
 - `cmd/difflo/`: CLI entrypoint (`serve`, `mcp`, `version`) and full-stack integration tests.
 - `internal/domain/`: Core types for jobs, media assets, accounts, credit buckets, capabilities, and route modes.
-- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`).
+- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`internal/adapter/dreamina/`).
 - `internal/router/`: Deterministic route planner (`smart_burn`, `smart_value`, `smart_fast`, `order`).
 - `internal/ledger/`: Memory and pure-Go SQLite shadow credit ledger, concurrency slot locks, lease reclamation, and cooldown tracking.
 - `internal/vault/`: AES-256-GCM encrypted credential store and unified secret redaction.
