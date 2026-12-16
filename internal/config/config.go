@@ -34,10 +34,11 @@ var (
 
 // Config defines the JSON configuration loaded by Difflo CLI subcommands.
 type Config struct {
-	DataDir    string                    `json:"data_dir,omitempty"`
-	ListenAddr string                    `json:"listen_addr,omitempty"`
-	Providers  map[string]ProviderConfig `json:"providers,omitempty"`
-	Accounts   []AccountConfig           `json:"accounts,omitempty"`
+	DataDir       string                    `json:"data_dir,omitempty"`
+	ListenAddr    string                    `json:"listen_addr,omitempty"`
+	PublicBaseURL string                    `json:"public_base_url,omitempty"`
+	Providers     map[string]ProviderConfig `json:"providers,omitempty"`
+	Accounts      []AccountConfig           `json:"accounts,omitempty"`
 }
 
 // ProviderConfig configures an official provider channel and its pooled accounts.
@@ -239,6 +240,7 @@ func (c *Config) normalize() {
 	if c.ListenAddr == "" {
 		c.ListenAddr = DefaultListenAddr
 	}
+	c.PublicBaseURL = strings.TrimRight(strings.TrimSpace(c.PublicBaseURL), "/")
 	if c.Providers == nil {
 		c.Providers = make(map[string]ProviderConfig)
 	}

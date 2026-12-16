@@ -35,10 +35,13 @@ const (
 
 type Config struct {
 	Addr              string
+	PublicBaseURL     string
 	Version           string
 	DBPath            string
 	Ledger            ledger.Ledger
 	AssetStore        staging.AssetStore
+	PersistOutputs    bool
+	MediaHTTPClient   *http.Client
 	Adapters          map[string]adapter.ProviderAdapter
 	EngineConfig      engine.Config
 	GatewayOptions    []gateway.Option
@@ -62,6 +65,7 @@ type DoctorReport struct {
 
 type Runtime struct {
 	Addr          string
+	PublicBaseURL string
 	Version       string
 	DataDir       string
 	VaultSource   string
@@ -69,6 +73,7 @@ type Runtime struct {
 	LedgerBackend string
 	Adapters      []string
 
+	addrMu         sync.RWMutex
 	adaptersByName map[string]adapter.ProviderAdapter
 	Vault          vault.Vault
 	AssetStore     staging.AssetStore
@@ -174,7 +179,25 @@ func Build(cfg Config) (*Runtime, error) {
 		assetStore = staging.NewMemoryAssetStore()
 	}
 
-	eng := engine.New(activeLedger, cleanAdapters, cfg.EngineConfig)
+	rt := &Runtime{
+		Addr:           addr,
+		PublicBaseURL:  strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
+		Version:        version,
+		DBPath:         reportedDBPath,
+		LedgerBackend:  backend,
+		Adapters:       adapterNames,
+		adaptersByName: cleanAdapters,
+		AssetStore:     assetStore,
+		Ledger:         activeLedger,
+		ledgerCloser:   closer,
+	}
+
+	engineCfg := cfg.EngineConfig
+	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
+		engineCfg.MediaPersister = NewStagingPersister(assetStore, rt.effectivePublicBaseURL, cfg.MediaHTTPClient)
+	}
+
+	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
 	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
 
@@ -198,23 +221,14 @@ func Build(cfg Config) (*Runtime, error) {
 		},
 	}
 
-	return &Runtime{
-		Addr:           addr,
-		Version:        version,
-		DBPath:         reportedDBPath,
-		LedgerBackend:  backend,
-		Adapters:       adapterNames,
-		adaptersByName: cleanAdapters,
-		AssetStore:     assetStore,
-		Ledger:         activeLedger,
-		Engine:         eng,
-		JobService:     jobSvc,
-		MCP:            mcpSrv,
-		Gateway:        gwSrv,
-		HTTPServer:     httpSrv,
-		cancelHTTPBase: cancelHTTPBase,
-		ledgerCloser:   closer,
-	}, nil
+	rt.Engine = eng
+	rt.JobService = jobSvc
+	rt.MCP = mcpSrv
+	rt.Gateway = gwSrv
+	rt.HTTPServer = httpSrv
+	rt.cancelHTTPBase = cancelHTTPBase
+
+	return rt, nil
 }
 
 func (r *Runtime) ListenAndServe() error {
@@ -224,13 +238,35 @@ func (r *Runtime) ListenAndServe() error {
 	return r.HTTPServer.ListenAndServe()
 }
 
+func (r *Runtime) effectivePublicBaseURL() string {
+	if r == nil {
+		return ""
+	}
+	r.addrMu.RLock()
+	pub := r.PublicBaseURL
+	addr := r.Addr
+	r.addrMu.RUnlock()
+	if pub != "" {
+		return pub
+	}
+	if addr == "" {
+		return ""
+	}
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return strings.TrimRight(addr, "/")
+	}
+	return "http://" + addr
+}
+
 func (r *Runtime) Serve(ln net.Listener) error {
 	if r == nil || r.HTTPServer == nil {
 		return gateway.ErrServiceUnavailable
 	}
 	if ln != nil && ln.Addr() != nil {
 		bound := ln.Addr().String()
+		r.addrMu.Lock()
 		r.Addr = bound
+		r.addrMu.Unlock()
 		r.HTTPServer.Addr = bound
 		if r.Gateway != nil {
 			r.Gateway.Addr = bound

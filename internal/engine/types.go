@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -22,6 +23,7 @@ const (
 	defaultPollInterval         = 2 * time.Second
 	defaultPollTimeout          = 5 * time.Minute
 	defaultReconcileTimeout     = 30 * time.Second
+	defaultPersistTimeout       = 60 * time.Second
 	defaultSettleTimeout        = 5 * time.Second
 	defaultLeaseBuffer          = 1 * time.Minute
 	defaultLeaseTTL             = 10 * time.Minute
@@ -39,6 +41,7 @@ type Config struct {
 	PollAttemptTimeout   time.Duration
 	SubmitTimeout        time.Duration
 	ReconcileTimeout     time.Duration
+	PersistTimeout       time.Duration
 	PrepareCooldown      time.Duration
 	SettleTimeout        time.Duration
 	DefaultEstimatedCost float64
@@ -48,6 +51,8 @@ type Config struct {
 	ProbeGranter         func(now time.Time, accounts []domain.AccountState) map[string]bool
 	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
 	OnHealthRecordError  func(jobID string, accountID string, err error)
+	// MediaPersister 在任务进入 Succeeded 前将上游临时媒体落盘并替换为稳定访问地址。
+	MediaPersister       func(ctx context.Context, mediaURLs []string) ([]string, error)
 }
 
 // DefaultConfig 返回带安全超时与回退阈值的默认配置。
@@ -59,6 +64,7 @@ func DefaultConfig() Config {
 		PollTimeout:          defaultPollTimeout,
 		SubmitTimeout:        defaultSubmitTimeout,
 		ReconcileTimeout:     defaultReconcileTimeout,
+		PersistTimeout:       defaultPersistTimeout,
 		PrepareCooldown:      defaultPrepareCooldown,
 		SettleTimeout:        defaultSettleTimeout,
 		DefaultEstimatedCost: defaultEstimatedCost,
@@ -82,6 +88,9 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.ReconcileTimeout <= 0 {
 		cfg.ReconcileTimeout = defaultReconcileTimeout
+	}
+	if cfg.PersistTimeout <= 0 {
+		cfg.PersistTimeout = defaultPersistTimeout
 	}
 	if cfg.PrepareCooldown <= 0 {
 		cfg.PrepareCooldown = defaultPrepareCooldown

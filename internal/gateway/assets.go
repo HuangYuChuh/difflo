@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/HuangYuChuh/difflo/internal/staging"
@@ -99,6 +100,59 @@ func (s *Server) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
 		SizeBytes: meta.SizeBytes,
 		SHA256:    meta.SHA256,
 	})
+}
+
+func (s *Server) handleDownloadAsset(w http.ResponseWriter, r *http.Request) {
+	if s.assets == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "service_unavailable", "asset store is not configured")
+		return
+	}
+
+	assetID := strings.TrimSpace(r.PathValue("asset_id"))
+	data, err := s.assets.Load(r.Context(), assetID)
+	if err != nil {
+		switch {
+		case errors.Is(err, staging.ErrInvalidAssetID):
+			writeAPIError(w, http.StatusBadRequest, "invalid_asset_id", "invalid asset_id")
+		case errors.Is(err, staging.ErrAssetNotFound):
+			writeAPIError(w, http.StatusNotFound, "asset_not_found", "asset not found")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "internal_error", "failed to load media asset")
+		}
+		return
+	}
+
+	etag := `"` + data.Meta.SHA256 + `"`
+	w.Header().Set("Content-Type", data.Meta.MimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data.Data)))
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && etagMatches(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data.Data)
+}
+
+func etagMatches(headerVal, etag string) bool {
+	if headerVal == "*" {
+		return true
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		candidate := strings.TrimSpace(part)
+		candidate = strings.TrimPrefix(candidate, "W/")
+		if candidate == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func readMultipartAssetUpload(w http.ResponseWriter, r *http.Request) (string, string, []byte, error) {

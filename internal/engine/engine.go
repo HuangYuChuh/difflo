@@ -689,9 +689,22 @@ func (e *Engine) settleIfTerminal(
 			entry.finishFailed(attemptIdx, "ledger_commit_error", fmt.Sprintf("commit reservation %q failed: %v", settler.res.ID, err), status.Progress, e.now())
 			return true
 		}
+		mediaURLs := status.MediaURLs
+		if e.cfg.MediaPersister != nil && len(mediaURLs) > 0 {
+			persistCtx, cancel := context.WithTimeout(e.bgCtx, e.cfg.PersistTimeout)
+			persisted, pErr := e.cfg.MediaPersister(persistCtx, mediaURLs)
+			cancel()
+			if pErr != nil {
+				finishTime := e.now()
+				e.recordHealthOutcome(entry.id(), settler.res.AccountID, true, finishTime.Sub(attemptStartedAt))
+				entry.finishFailed(attemptIdx, "media_persist_failed", fmt.Sprintf("persist generated media failed: %v", pErr), status.Progress, finishTime)
+				return true
+			}
+			mediaURLs = persisted
+		}
 		finishTime := e.now()
 		e.recordHealthOutcome(entry.id(), settler.res.AccountID, true, finishTime.Sub(attemptStartedAt))
-		entry.finishSucceeded(attemptIdx, status.MediaURLs, actualCost, finishTime)
+		entry.finishSucceeded(attemptIdx, mediaURLs, actualCost, finishTime)
 		return true
 
 	case domain.PhaseFailed:

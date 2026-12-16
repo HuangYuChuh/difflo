@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -29,7 +32,6 @@ func TestDreaminaFullStackSmoke(t *testing.T) {
 	fakeBin := buildFakeDreaminaCLI(ctx, t)
 	netHarness := newTestNetwork(t, 30*time.Second)
 
-	samplePNG := encodeSamplePNG(t, 64, 64)
 	var pngDownloads atomic.Int32
 	pngMux := http.NewServeMux()
 	pngMux.HandleFunc("GET /assets/", func(w http.ResponseWriter, r *http.Request) {
@@ -37,10 +39,17 @@ func TestDreaminaFullStackSmoke(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		pngDownloads.Add(1)
+		seq := pngDownloads.Add(1)
+		img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+		img.Set(0, 0, color.RGBA{R: uint8(seq * 40), G: 120, B: 200, A: 255})
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(samplePNG)
+		_, _ = w.Write(buf.Bytes())
 	})
 	pngSrv := netHarness.newHTTPTestServer(t, pngMux)
 
@@ -180,6 +189,9 @@ func TestDreaminaFullStackSmoke(t *testing.T) {
 	}
 	if len(finalRESTJob.MediaURLs) != 1 || finalRESTJob.MediaURLs[0] != lastSSE.MediaURLs[0] {
 		t.Fatalf("REST vs SSE media URL mismatch: rest=%v sse=%v", finalRESTJob.MediaURLs, lastSSE.MediaURLs)
+	}
+	if !strings.Contains(finalRESTJob.MediaURLs[0], "/v1/media/assets/ast_") {
+		t.Fatalf("expected persisted local asset URL, got %q", finalRESTJob.MediaURLs[0])
 	}
 
 	restPNG := downloadBytes(ctx, t, netHarness.client, finalRESTJob.MediaURLs[0])

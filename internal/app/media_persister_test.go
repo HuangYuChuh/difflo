@@ -1,0 +1,256 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
+	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/engine"
+	"github.com/HuangYuChuh/difflo/internal/ledger"
+	"github.com/HuangYuChuh/difflo/internal/staging"
+)
+
+func makeTestPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(1, 1, color.RGBA{R: 30, G: 180, B: 220, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+type staticMediaAdapter struct {
+	name      string
+	mediaURLs []string
+	cost      float64
+}
+
+func (a *staticMediaAdapter) Name() string               { return a.name }
+func (a *staticMediaAdapter) Channel() domain.ChannelKind { return domain.ChannelOfficialAPI }
+func (a *staticMediaAdapter) Capabilities() domain.CapabilitySet {
+	return domain.CapabilitySet{MediaKinds: []domain.MediaKind{domain.MediaImage}}
+}
+func (a *staticMediaAdapter) Prepare(_ context.Context, accountID string, spec domain.JobSpec) (adapter.PreparedPayload, error) {
+	return adapter.PreparedPayload{Provider: a.name, AccountID: accountID, Params: map[string]any{"prompt": spec.Prompt}}, nil
+}
+func (a *staticMediaAdapter) Submit(_ context.Context, prepared adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
+	return adapter.UpstreamReceipt{Provider: a.name, AccountID: prepared.AccountID, UpstreamJobID: "up_1"}, nil
+}
+func (a *staticMediaAdapter) Poll(_ context.Context, _ adapter.UpstreamReceipt) (adapter.UpstreamStatus, error) {
+	return adapter.UpstreamStatus{
+		Phase:      domain.PhaseSucceeded,
+		Progress:   100,
+		MediaURLs:  a.mediaURLs,
+		CreditCost: a.cost,
+	}, nil
+}
+func (a *staticMediaAdapter) Reconcile(_ context.Context, _ string, _ string) (adapter.UpstreamStatus, error) {
+	return adapter.UpstreamStatus{Phase: domain.PhaseSucceeded, Progress: 100, MediaURLs: a.mediaURLs, CreditCost: a.cost}, nil
+}
+func (a *staticMediaAdapter) Quota(_ context.Context, _ string) (adapter.QuotaSnapshot, error) {
+	return adapter.QuotaSnapshot{}, adapter.ErrQuotaUnsupported
+}
+
+func TestPersistOutputsEndToEndSurvivesUpstreamShutdown(t *testing.T) {
+	pngBytes := makeTestPNG(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+
+	memLedger := ledger.NewMemoryLedger()
+	if err := memLedger.UpsertAccount(context.Background(), domain.AccountState{
+		ID:             "acc-1",
+		Provider:       "stub",
+		Enabled:        true,
+		MaxConcurrency: 2,
+		Capabilities:   domain.CapabilitySet{MediaKinds: []domain.MediaKind{domain.MediaImage}},
+		Buckets:        []domain.CreditBucket{{Kind: domain.BucketMonthlySub, Remaining: 100, KnownExact: true}},
+	}); err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+
+	engCfg := engine.DefaultConfig()
+	engCfg.PollInterval = 10 * time.Millisecond
+
+	rt, err := Build(Config{
+		Addr:           "127.0.0.1:0",
+		Ledger:         memLedger,
+		AssetStore:     staging.NewMemoryAssetStore(),
+		PersistOutputs: true,
+		Adapters: map[string]adapter.ProviderAdapter{
+			"stub": &staticMediaAdapter{name: "stub", mediaURLs: []string{upstream.URL + "/temp-signed.png?x-expires=1"}, cost: 6},
+		},
+		EngineConfig: engCfg,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer func() { _ = rt.Close(context.Background()) }()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	go func() { _ = rt.Serve(ln) }()
+
+	// Wait briefly for Serve to bind rt.Addr.
+	time.Sleep(20 * time.Millisecond)
+
+	rec, err := rt.JobService.SubmitJob(context.Background(), domain.JobSpec{
+		Kind:   domain.MediaImage,
+		Prompt: "ceramic teacup",
+	})
+	if err != nil {
+		t.Fatalf("SubmitJob: %v", err)
+	}
+
+	var stableURL string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := rt.JobService.GetJob(context.Background(), rec.JobID)
+		if err != nil {
+			t.Fatalf("GetJob: %v", err)
+		}
+		if got.Phase == domain.PhaseSucceeded {
+			if len(got.MediaURLs) != 1 {
+				t.Fatalf("expected 1 media url, got %v", got.MediaURLs)
+			}
+			stableURL = got.MediaURLs[0]
+			break
+		}
+		if got.Phase == domain.PhaseFailed {
+			t.Fatalf("job failed unexpectedly: %+v", got.Error)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !strings.Contains(stableURL, "/v1/media/assets/ast_") {
+		t.Fatalf("expected persisted local asset URL, got %q", stableURL)
+	}
+
+	// Shut down upstream server to prove Difflo's persisted URL stays downloadable independently.
+	upstream.Close()
+
+	resp, err := http.Get(stableURL)
+	if err != nil {
+		t.Fatalf("GET persisted asset URL %q: %v", stableURL, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("persisted URL status = %d, want 200", resp.StatusCode)
+	}
+	gotBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read persisted bytes: %v", err)
+	}
+	if !bytes.Equal(gotBytes, pngBytes) {
+		t.Fatalf("persisted PNG bytes mismatch: got %d want %d", len(gotBytes), len(pngBytes))
+	}
+}
+
+func TestStagingPersisterDataURIAndPublicBaseURL(t *testing.T) {
+	pngBytes := makeTestPNG(t)
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+
+	store := staging.NewMemoryAssetStore()
+	persister := NewStagingPersister(store, func() string { return "https://media.difflo.example/" }, nil)
+
+	urls, err := persister(context.Background(), []string{dataURI})
+	if err != nil {
+		t.Fatalf("persister data URI: %v", err)
+	}
+	if len(urls) != 1 || !strings.HasPrefix(urls[0], "https://media.difflo.example/v1/media/assets/ast_") {
+		t.Fatalf("unexpected persisted URL: %v", urls)
+	}
+
+	// Idempotent passthrough for already-staged asset URLs.
+	again, err := persister(context.Background(), urls)
+	if err != nil || len(again) != 1 || again[0] != urls[0] {
+		t.Fatalf("expected idempotent passthrough, got %v (err=%v)", again, err)
+	}
+}
+
+func TestPersistFailureFailsLoudlyAndCommitsLedger(t *testing.T) {
+	badUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer badUpstream.Close()
+
+	memLedger := ledger.NewMemoryLedger()
+	if err := memLedger.UpsertAccount(context.Background(), domain.AccountState{
+		ID:             "acc-1",
+		Provider:       "stub",
+		Enabled:        true,
+		MaxConcurrency: 2,
+		Capabilities:   domain.CapabilitySet{MediaKinds: []domain.MediaKind{domain.MediaImage}},
+		Buckets:        []domain.CreditBucket{{Kind: domain.BucketMonthlySub, Remaining: 100, KnownExact: true}},
+	}); err != nil {
+		t.Fatalf("UpsertAccount: %v", err)
+	}
+
+	engCfg := engine.DefaultConfig()
+	engCfg.PollInterval = 10 * time.Millisecond
+
+	rt, err := Build(Config{
+		Addr:           "127.0.0.1:0",
+		Ledger:         memLedger,
+		AssetStore:     staging.NewMemoryAssetStore(),
+		PersistOutputs: true,
+		Adapters: map[string]adapter.ProviderAdapter{
+			"stub": &staticMediaAdapter{name: "stub", mediaURLs: []string{badUpstream.URL + "/broken.png"}, cost: 10},
+		},
+		EngineConfig: engCfg,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	defer func() { _ = rt.Close(context.Background()) }()
+
+	rec, err := rt.JobService.SubmitJob(context.Background(), domain.JobSpec{
+		Kind:   domain.MediaImage,
+		Prompt: "broken download",
+	})
+	if err != nil {
+		t.Fatalf("SubmitJob: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := rt.JobService.GetJob(context.Background(), rec.JobID)
+		if err != nil {
+			t.Fatalf("GetJob: %v", err)
+		}
+		if got.Phase == domain.PhaseFailed {
+			if got.Error == nil || got.Error.Code != "media_persist_failed" {
+				t.Fatalf("expected media_persist_failed, got %+v", got.Error)
+			}
+			snap, err := memLedger.Snapshot(context.Background())
+			if err != nil {
+				t.Fatalf("Snapshot: %v", err)
+			}
+			if snap[0].Buckets[0].Remaining != 90 || snap[0].ActiveSlots != 0 {
+				t.Fatalf("expected ledger committed (remaining=90, slots=0), got %+v", snap[0])
+			}
+			return
+		}
+		if got.Phase == domain.PhaseSucceeded {
+			t.Fatalf("expected failure when media download fails")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for job failure")
+}

@@ -101,6 +101,8 @@ func (s *Server) nowUTC() time.Time {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("POST /v1/media/assets", s.handleUploadAsset)
+	s.mux.HandleFunc("GET /v1/media/assets/{asset_id}", s.handleDownloadAsset)
+	s.mux.HandleFunc("HEAD /v1/media/assets/{asset_id}", s.handleDownloadAsset)
 	s.mux.HandleFunc("POST /v1/media/quote", s.handleQuoteMedia)
 	s.mux.HandleFunc("POST /v1/media/jobs", s.handleCreateJob)
 	s.mux.HandleFunc("GET /v1/media/jobs/{job_id}", s.handleGetJob)

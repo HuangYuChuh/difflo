@@ -21,10 +21,11 @@ import (
 
 // BuildOptions 允许 CLI 覆盖配置文件中的监听地址、数据目录或数据库路径。
 type BuildOptions struct {
-	Addr    string
-	Version string
-	DataDir string
-	DBPath  string
+	Addr          string
+	PublicBaseURL string
+	Version       string
+	DataDir       string
+	DBPath        string
 }
 
 // QuotaSyncResult 记录单个账号执行上游实时余额同步的结果。
@@ -111,12 +112,19 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	resolvedAccounts := cfg.ResolvedAccounts()
 	adapters := buildConfiguredAdapters(cfg, resolvedAccounts, v, assetStore)
 
+	publicBaseURL := strings.TrimSpace(opts.PublicBaseURL)
+	if publicBaseURL == "" {
+		publicBaseURL = strings.TrimSpace(cfg.PublicBaseURL)
+	}
+
 	rt, err := Build(Config{
-		Addr:       addr,
-		Version:    opts.Version,
-		DBPath:     dbPath,
-		AssetStore: assetStore,
-		Adapters:   adapters,
+		Addr:           addr,
+		PublicBaseURL:  publicBaseURL,
+		Version:        opts.Version,
+		DBPath:         dbPath,
+		AssetStore:     assetStore,
+		PersistOutputs: true,
+		Adapters:       adapters,
 	})
 	if err != nil {
 		return nil, err
