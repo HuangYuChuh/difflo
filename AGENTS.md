@@ -11,13 +11,16 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 5. **Pure routing core**: Keep `internal/router` deterministic and free of network/database I/O so every routing policy is exhaustively covered by fast unit tests.
 
 ## Directory Layout
-- `cmd/difflo/`: CLI entrypoint (`serve`, `version`, `doctor`, `quota`).
+- `cmd/difflo/`: CLI entrypoint (`serve`, `mcp`, `version`, `doctor`, `quota`) and full-stack integration tests.
 - `internal/domain/`: Core types for jobs, media assets, accounts, credit buckets, capabilities, and route modes.
-- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`).
+- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`internal/adapter/dreamina/`).
 - `internal/router/`: Deterministic route planner (`smart_burn`, `smart_value`, `smart_fast`, `order`).
-- `internal/ledger/`: Shadow credit ledger, concurrency slot locks, and cooldown tracking.
-- `internal/gateway/`: HTTP REST server and MCP server layer.
-- `docs/`: Architecture specification and provider contract fixtures.
+- `internal/ledger/`: Memory and pure-Go SQLite shadow credit ledger, concurrency slot locks, lease reclamation, and cooldown tracking.
+- `internal/vault/`: AES-256-GCM encrypted credential store and unified secret redaction.
+- `internal/engine/`: Two-phase async job state machine (`Preparing` failover vs `Committed` account-affine poll & `Reconcile`).
+- `internal/gateway/`: Asynchronous HTTP REST API, SSE progress stream, OpenAI image compatibility endpoint, and `EngineJobService` bridge.
+- `internal/mcp/`: Dual-mode MCP server (stdio and Streamable HTTP) for `generate_image`, `submit_video_job`, and `get_media_job`.
+- `docs/`: Architecture specification, handoff guide, and sanitized official provider contract fixtures (`docs/fixtures/`).
 
 ## Local Verification
 ```sh
