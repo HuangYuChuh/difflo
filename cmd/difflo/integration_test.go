@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -110,6 +110,111 @@ func makeAccount(id, provider string, priority int, remaining float64) domain.Ac
 	}
 }
 
+const inProcessBaseURL = "http://difflo.inprocess"
+
+type inProcessRoundTripper struct {
+	handler http.Handler
+}
+
+type pipeResponseWriter struct {
+	mu           sync.Mutex
+	header       http.Header
+	frozenHeader http.Header
+	code         int
+	wroteHeader  bool
+	pw           *io.PipeWriter
+	ready        chan struct{}
+	readyOnce    sync.Once
+}
+
+func (w *pipeResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *pipeResponseWriter) markHeaderReady() {
+	w.readyOnce.Do(func() {
+		w.mu.Lock()
+		w.wroteHeader = true
+		w.frozenHeader = w.header.Clone()
+		w.mu.Unlock()
+		close(w.ready)
+	})
+}
+
+func (w *pipeResponseWriter) WriteHeader(statusCode int) {
+	w.mu.Lock()
+	if !w.wroteHeader {
+		w.code = statusCode
+	}
+	w.mu.Unlock()
+	w.markHeaderReady()
+}
+
+func (w *pipeResponseWriter) Write(p []byte) (int, error) {
+	w.markHeaderReady()
+	return w.pw.Write(p)
+}
+
+func (w *pipeResponseWriter) Flush() {
+	w.markHeaderReady()
+}
+
+func (w *pipeResponseWriter) statusAndHeader() (int, http.Header) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.code, w.frozenHeader
+}
+
+func (rt *inProcessRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	pr, pw := io.Pipe()
+	w := &pipeResponseWriter{
+		header: make(http.Header),
+		code:   http.StatusOK,
+		pw:     pw,
+		ready:  make(chan struct{}),
+	}
+
+	serverReq := req.Clone(req.Context())
+	if serverReq.Body == nil {
+		serverReq.Body = http.NoBody
+	}
+	if serverReq.RequestURI == "" {
+		serverReq.RequestURI = serverReq.URL.RequestURI()
+	}
+
+	go func() {
+		defer func() {
+			w.markHeaderReady()
+			_ = pw.Close()
+		}()
+		rt.handler.ServeHTTP(w, serverReq)
+	}()
+
+	select {
+	case <-w.ready:
+		code, hdr := w.statusAndHeader()
+		return &http.Response{
+			StatusCode: code,
+			Status:     http.StatusText(code),
+			Proto:      "HTTP/1.1",
+			ProtoMajor: 1,
+			ProtoMinor: 1,
+			Header:     hdr,
+			Body:       pr,
+			Request:    req,
+		}, nil
+	case <-req.Context().Done():
+		_ = pr.Close()
+		return nil, req.Context().Err()
+	}
+}
+
+func newInProcessClient(handler http.Handler) *http.Client {
+	return &http.Client{
+		Transport: &inProcessRoundTripper{handler: handler},
+	}
+}
+
 func TestEndToEndHTTPFailoverSSEAndLedgerSettlement(t *testing.T) {
 	mem := ledger.NewMemoryLedger()
 	ctx := context.Background()
@@ -157,12 +262,11 @@ func TestEndToEndHTTPFailoverSSEAndLedgerSettlement(t *testing.T) {
 		gateway.WithJobService(jobSvc),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
-	ts := httptest.NewServer(gwSrv.Handler())
-	defer ts.Close()
+	client := newInProcessClient(gwSrv.Handler())
 
 	// 1. Submit async job via HTTP REST.
 	reqBody := `{"kind":"image","model":"flux-pro","prompt":"cyberpunk cat","route_mode":"order","idempotency_key":"e2e-failover-1"}`
-	resp, err := http.Post(ts.URL+"/v1/media/jobs", "application/json", strings.NewReader(reqBody))
+	resp, err := client.Post(inProcessBaseURL+"/v1/media/jobs", "application/json", strings.NewReader(reqBody))
 	if err != nil {
 		t.Fatalf("POST /v1/media/jobs: %v", err)
 	}
@@ -179,7 +283,7 @@ func TestEndToEndHTTPFailoverSSEAndLedgerSettlement(t *testing.T) {
 	}
 
 	// 2. Consume SSE stream until terminal event.
-	sseResp, err := http.Get(ts.URL + "/v1/media/jobs/" + created.JobID + "/events")
+	sseResp, err := client.Get(inProcessBaseURL + "/v1/media/jobs/" + created.JobID + "/events")
 	if err != nil {
 		t.Fatalf("GET SSE events: %v", err)
 	}
@@ -209,7 +313,7 @@ func TestEndToEndHTTPFailoverSSEAndLedgerSettlement(t *testing.T) {
 	}
 
 	// 3. Verify GET /v1/media/jobs/{id}.
-	getResp, err := http.Get(ts.URL + "/v1/media/jobs/" + created.JobID)
+	getResp, err := client.Get(inProcessBaseURL + "/v1/media/jobs/" + created.JobID)
 	if err != nil {
 		t.Fatalf("GET job: %v", err)
 	}
@@ -298,11 +402,10 @@ func TestEndToEndOpenAISyncAndCancelReleaseAndSQLiteMCP(t *testing.T) {
 		gateway.WithJobService(jobSvc),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
-	ts := httptest.NewServer(gwSrv.Handler())
-	defer ts.Close()
+	client := newInProcessClient(gwSrv.Handler())
 
 	// 1. OpenAI synchronous /v1/images/generations (up-job-1 -> deducts 4.0).
-	oaResp, err := http.Post(ts.URL+"/v1/images/generations", "application/json",
+	oaResp, err := client.Post(inProcessBaseURL+"/v1/images/generations", "application/json",
 		strings.NewReader(`{"model":"flux-pro","prompt":"minimalist chair"}`))
 	if err != nil {
 		t.Fatalf("POST /v1/images/generations: %v", err)
@@ -324,7 +427,7 @@ func TestEndToEndOpenAISyncAndCancelReleaseAndSQLiteMCP(t *testing.T) {
 	}
 
 	// 2. Submit second job (up-job-2) that blocks in Poll, then cancel via HTTP and verify slot release.
-	cResp, err := http.Post(ts.URL+"/v1/media/jobs", "application/json",
+	cResp, err := client.Post(inProcessBaseURL+"/v1/media/jobs", "application/json",
 		strings.NewReader(`{"kind":"image","model":"flux-pro","prompt":"cancel me"}`))
 	if err != nil {
 		t.Fatalf("POST job 2: %v", err)
@@ -341,7 +444,7 @@ func TestEndToEndOpenAISyncAndCancelReleaseAndSQLiteMCP(t *testing.T) {
 		t.Fatalf("timed out waiting for job 2 to enter Poll")
 	}
 
-	cancelResp, err := http.Post(ts.URL+"/v1/media/jobs/"+rec2.JobID+"/cancel", "application/json", nil)
+	cancelResp, err := client.Post(inProcessBaseURL+"/v1/media/jobs/"+rec2.JobID+"/cancel", "application/json", nil)
 	if err != nil {
 		t.Fatalf("POST cancel: %v", err)
 	}
@@ -359,13 +462,13 @@ func TestEndToEndOpenAISyncAndCancelReleaseAndSQLiteMCP(t *testing.T) {
 
 	// 3. Call MCP Streamable HTTP /mcp generate_image (up-job-3 -> deducts 4.0).
 	mcpReqBody := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"generate_image","arguments":{"prompt":"studio lamp","model":"flux-pro"}}}`
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", bytes.NewBufferString(mcpReqBody))
+	req, err := http.NewRequest(http.MethodPost, inProcessBaseURL+"/mcp", bytes.NewBufferString(mcpReqBody))
 	if err != nil {
 		t.Fatalf("new mcp request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	mcpResp, err := http.DefaultClient.Do(req)
+	mcpResp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("POST /mcp: %v", err)
 	}
