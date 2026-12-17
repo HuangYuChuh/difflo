@@ -163,7 +163,7 @@ func (l *memoryTestLedger) Commit(ctx context.Context, reservationID string, act
 
 	tr, ok := l.reservations[reservationID]
 	if !ok {
-		return fmt.Errorf("unknown reservation %q", reservationID)
+		return fmt.Errorf("%w: unknown reservation %q", ledger.ErrReservationNotFound, reservationID)
 	}
 	if tr.state != resActive {
 		l.doubleSettle++
@@ -195,7 +195,7 @@ func (l *memoryTestLedger) Release(ctx context.Context, reservationID string) er
 
 	tr, ok := l.reservations[reservationID]
 	if !ok {
-		return fmt.Errorf("unknown reservation %q", reservationID)
+		return fmt.Errorf("%w: unknown reservation %q", ledger.ErrReservationNotFound, reservationID)
 	}
 	if tr.state != resActive {
 		l.doubleSettle++
