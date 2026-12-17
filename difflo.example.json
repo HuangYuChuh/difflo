@@ -31,7 +31,7 @@
     },
     "libtv": {
       "channel": "official_mcp",
-      "endpoint": "https://mcp.libtv.example/mcp",
+      "endpoint": "https://mcp.liblib.tv/mcp",
       "accounts": [
         {
           "id": "libtv-example",

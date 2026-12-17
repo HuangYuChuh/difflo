@@ -166,7 +166,7 @@ func defaultInitConfigTemplate(resolvedDir string) initConfigTemplate {
 			},
 			"libtv": {
 				Channel:  domain.ChannelOfficialMCP,
-				Endpoint: defaultLibTVEndpointURL() + "/mcp",
+				Endpoint: defaultLibTVEndpointURL(),
 				Accounts: []initAccountTemplate{
 					{
 						ID:             "libtv-example",
