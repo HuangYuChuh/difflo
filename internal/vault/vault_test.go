@@ -695,6 +695,23 @@ func TestRedactUnifiedQueryKeyAndGoogleRefreshToken(t *testing.T) {
 	}
 }
 
+func TestRedactNestedUploadCredentials(t *testing.T) {
+	t.Parallel()
+	raw := `{"ticket":"private-value","ticket_count":7,"url":"https:\/\/cdn.example.com\/a?kssig=first\/last&version=2"}`
+	for depth := 0; depth < 4; depth++ {
+		clean := Redact("MCP: " + raw)
+		if strings.Contains(clean, "private-value") || strings.Contains(clean, "last") ||
+			!strings.Contains(clean, "ticket_count") || !strings.Contains(clean, "version=2") {
+			t.Errorf("第 %d 层转义的上传凭据或诊断字段脱敏错误", depth)
+		}
+		next, err := json.Marshal(map[string]string{"text": raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = string(next)
+	}
+}
+
 func TestRedactKlingTicketsEscapedJSONMultipartAndURLSignatures(t *testing.T) {
 	t.Parallel()
 

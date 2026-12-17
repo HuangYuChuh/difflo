@@ -1,6 +1,7 @@
 package mcpclient
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -544,6 +545,54 @@ func TestHTTP404SessionRehandshakeAndLargeStreamingSSE(t *testing.T) {
 	}
 	if createCalls.Load() != 0 || initCalls.Load() != 2 {
 		t.Fatalf("non-idempotent tool must never auto-replay on 404: createCalls=%d initCalls=%d", createCalls.Load(), initCalls.Load())
+	}
+}
+
+func TestMediaProxyAllowsLocalProxyOnly(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	rt := newSafeMediaRoundTripper(transportConfig{}).(*safeMediaRoundTripper)
+	defer rt.CloseIdleConnections()
+	rt.proxyFn = http.ProxyURL(&url.URL{Scheme: "http", Host: ln.Addr().String()})
+	client := http.Client{Transport: rt, Timeout: 3 * time.Second}
+	if _, err := client.Get("http://" + ln.Addr().String()); !errors.Is(err, ErrBlockedDestinationIP) {
+		t.Fatalf("不应通过代理访问回环地址 %v", err)
+	}
+	if _, err := rt.proxied.Proxy(&http.Request{}); err == nil {
+		t.Fatal("未指定代理时不能直连")
+	}
+	// 读取真实 HTTP 代理请求行，随即断开连接，避免向外网发送流量。
+	start := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://93.184.216.34/media")
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		start <- err
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	if err := ln.(*net.TCPListener).SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.ReadRequest(bufio.NewReader(conn))
+	if err != nil || req.URL.Host != "93.184.216.34" {
+		t.Fatalf("代理请求未保留公开目标 %v %v", req, err)
+	}
+	_ = conn.Close()
+	if err := <-start; err == nil || errors.Is(err, ErrBlockedDestinationIP) {
+		t.Fatalf("本地代理断开后返回了意外结果 %v", err)
 	}
 }
 

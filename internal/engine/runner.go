@@ -9,7 +9,6 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
-	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/router"
 )
 
@@ -263,7 +262,8 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 	receipt, submitErr := cand.adapter.Submit(submitCtx, cand.prepared)
 	submitCancel()
 
-	if submitErr != nil {
+	// 已有任务编号时，上游可能已扣费。即使同时返回错误，也必须绑定原账号查询。
+	if submitErr != nil && strings.TrimSpace(receipt.UpstreamJobID) == "" {
 		if e.shouldAbortRun(jobCtx, entry) {
 			if e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled during submit") {
 				keepReservationForRecovery = true
@@ -319,10 +319,9 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 	receipt.Provider = cand.decision.Provider
 	receipt.AccountID = cand.decision.AccountID
 
-	e.markReservationSubmitted(cand.settler)
-
 	entry.markCommitted(cand.attemptIdx, receipt, e.now())
 	_ = e.persistJob(entry)
+	cand.settler.markSubmitted(receipt.CreditCost, receipt.CreditCostKnown)
 
 	if e.shouldAbortRun(jobCtx, entry) {
 		if e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled after commit") {
@@ -335,14 +334,6 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 
 	keepReservationForRecovery = e.pollLoop(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, receipt, cand.settler)
 	return false, nil
-}
-
-func (e *Engine) markReservationSubmitted(settler *reservationSettler) {
-	if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && settler != nil && strings.TrimSpace(settler.res.ID) != "" {
-		markCtx, markCancel := context.WithTimeout(context.Background(), e.cfg.SettleTimeout)
-		_ = marker.MarkReservationSubmitted(markCtx, settler.res.ID, settler.res.Estimated)
-		markCancel()
-	}
 }
 
 func (e *Engine) pollTimeoutFor(kind domain.MediaKind) time.Duration {
@@ -492,6 +483,9 @@ func (e *Engine) reconcileOnSameAccount(
 			return false
 		}
 
+		if status.Phase == domain.PhaseCommitted || status.Phase == domain.PhaseRunning {
+			settler.markSubmitted(status.CreditCost, status.CreditCostKnown)
+		}
 		if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseReconciling, status.Progress, e.now()) {
 			_ = e.persistJob(entry)
 		}

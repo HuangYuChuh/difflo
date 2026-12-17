@@ -26,7 +26,7 @@ func TestSyncQuotasInFlightSubmittedVideoZeroDriftMetadataPreservedAndTOCTOUGuar
 		t.Fatalf("NewSQLiteLedger: %v", err)
 	}
 
-	resetsAt := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	resetsAt := time.Now().UTC().Add(24 * time.Hour)
 	if err := sqlLedger.UpsertAccount(ctx, domain.AccountState{
 		ID:             "kling-main",
 		Provider:       "kling",
@@ -72,9 +72,11 @@ func TestSyncQuotasInFlightSubmittedVideoZeroDriftMetadataPreservedAndTOCTOUGuar
 				upstreamBalance -= 10.0
 				mu.Unlock()
 				return adapter.UpstreamReceipt{
-					Provider:      "kling",
-					AccountID:     prepared.AccountID,
-					UpstreamJobID: "kling-vid-001",
+					Provider:        "kling",
+					AccountID:       prepared.AccountID,
+					UpstreamJobID:   "kling-vid-001",
+					CreditCost:      10,
+					CreditCostKnown: true,
 				}, nil
 			},
 			pollFn: func(pCtx context.Context, _ adapter.UpstreamReceipt) (adapter.UpstreamStatus, error) {
@@ -119,7 +121,7 @@ func TestSyncQuotasInFlightSubmittedVideoZeroDriftMetadataPreservedAndTOCTOUGuar
 		Adapters: map[string]adapter.ProviderAdapter{"kling": klingAdp},
 		EngineConfig: engine.Config{
 			PollInterval:         5 * time.Millisecond,
-			DefaultEstimatedCost: 10.0,
+			DefaultEstimatedCost: 1.0,
 		},
 	})
 	if err != nil {
@@ -135,7 +137,11 @@ func TestSyncQuotasInFlightSubmittedVideoZeroDriftMetadataPreservedAndTOCTOUGuar
 		t.Fatalf("Engine.Submit: %v", err)
 	}
 
-	<-pollEntered
+	select {
+	case <-pollEntered:
+	case <-ctx.Done():
+		t.Fatal("等待任务进入轮询超时", ctx.Err())
+	}
 
 	syncRes := rt.SyncQuotas(ctx)
 	if len(syncRes) != 1 || syncRes[0].Status != "synced" {

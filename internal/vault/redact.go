@@ -140,6 +140,10 @@ func IsSensitiveKey(key string) bool {
 
 // Redact 对任意文本（错误消息、日志行、URL、Header、CLI 参数、环境变量、JSON 文本）中的敏感凭据执行安全脱敏。
 func Redact(text string) string {
+	return redactText(text, 0)
+}
+
+func redactText(text string, depth int) string {
 	if text == "" {
 		return ""
 	}
@@ -148,10 +152,31 @@ func Redact(text string) string {
 
 	out = jsonStringFieldPattern.ReplaceAllStringFunc(out, func(match string) string {
 		parts := jsonStringFieldPattern.FindStringSubmatch(match)
-		if len(parts) < 3 || !IsSensitiveKey(parts[1]) {
+		if len(parts) < 3 {
 			return match
 		}
-		return `"` + parts[1] + `"` + parts[2] + `"` + RedactedPlaceholder + `"`
+		prefix := `"` + parts[1] + `"` + parts[2]
+		if IsSensitiveKey(parts[1]) {
+			return prefix + `"` + RedactedPlaceholder + `"`
+		}
+		// MCP 的 text 字段可以多次封装 JSON，先逐层解码再识别票据和签名边界。
+		quoted := match[len(prefix):]
+		if !strings.Contains(quoted, `\`) {
+			return match
+		}
+		var inner string
+		if depth >= 8 || json.Unmarshal([]byte(quoted), &inner) != nil {
+			return prefix + `"` + RedactedPlaceholder + `"`
+		}
+		clean := redactText(inner, depth+1)
+		if clean == inner {
+			return match
+		}
+		encoded, err := json.Marshal(clean)
+		if err != nil {
+			return prefix + `"` + RedactedPlaceholder + `"`
+		}
+		return prefix + string(encoded)
 	})
 
 	out = escapedJSONStringFieldPattern.ReplaceAllStringFunc(out, func(match string) string {

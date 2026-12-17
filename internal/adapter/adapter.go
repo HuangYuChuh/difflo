@@ -29,6 +29,9 @@ type UpstreamReceipt struct {
 	Provider      string
 	AccountID     string
 	UpstreamJobID string
+	// 提交时已知的上游扣费，零积分也必须明确标记。
+	CreditCost      float64 `json:"credit_cost,omitempty"`
+	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`
 }
 
 // UpstreamStatus 描述上游任务状态与产出的媒体地址。

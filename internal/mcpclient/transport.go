@@ -123,6 +123,13 @@ type safeMediaRoundTripper struct {
 	proxied *http.Transport
 }
 
+type selectedProxyKey struct{}
+
+func (rt *safeMediaRoundTripper) CloseIdleConnections() {
+	rt.direct.CloseIdleConnections()
+	rt.proxied.CloseIdleConnections()
+}
+
 func (rt *safeMediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return nil, fmt.Errorf("mcpclient: nil request or url")
@@ -136,7 +143,8 @@ func (rt *safeMediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 			return nil, err
 		}
 		if proxyURL != nil {
-			return rt.proxied.RoundTrip(req)
+			ctx := context.WithValue(req.Context(), selectedProxyKey{}, proxyURL)
+			return rt.proxied.RoundTrip(req.WithContext(ctx))
 		}
 	}
 	return rt.direct.RoundTrip(req)
@@ -152,12 +160,21 @@ func newSafeMediaRoundTripper(cfg transportConfig) http.RoundTripper {
 	proxiedCfg := cfg
 	proxiedCfg.bypassProxy = false
 	proxiedCfg.blockPrivateIP = false
+	proxied := newHTTPTransport(proxiedCfg)
+	// 只用本次已选定的代理，防止第二次路由判断把请求送入不校验 IP 的直连路径。
+	proxied.Proxy = func(req *http.Request) (*url.URL, error) {
+		proxy, ok := req.Context().Value(selectedProxyKey{}).(*url.URL)
+		if !ok || proxy == nil {
+			return nil, errors.New("mcpclient: missing selected proxy")
+		}
+		return proxy, nil
+	}
 
 	return &safeMediaRoundTripper{
 		proxyFn: proxyFn,
 		lookup:  cfg.lookup,
 		direct:  newHTTPTransport(directCfg),
-		proxied: newHTTPTransport(proxiedCfg),
+		proxied: proxied,
 	}
 }
 

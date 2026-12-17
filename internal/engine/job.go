@@ -510,6 +510,7 @@ func sendNonBlocking(ch chan Event, ev Event) {
 
 type reservationSettler struct {
 	mu            sync.Mutex
+	submitted     bool
 	settled       bool
 	tolerateStale bool
 	ledger        ledger.Ledger
@@ -539,6 +540,32 @@ func isStaleReservationError(err error) bool {
 		errors.Is(err, ledger.ErrReservationExpired) ||
 		errors.Is(err, ledger.ErrReservationAlreadyReleased) ||
 		errors.Is(err, ledger.ErrReservationAlreadyCommitted)
+}
+
+// 上游确认受理后只登记一次。账本写入失败仍须跟踪原任务，禁止换号重发。
+func (s *reservationSettler) markSubmitted(cost float64, known bool) {
+	if s == nil || strings.TrimSpace(s.res.ID) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.submitted || s.settled {
+		return
+	}
+	if known && isFiniteNonNegative(cost) {
+		s.res.Estimated = cost
+	}
+	marker, ok := s.ledger.(ledger.SubmittedHoldMarker)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	defer cancel()
+	if err := marker.MarkReservationSubmitted(ctx, s.res.ID, s.res.Estimated); err != nil {
+		log.Printf("difflo engine: ledger submit mark failed for reservation %s: %s", s.res.ID, sanitizeErrorText(err.Error()))
+		return
+	}
+	s.submitted = true
 }
 
 func (s *reservationSettler) Commit(actualCost float64) error {

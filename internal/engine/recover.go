@@ -320,6 +320,7 @@ func (e *Engine) runRecoveredCommittedJob(
 		pinnedReceipt = *receipt
 		pinnedReceipt.Provider = provider
 		pinnedReceipt.AccountID = accountID
+		settler.markSubmitted(pinnedReceipt.CreditCost, pinnedReceipt.CreditCostKnown)
 	}
 
 	idemKey := strings.TrimSpace(entry.specSnapshot().IdempotencyKey)
@@ -365,7 +366,6 @@ func (e *Engine) runRecoveredCommittedJob(
 				if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseRunning, entry.snapshot().Progress, e.now()) {
 					_ = e.persistJob(entry)
 				}
-				e.markReservationSubmitted(settler)
 				keepReservationForRecovery = e.pollLoop(jobCtx, entry, attemptIdx, attemptStartedAt, adp, pinnedReceipt, settler)
 				return
 			}
@@ -400,11 +400,13 @@ func (e *Engine) runRecoveredCommittedJob(
 			if entry.updateNonTerminalProgress(attemptIdx, nextPhase, status.Progress, e.now()) {
 				_ = e.persistJob(entry)
 			}
-			e.markReservationSubmitted(settler)
 			keepReservationForRecovery = e.pollLoop(jobCtx, entry, attemptIdx, attemptStartedAt, adp, pinnedReceipt, settler)
 			return
 		}
 
+		if status.Phase == domain.PhaseCommitted || status.Phase == domain.PhaseRunning {
+			settler.markSubmitted(status.CreditCost, status.CreditCostKnown)
+		}
 		if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseReconciling, status.Progress, e.now()) {
 			_ = e.persistJob(entry)
 		}

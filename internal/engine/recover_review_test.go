@@ -66,6 +66,10 @@ func TestEngineRecover_ReconcileMissFallsBackToPollWhenReceiptExists(t *testing.
 
 	adp := newScriptedAdapter("payg")
 	adp.reconcileFn = func(_ context.Context, _ string, _ string) (adapter.UpstreamStatus, error) {
+		holds, err := sqlLedger.ActivePreDeducted(ctx)
+		if err != nil || holds["acc-payg"][domain.BucketPaygCash] != 0 {
+			t.Errorf("收到回执的任务必须先登记预扣，再开始对账 %v %v", holds, err)
+		}
 		return adapter.UpstreamStatus{}, errors.New("payg: in-memory idempotency cache empty after restart")
 	}
 	adp.pollFn = func(_ context.Context, receipt adapter.UpstreamReceipt) (adapter.UpstreamStatus, error) {

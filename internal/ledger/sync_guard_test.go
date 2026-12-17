@@ -9,6 +9,135 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
+type quotaLedger interface {
+	managedLedger
+	SubmittedHoldMarker
+	HealthRecorder
+	QuotaSnapshot(context.Context) ([]domain.AccountState, map[string]uint64, error)
+	UpsertAccountIfEpoch(context.Context, domain.AccountState, uint64) (bool, error)
+}
+
+func TestQuotaWindowAndHealthVersion(t *testing.T) {
+	t.Parallel()
+	for _, fac := range allLedgerFactories() {
+		t.Run(fac.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			l := fac.open(t, newFakeClock(now)).(quotaLedger)
+			acc := sampleAccount("studio", now.Add(time.Hour))
+			acc.Buckets[0].DailyUsed = 3
+			if err := l.UpsertAccount(ctx, acc); err != nil {
+				t.Fatal(err)
+			}
+			apply := func(change func() error, want bool) {
+				t.Helper()
+				rows, epochs, err := l.QuotaSnapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if change != nil {
+					if err := change(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reset := now.Add(25 * time.Hour)
+				rows[0].Buckets = []domain.CreditBucket{{Kind: domain.BucketDailyFree, ResetsAt: &reset}}
+				if ok, err := l.UpsertAccountIfEpoch(ctx, rows[0], epochs[acc.ID]); ok != want || err != nil {
+					t.Fatalf("应用结果 %t，预期 %t，错误 %v", ok, want, err)
+				}
+			}
+			apply(func() error { return l.RecordOutcome(ctx, acc.ID, false, time.Second) }, false)
+			apply(func() error { return l.MarkCooldown(ctx, acc.ID, time.Minute, "busy") }, false)
+			apply(nil, true)
+			rows, err := l.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := rows[0]
+			b := got.Buckets[0]
+			if !got.Health.RequiresProbe || b.DailyUsed != 0 || b.DailySoftLimit != 3 ||
+				b.ResetsAt == nil || !b.ResetsAt.Equal(now.Add(25*time.Hour)) {
+				t.Fatalf("跨日计数或冷却状态错误 %+v", got)
+			}
+		})
+	}
+}
+
+func TestQuotaSyncMixedHoldsAndPartialResults(t *testing.T) {
+	t.Parallel()
+	for _, fac := range allLedgerFactories() {
+		t.Run(fac.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			l := fac.open(t, newFakeClock(now)).(quotaLedger)
+			acc := sampleAccount("studio", now.Add(time.Hour))
+			acc.MaxConcurrency = 3
+			if err := l.UpsertAccount(ctx, acc); err != nil {
+				t.Fatal(err)
+			}
+			acquire := func(kind domain.BucketKind, cost float64) Reservation {
+				t.Helper()
+				r, err := l.AcquireSlot(ctx, acc.ID, kind, cost, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			first := acquire(domain.BucketDailyFree, 20)
+			video := acquire(domain.BucketDailyFree, 1)
+			monthly := acquire(domain.BucketMonthlySub, 25)
+			if err := l.MarkReservationSubmitted(ctx, video.ID, 10); err != nil {
+				t.Fatal(err)
+			}
+			// 重启后重新登记不能把回执中的实扣 10 分改回预估 1 分。
+			if err := l.MarkReservationSubmitted(ctx, video.ID, 1); err != nil {
+				t.Fatal(err)
+			}
+			rows, epochs, err := l.QuotaSnapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rows[0].Buckets[0].Remaining; got != 30 {
+				t.Fatalf("预估 1 分、实际 10 分，扣费后可用余额应为 30，实际 %v", got)
+			}
+			// 上游只返回每日额度，且其他渠道消费后只剩 3 分。
+			state := rows[0]
+			state.Buckets = []domain.CreditBucket{{Kind: domain.BucketDailyFree, Remaining: 3, KnownExact: true}}
+			if ok, err := l.UpsertAccountIfEpoch(ctx, state, epochs[acc.ID]); !ok || err != nil {
+				t.Fatalf("同步失败 %t %v", ok, err)
+			}
+			if err := l.Commit(ctx, video.ID, 10); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Release(ctx, first.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Release(ctx, monthly.ID); err != nil {
+				t.Fatal(err)
+			}
+			rows, err = l.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rows[0]; got.ActiveSlots != 0 || len(got.Buckets) != 3 ||
+				got.Buckets[0].Remaining != 3 || got.Buckets[1].Remaining != 500 {
+				t.Fatalf("混合预扣后余额错误 %+v", got)
+			}
+			free := acquire(domain.BucketMonthlySub, 10)
+			if err := l.MarkReservationSubmitted(ctx, free.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Commit(ctx, free.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+			rows, err = l.Snapshot(ctx)
+			if err != nil || rows[0].Buckets[1].Remaining != 500 {
+				t.Fatalf("零积分任务结算失败 %v %v", rows, err)
+			}
+		})
+	}
+}
+
 func TestInFlightSubmittedHoldSyncGuardAndEpochTOCTOU(t *testing.T) {
 	t.Parallel()
 

@@ -54,6 +54,7 @@ type accountUpserter interface {
 }
 
 type conditionalAccountUpserter interface {
+	QuotaSnapshot(ctx context.Context) ([]domain.AccountState, map[string]uint64, error)
 	UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error)
 }
 
@@ -410,7 +411,17 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	accounts, err := r.Ledger.Snapshot(ctx)
+	var (
+		accounts []domain.AccountState
+		epochs   map[string]uint64
+		err      error
+	)
+	condUpserter, canCondUpsert := r.Ledger.(conditionalAccountUpserter)
+	if canCondUpsert {
+		accounts, epochs, err = condUpserter.QuotaSnapshot(ctx)
+	} else {
+		accounts, err = r.Ledger.Snapshot(ctx)
+	}
 	if err != nil {
 		return []QuotaSyncResult{{
 			Status: "error",
@@ -419,8 +430,6 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 	}
 
 	upserter, canUpsert := r.Ledger.(accountUpserter)
-	condUpserter, canCondUpsert := r.Ledger.(conditionalAccountUpserter)
-	marker, hasMarker := r.Ledger.(ledger.SubmittedHoldMarker)
 
 	results := make([]QuotaSyncResult, 0, len(accounts))
 	for _, acc := range accounts {
@@ -431,25 +440,6 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 		if adp == nil {
 			continue
 		}
-		var (
-			epochBefore uint64
-			hasEpoch    bool
-		)
-		if hasMarker {
-			ep, epErr := marker.AccountMutationEpoch(ctx, acc.ID)
-			if epErr != nil {
-				results = append(results, QuotaSyncResult{
-					AccountID: acc.ID,
-					Provider:  acc.Provider,
-					Status:    "error",
-					Error:     gateway.SanitizeMessage(epErr.Error()),
-				})
-				continue
-			}
-			epochBefore = ep
-			hasEpoch = true
-		}
-
 		snap, qErr := adp.Quota(ctx, acc.ID)
 		if errors.Is(qErr, adapter.ErrQuotaUnsupported) {
 			results = append(results, QuotaSyncResult{
@@ -469,9 +459,9 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 			continue
 		}
 		if (canUpsert || canCondUpsert) && len(snap.Buckets) > 0 {
-			acc.Buckets = mergeQuotaSyncBuckets(acc.Buckets, snap.Buckets, time.Now().UTC())
-			if hasEpoch && canCondUpsert {
-				applied, uErr := condUpserter.UpsertAccountIfEpoch(ctx, acc, epochBefore)
+			if canCondUpsert {
+				acc.Buckets = snap.Buckets
+				applied, uErr := condUpserter.UpsertAccountIfEpoch(ctx, acc, epochs[acc.ID])
 				if uErr != nil {
 					results = append(results, QuotaSyncResult{
 						AccountID: acc.ID,
@@ -490,27 +480,8 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 					continue
 				}
 			} else {
-				if hasEpoch {
-					epochNow, epErr := marker.AccountMutationEpoch(ctx, acc.ID)
-					if epErr != nil {
-						results = append(results, QuotaSyncResult{
-							AccountID: acc.ID,
-							Provider:  acc.Provider,
-							Status:    "error",
-							Error:     gateway.SanitizeMessage(epErr.Error()),
-						})
-						continue
-					}
-					if epochNow != epochBefore {
-						results = append(results, QuotaSyncResult{
-							AccountID: acc.ID,
-							Provider:  acc.Provider,
-							Status:    "skipped_stale",
-						})
-						continue
-					}
-				}
 				if canUpsert {
+					acc.Buckets = ledger.MergeQuotaBuckets(acc.Buckets, snap.Buckets, time.Now().UTC())
 					if uErr := upserter.UpsertAccount(ctx, acc); uErr != nil {
 						results = append(results, QuotaSyncResult{
 							AccountID: acc.ID,
@@ -530,50 +501,6 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 		})
 	}
 	return results
-}
-
-func isSyncBucketWindowRolledOver(prev, incoming domain.CreditBucket, now time.Time) bool {
-	if prev.ResetsAt == nil || prev.ResetsAt.IsZero() {
-		return false
-	}
-	if !now.Before(*prev.ResetsAt) {
-		return true
-	}
-	return incoming.ResetsAt != nil && !incoming.ResetsAt.IsZero() && incoming.ResetsAt.After(*prev.ResetsAt)
-}
-
-func mergeQuotaSyncBuckets(existing, live []domain.CreditBucket, now time.Time) []domain.CreditBucket {
-	if len(live) == 0 {
-		return existing
-	}
-	existingByKind := make(map[domain.BucketKind]domain.CreditBucket, len(existing))
-	for _, b := range existing {
-		existingByKind[b.Kind] = b
-	}
-	seen := make(map[domain.BucketKind]bool, len(live))
-	out := make([]domain.CreditBucket, 0, max(len(live), len(existing)))
-	for _, lb := range live {
-		merged := cloneCreditBucket(lb)
-		if prev, ok := existingByKind[lb.Kind]; ok {
-			if merged.DailySoftLimit == 0 && prev.DailySoftLimit > 0 {
-				merged.DailySoftLimit = prev.DailySoftLimit
-			}
-			if merged.DailyUsed == 0 && prev.DailyUsed > 0 && !isSyncBucketWindowRolledOver(prev, merged, now) {
-				merged.DailyUsed = prev.DailyUsed
-			}
-			if (merged.ResetsAt == nil || merged.ResetsAt.IsZero()) && prev.ResetsAt != nil {
-				merged.ResetsAt = cloneCreditBucket(prev).ResetsAt
-			}
-		}
-		seen[lb.Kind] = true
-		out = append(out, merged)
-	}
-	for _, prev := range existing {
-		if !seen[prev.Kind] {
-			out = append(out, cloneCreditBucket(prev))
-		}
-	}
-	return out
 }
 
 // Quota 生成当前账本账号与积分桶快照（可选先执行实时余额同步）。

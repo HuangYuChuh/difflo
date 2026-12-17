@@ -88,10 +88,6 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		}
 	}
 
-	if hasExisting {
-		cloned.Buckets = preserveExistingBucketMetadata(cloned.Buckets, existing.state.Buckets, normalizeTime(l.clock()))
-	}
-
 	inFlight := l.activeReservationsForAccountLocked(cloned.ID)
 	cloned.ActiveSlots = len(inFlight)
 
@@ -100,29 +96,18 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		bucketIdxByKind[cloned.Buckets[i].Kind] = i
 	}
 	for _, rec := range inFlight {
-		if !rec.submitted || rec.upstreamDeducted <= 0 {
+		idx, ok := bucketIdxByKind[rec.reservation.BucketKind]
+		if !ok {
+			if expectedEpoch == nil {
+				rec.preDeducted = 0
+			}
 			continue
 		}
-		if idx, ok := bucketIdxByKind[rec.reservation.BucketKind]; ok {
-			cloned.Buckets[idx].Remaining = sanitizeBalance(cloned.Buckets[idx].Remaining + rec.upstreamDeducted)
-		}
+		rec.preDeducted = applyHold(&cloned.Buckets[idx], rec.submitted, rec.upstreamDeducted, rec.reservation.Estimated)
 	}
-	// 先扣减已提交（submitted）的预占，再扣减未提交的预占，确保 Loop 1 还原的实扣额优先归属已提交租约。
-	for _, wantSubmitted := range []bool{true, false} {
-		for _, rec := range inFlight {
-			if rec.submitted != wantSubmitted {
-				continue
-			}
-			idx, ok := bucketIdxByKind[rec.reservation.BucketKind]
-			if !ok {
-				rec.preDeducted = 0
-				continue
-			}
-			avail := cloned.Buckets[idx].Remaining
-			hold := math.Min(rec.reservation.Estimated, avail)
-			cloned.Buckets[idx].Remaining = sanitizeBalance(avail - hold)
-			rec.preDeducted = hold
-		}
+
+	if expectedEpoch != nil {
+		cloned.Buckets = MergeQuotaBuckets(existing.state.Buckets, cloned.Buckets, normalizeTime(l.clock()))
 	}
 
 	reason := ""
@@ -157,10 +142,9 @@ func isBucketWindowRolledOver(prev, incoming domain.CreditBucket, now time.Time)
 	return incoming.ResetsAt != nil && !incoming.ResetsAt.IsZero() && incoming.ResetsAt.After(*prev.ResetsAt)
 }
 
-func preserveExistingBucketMetadata(incoming, existing []domain.CreditBucket, now time.Time) []domain.CreditBucket {
-	if len(incoming) == 0 || len(existing) == 0 {
-		return incoming
-	}
+// MergeQuotaBuckets 保留上游没返回的积分桶，避免对本地余额再次预扣。
+func MergeQuotaBuckets(existing, live []domain.CreditBucket, now time.Time) []domain.CreditBucket {
+	incoming := cloneAccountState(domain.AccountState{Buckets: live}).Buckets
 	existingByKind := make(map[domain.BucketKind]domain.CreditBucket, len(existing))
 	for _, b := range existing {
 		existingByKind[b.Kind] = b
@@ -170,14 +154,21 @@ func preserveExistingBucketMetadata(incoming, existing []domain.CreditBucket, no
 		if !ok {
 			continue
 		}
+		delete(existingByKind, incoming[i].Kind)
 		if incoming[i].DailySoftLimit == 0 && prev.DailySoftLimit > 0 {
 			incoming[i].DailySoftLimit = prev.DailySoftLimit
 		}
 		if incoming[i].DailyUsed == 0 && prev.DailyUsed > 0 && !isBucketWindowRolledOver(prev, incoming[i], now) {
 			incoming[i].DailyUsed = prev.DailyUsed
 		}
-		if incoming[i].ResetsAt == nil && prev.ResetsAt != nil {
+		if incoming[i].ResetsAt == nil && prev.ResetsAt != nil && prev.ResetsAt.After(now) {
 			incoming[i].ResetsAt = cloneTimePtr(prev.ResetsAt)
+		}
+	}
+	for _, b := range existing {
+		if _, missing := existingByKind[b.Kind]; missing {
+			b.ResetsAt = cloneTimePtr(b.ResetsAt)
+			incoming = append(incoming, b)
 		}
 	}
 	return incoming
@@ -214,10 +205,21 @@ func (l *MemoryLedger) MarkReservationSubmitted(ctx context.Context, reservation
 		return fmt.Errorf("ledger: unknown reservation status %q", rec.status)
 	}
 
-	capped := math.Min(sanitizeBalance(upstreamDeducted), rec.preDeducted)
+	if rec.submitted {
+		return nil
+	}
 	rec.submitted = true
-	rec.upstreamDeducted = sanitizeBalance(capped)
+	rec.upstreamDeducted = sanitizeBalance(upstreamDeducted)
 	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
+		for i := range accRec.state.Buckets {
+			b := &accRec.state.Buckets[i]
+			if b.Kind == rec.reservation.BucketKind {
+				available := b.Remaining + rec.preDeducted
+				rec.preDeducted = min(available, rec.upstreamDeducted)
+				b.Remaining = sanitizeBalance(available - rec.preDeducted)
+				break
+			}
+		}
 		accRec.mutationEpoch++
 	}
 	return nil
@@ -524,6 +526,7 @@ func (l *MemoryLedger) MarkCooldown(ctx context.Context, accountID string, durat
 	until := normalizeTime(l.clock()).Add(duration)
 	accRec.state.Health.CooldownUntil = &until
 	accRec.state.Health.RequiresProbe = true
+	accRec.mutationEpoch++
 	accRec.cooldownReason = reason
 	return nil
 }
@@ -557,6 +560,7 @@ func (l *MemoryLedger) RecordOutcome(ctx context.Context, accountID string, succ
 		clampedLatency,
 	)
 	accRec.state.Health = nextHealth
+	accRec.mutationEpoch++
 	accRec.healthSamples = nextSamples
 	accRec.cooldownReason = nextReason
 	return nil
@@ -564,6 +568,17 @@ func (l *MemoryLedger) RecordOutcome(ctx context.Context, accountID string, succ
 
 // Snapshot 返回按账号 ID 排序的全部账号深拷贝快照。
 func (l *MemoryLedger) Snapshot(ctx context.Context) ([]domain.AccountState, error) {
+	return l.snapshot(ctx, nil)
+}
+
+// QuotaSnapshot 在同一个锁内读取账号和版本，保护多账号同步期间的并发变更。
+func (l *MemoryLedger) QuotaSnapshot(ctx context.Context) ([]domain.AccountState, map[string]uint64, error) {
+	epochs := make(map[string]uint64)
+	accounts, err := l.snapshot(ctx, epochs)
+	return accounts, epochs, err
+}
+
+func (l *MemoryLedger) snapshot(ctx context.Context, epochs map[string]uint64) ([]domain.AccountState, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -573,6 +588,9 @@ func (l *MemoryLedger) Snapshot(ctx context.Context) ([]domain.AccountState, err
 
 	out := make([]domain.AccountState, 0, len(l.accounts))
 	for _, rec := range l.accounts {
+		if epochs != nil {
+			epochs[rec.state.ID] = rec.mutationEpoch
+		}
 		out = append(out, cloneAccountState(rec.state))
 	}
 	sort.Slice(out, func(i, j int) bool {

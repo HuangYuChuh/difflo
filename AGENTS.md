@@ -23,6 +23,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/engine/`: Two-phase async job state machine (`Preparing` failover vs `Committed` account-affine poll & `Reconcile`).
 - `internal/gateway/`: Asynchronous HTTP REST API (`/v1/media/assets`, `/v1/media/quote`, `/v1/media/jobs`, SSE), and OpenAI image compatibility endpoint.
 - `internal/mcp/`: Dual-mode MCP server (stdio and Streamable HTTP) for `generate_image`, `submit_video_job`, and `get_media_job`.
+- `internal/mcpclient/`: Shared Remote MCP transport, JSON-RPC and SSE decoding, session negotiation, OAuth discovery and encrypted token storage.
 - `internal/e2e/`: Cross-platform offline deterministic full-stack smoke tests and opt-in `DIFFLO_LIVE_DREAMINA=1` live generation smoke tests.
 - `docs/`: Architecture specification, handoff guide, and sanitized official provider contract fixtures (`docs/fixtures/`).
 

@@ -9,6 +9,16 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
+// 上游余额已经包含已提交任务的扣费，只需冻结尚未提交的预约。
+func applyHold(bucket *domain.CreditBucket, submitted bool, paid, estimated float64) float64 {
+	if submitted {
+		return paid
+	}
+	hold := min(estimated, bucket.Remaining)
+	bucket.Remaining = sanitizeBalance(bucket.Remaining - hold)
+	return hold
+}
+
 type bucketHoldTotals struct {
 	preDeducted       float64
 	submittedUpstream float64
