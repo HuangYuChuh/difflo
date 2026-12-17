@@ -694,3 +694,85 @@ func TestRedactUnifiedQueryKeyAndGoogleRefreshToken(t *testing.T) {
 		t.Fatalf("Redact unexpectedly stripped non-sensitive query param: %q", out)
 	}
 }
+
+func TestRedactKlingTicketsEscapedJSONMultipartAndURLSignatures(t *testing.T) {
+	t.Parallel()
+
+	for _, sensitiveKey := range []string{
+		"ticket", "Ticket", "upload_ticket", "uploadTicket",
+		"accessKeyId", "access_key_id", "OSSAccessKeyId", "oss_access_key_id",
+		"code_verifier", "codeVerifier", "Mcp-Session-Id", "mcp-session-id",
+		"kssig", "auth_key", "X-Amz-Signature", "X-Amz-Credential", "x-amz-security-token",
+	} {
+		if !IsSensitiveKey(sensitiveKey) {
+			t.Fatalf("expected IsSensitiveKey(%q) == true", sensitiveKey)
+		}
+	}
+	for _, safeKey := range []string{
+		"ticket_count", "ticketCount", "ticket_id", "ticketId", "ticket_status",
+		"error_code", "errorCode", "status_code", "code_challenge", "code_challenge_method",
+	} {
+		if IsSensitiveKey(safeKey) {
+			t.Fatalf("expected IsSensitiveKey(%q) == false", safeKey)
+		}
+	}
+
+	presignedURL := (&url.URL{Scheme: "https", Host: "ks3-upload-unit", Path: "/kling/ref.png"}).String() +
+		"?kssig=ks_sig_secret_101&auth_key=auth_key_secret_202" +
+		"&X-Amz-Credential=amz_cred_secret_303&X-Amz-Signature=amz_sig_secret_404" +
+		"&x-amz-security-token=amz_sts_secret_505&version=2"
+
+	innerPayload, _ := json.Marshal(map[string]any{
+		"ticket":         "kling_ticket_secret_606",
+		"upload_ticket":  "kling_upload_ticket_secret_707",
+		"OSSAccessKeyId": "oss_akid_secret_808",
+		"accessKeyId":    "generic_akid_secret_909",
+		"code_verifier":  "pkce_verifier_secret_010",
+		"upload_url":     presignedURL,
+		"ticket_count":   "3",
+		"error_code":     "E_RATE_LIMIT",
+	})
+	mcpEnvelope, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      7,
+		"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": string(innerPayload)}}},
+	})
+	multipartDump := strings.Join([]string{
+		"--klingBoundary99",
+		`Content-Disposition: form-data; name="ticket"`, "", "mp_ticket_secret_111",
+		"--klingBoundary99",
+		`Content-Disposition: form-data; name="OSSAccessKeyId"`, "", "mp_oss_akid_secret_222",
+		"--klingBoundary99",
+		`Content-Disposition: form-data; name="ticket_count"`, "", "5",
+		"--klingBoundary99",
+		`Content-Disposition: form-data; name="error_code"`, "", "E_UPSTREAM_400",
+		"--klingBoundary99--",
+	}, "\r\n")
+
+	combinedLog := fmt.Sprintf(
+		"Mcp-Session-Id: mcp_sess_secret_333\n--code-verifier=cli_verifier_secret_444\nmcp_body=%s\nmultipart=%s",
+		string(mcpEnvelope),
+		multipartDump,
+	)
+	scrubbed := Redact(combinedLog)
+	for _, secret := range []string{
+		"ks_sig_secret_101", "auth_key_secret_202", "amz_cred_secret_303", "amz_sig_secret_404", "amz_sts_secret_505",
+		"kling_ticket_secret_606", "kling_upload_ticket_secret_707", "oss_akid_secret_808", "generic_akid_secret_909",
+		"pkce_verifier_secret_010", "mp_ticket_secret_111", "mp_oss_akid_secret_222", "mcp_sess_secret_333", "cli_verifier_secret_444",
+	} {
+		if strings.Contains(scrubbed, secret) {
+			t.Fatalf("Redact leaked %q in:\n%s", secret, scrubbed)
+		}
+	}
+	for _, preserved := range []string{
+		`\"ticket_count\":\"3\"`, `\"error_code\":\"E_RATE_LIMIT\"`, "version=2",
+		`name="ticket_count"`, "\r\n5\r\n", "E_UPSTREAM_400",
+	} {
+		if !strings.Contains(scrubbed, preserved) {
+			t.Fatalf("Redact over-scrubbed safe diagnostic fragment %q in:\n%s", preserved, scrubbed)
+		}
+	}
+	if got := RedactHeaders(http.Header{"Mcp-Session-Id": {"hdr_sess_555"}}).Get("Mcp-Session-Id"); got != RedactedPlaceholder {
+		t.Fatalf("expected Mcp-Session-Id header redacted, got %q", got)
+	}
+}

@@ -3,9 +3,12 @@ package libtv
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +18,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +132,7 @@ func TestOAuthDiscoveryPKCEDCRAndAutoRefresh(t *testing.T) {
 	var srvURL string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(AuthServerMetadata{
 			Issuer:                        srvURL,
 			AuthorizationEndpoint:         srvURL + "/oauth/authorize",
@@ -461,12 +467,14 @@ func TestOAuthDiscoveryRejectsCrossOriginPRMAndHTTPSDowngrade(t *testing.T) {
 		var srvURL string
 		mux := http.NewServeMux()
 		mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"resource":              "https://mcp.liblib.tv/mcp",
+				"resource":              DefaultMCPEndpointURL(),
 				"authorization_servers": []string{srvURL},
 			})
 		})
 		mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"issuer":                 srvURL,
 				"authorization_endpoint": srvURL + "/authorize",
@@ -485,12 +493,14 @@ func TestOAuthDiscoveryRejectsCrossOriginPRMAndHTTPSDowngrade(t *testing.T) {
 		var srvURL string
 		mux := http.NewServeMux()
 		mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"resource":              srvURL + "/mcp",
 				"authorization_servers": []string{srvURL},
 			})
 		})
 		mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"issuer":                 srvURL,
 				"authorization_endpoint": srvURL + "/authorize",
@@ -569,18 +579,33 @@ func TestBuildCreateNodeParamsLiveProtocolShape(t *testing.T) {
 }
 
 func TestNewHTTPClientBypassProxySkipsEnvProxy(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	}))
-	defer srv.Close()
+	ln := newMemListener()
+	srv := &httptest.Server{
+		Listener: ln,
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		})},
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
 
-	// 指向不可达的本地代理，验证 bypassProxy=true 仍可直连成功。
-	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	unreachableProxy := testURL("http", "127.0.0.1:1", "")
+	t.Setenv("HTTP_PROXY", unreachableProxy)
+	t.Setenv("HTTPS_PROXY", unreachableProxy)
 	t.Setenv("NO_PROXY", "")
 
 	directClient := NewHTTPClient(5*time.Second, true)
+	tr, ok := directClient.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatalf("expected direct transport with Proxy=nil, got %#v", directClient.Transport)
+	}
+	var directDialedAddr string
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		directDialedAddr = addr
+		return ln.DialContext(ctx, network, addr)
+	}
+
 	resp, err := directClient.Get(srv.URL)
 	if err != nil {
 		t.Fatalf("bypassProxy=true should ignore HTTP_PROXY, got error: %v", err)
@@ -589,14 +614,120 @@ func TestNewHTTPClientBypassProxySkipsEnvProxy(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
 	}
-
-	tr, ok := directClient.Transport.(*http.Transport)
-	if !ok || tr.Proxy != nil {
-		t.Fatalf("expected direct transport with Proxy=nil, got %#v", directClient.Transport)
+	if directDialedAddr == "127.0.0.1:1" {
+		t.Fatalf("bypassProxy=true unexpectedly dialed proxy %s", directDialedAddr)
 	}
+
 	proxiedClient := NewHTTPClient(5*time.Second, false)
 	proxiedTr, ok := proxiedClient.Transport.(*http.Transport)
 	if !ok || proxiedTr.Proxy == nil {
 		t.Fatalf("expected proxied transport with ProxyFromEnvironment, got %#v", proxiedClient.Transport)
+	}
+	var proxiedDialedAddr string
+	proxiedTr.DialContext = func(_ context.Context, _, addr string) (net.Conn, error) {
+		proxiedDialedAddr = addr
+		return nil, errors.New("proxy unreachable in offline sandbox")
+	}
+	_, _ = proxiedClient.Get(testURL("http", "upstream-target", "/ping"))
+	if proxiedDialedAddr != "127.0.0.1:1" {
+		t.Fatalf("expected bypassProxy=false to dial HTTP_PROXY 127.0.0.1:1, got %q", proxiedDialedAddr)
+	}
+}
+
+func TestGoldenVaultCiphertextBackwardCompatibilityAndHandshakeNone(t *testing.T) {
+	masterKey := bytes.Repeat([]byte{0x42}, vault.AES256KeySize)
+	fixedNonce, err := hex.DecodeString("0102030405060708090a0b0c")
+	if err != nil {
+		t.Fatalf("decode golden nonce: %v", err)
+	}
+
+	legacyAAD := "libtv/oauth/golden-acc-01"
+	legacyPlaintext := `{"access_token":"tok_golden_access_001","refresh_token":"tok_golden_refresh_002","token_type":"Bearer","scope":"` + DefaultScopes + `","client_id":"cid-golden-01","client_secret":"csec_golden_003","token_endpoint":"` + testURL("https", DefaultMCPHost, "/oauth/token") + `","resource":"` + DefaultMCPEndpointURL() + `","expires_at":"2026-12-17T10:00:00Z"}`
+
+	block, err := aes.NewCipher(masterKey)
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+	aead, err := cipher.NewGCMWithNonceSize(block, vault.GCMNonceSize)
+	if err != nil {
+		t.Fatalf("cipher.NewGCMWithNonceSize: %v", err)
+	}
+	ciphertext := aead.Seal(nil, fixedNonce, []byte(legacyPlaintext), []byte(legacyAAD))
+
+	diskJSON, err := json.Marshal(map[string]any{
+		"version": 1,
+		"entries": map[string]any{
+			legacyAAD: map[string]any{
+				"nonce":      base64.StdEncoding.EncodeToString(fixedNonce),
+				"ciphertext": base64.StdEncoding.EncodeToString(ciphertext),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal golden vault envelope: %v", err)
+	}
+
+	vaultPath := filepath.Join(t.TempDir(), "legacy-vault.enc")
+	if err := os.WriteFile(vaultPath, diskJSON, 0o600); err != nil {
+		t.Fatalf("write golden vault file: %v", err)
+	}
+
+	fv, err := vault.NewFileVault(vaultPath, masterKey)
+	if err != nil {
+		t.Fatalf("NewFileVault on golden ciphertext: %v", err)
+	}
+	oauth := NewOAuthClient(fv, nil, nil)
+	bundle, err := oauth.LoadTokenBundle("golden-acc-01")
+	if err != nil {
+		t.Fatalf("LoadTokenBundle(golden-acc-01): %v", err)
+	}
+	if bundle.AccessToken.Expose() != "tok_golden_access_001" ||
+		bundle.RefreshToken.Expose() != "tok_golden_refresh_002" ||
+		bundle.ClientID != "cid-golden-01" ||
+		bundle.ClientSecret.Expose() != "csec_golden_003" ||
+		bundle.Resource != DefaultMCPEndpointURL() ||
+		bundle.Scope != DefaultScopes ||
+		!bundle.ExpiresAt.Equal(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("golden ciphertext decrypted fields mismatch: %+v", bundle)
+	}
+
+	tamperedDisk, _ := json.Marshal(map[string]any{
+		"version": 1,
+		"entries": map[string]any{
+			"kling/oauth/golden-acc-01": map[string]any{
+				"nonce":      base64.StdEncoding.EncodeToString(fixedNonce),
+				"ciphertext": base64.StdEncoding.EncodeToString(ciphertext),
+			},
+		},
+	})
+	tamperedPath := filepath.Join(t.TempDir(), "cross-aad-vault.enc")
+	_ = os.WriteFile(tamperedPath, tamperedDisk, 0o600)
+	if _, err := vault.NewFileVault(tamperedPath, masterKey); !errors.Is(err, vault.ErrDecryptFailed) {
+		t.Fatalf("expected cross-provider AAD swap to fail with ErrDecryptFailed, got %v", err)
+	}
+
+	var methods []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		methods = append(methods, req.Method)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  map[string]any{"structuredContent": map[string]any{"status": "ready"}},
+		})
+	})
+	srv, httpClient := newTestHTTPServer(t, mux)
+	mcp := NewMCPClient(srv.URL+"/mcp", httpClient)
+	if _, err := mcp.CallTool(context.Background(), "golden-acc-01", bundle.AccessToken, "doctor", nil); err != nil {
+		t.Fatalf("CallTool doctor: %v", err)
+	}
+	if len(methods) != 1 || methods[0] != "tools/call" {
+		t.Fatalf("HandshakeNone must not send initialize; observed methods=%v", methods)
 	}
 }

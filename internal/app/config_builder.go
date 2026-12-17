@@ -17,6 +17,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
+	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -292,7 +293,7 @@ func buildConfiguredAdapters(
 			}
 			var paygHTTP *http.Client
 			if pc.ShouldBypassProxy(payg.DefaultProviderName) {
-				paygHTTP = libtv.NewHTTPClient(0, true)
+				paygHTTP = mcpclient.NewHTTPClient(0, true)
 			}
 			adapters[payg.DefaultProviderName] = payg.New(payg.Config{
 				Name:         payg.DefaultProviderName,
