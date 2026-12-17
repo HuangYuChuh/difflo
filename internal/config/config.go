@@ -52,6 +52,7 @@ type Config struct {
 // ProviderConfig configures an official provider channel and its pooled accounts.
 type ProviderConfig struct {
 	Enabled      *bool                 `json:"enabled,omitempty"`
+	BypassProxy  *bool                 `json:"bypass_proxy,omitempty"`
 	Binary       string                `json:"binary,omitempty"`
 	Endpoint     string                `json:"endpoint,omitempty"`
 	Channel      domain.ChannelKind    `json:"channel,omitempty"`
@@ -62,6 +63,15 @@ type ProviderConfig struct {
 // IsEnabled reports whether the provider is enabled (defaults to true when omitted).
 func (p ProviderConfig) IsEnabled() bool {
 	return p.Enabled == nil || *p.Enabled
+}
+
+// ShouldBypassProxy 决定该上游通道是否跳过系统 HTTP_PROXY/HTTPS_PROXY 环境变量直连。
+// 未显式配置时，国内直连官方端点（libtv）默认跳过代理，其余通道默认遵循系统代理。
+func (p ProviderConfig) ShouldBypassProxy(providerName string) bool {
+	if p.BypassProxy != nil {
+		return *p.BypassProxy
+	}
+	return strings.EqualFold(strings.TrimSpace(providerName), "libtv")
 }
 
 // BucketConfig configures a shadow or known-exact credit bucket for an account.

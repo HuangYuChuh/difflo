@@ -48,6 +48,7 @@ type Config struct {
 	MCPEndpoint     string
 	Vault           vault.Vault
 	HTTPClient      *http.Client
+	BypassProxy     *bool
 	Accounts        map[string]AccountConfig
 	ReferenceLoader ReferenceLoader
 	Clock           func() time.Time
@@ -81,7 +82,11 @@ type Adapter struct {
 func New(cfg Config) *Adapter {
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = newDefaultHTTPClient(60 * time.Second)
+		bypassProxy := true
+		if cfg.BypassProxy != nil {
+			bypassProxy = *cfg.BypassProxy
+		}
+		httpClient = NewHTTPClient(60*time.Second, bypassProxy)
 	}
 	clock := cfg.Clock
 	if clock == nil {

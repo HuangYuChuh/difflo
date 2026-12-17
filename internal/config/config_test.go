@@ -337,3 +337,22 @@ func TestLoadRepositoryExampleConfig(t *testing.T) {
 		t.Fatalf("expected 3 example accounts in difflo.example.json, got %d", len(cfg.ResolvedAccounts()))
 	}
 }
+
+func TestProviderConfigShouldBypassProxy(t *testing.T) {
+	var unset ProviderConfig
+	if !unset.ShouldBypassProxy("libtv") {
+		t.Fatal("libtv should default to bypass_proxy=true when unset")
+	}
+	if unset.ShouldBypassProxy("payg") {
+		t.Fatal("payg should default to bypass_proxy=false when unset")
+	}
+
+	explicitFalse := false
+	explicitTrue := true
+	if (ProviderConfig{BypassProxy: &explicitFalse}).ShouldBypassProxy("libtv") {
+		t.Fatal("explicit bypass_proxy=false must override libtv default")
+	}
+	if !(ProviderConfig{BypassProxy: &explicitTrue}).ShouldBypassProxy("payg") {
+		t.Fatal("explicit bypass_proxy=true must enable bypass for payg")
+	}
+}

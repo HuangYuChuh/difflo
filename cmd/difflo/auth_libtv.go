@@ -99,6 +99,7 @@ func runAuthLibTVLogin(ctx context.Context, args []string, stdout, stderr io.Wri
 	clientIDFlag := fs.String("client-id", "", "OAuth 2.1 client_id")
 	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
 	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
+	bypassProxyFlag := fs.String("bypass-proxy", "", "Bypass system HTTP_PROXY/HTTPS_PROXY (true/false; defaults to config or true for libtv)")
 
 	if code, ok := parseAuthFlagSet(fs, "libtv-login", args, stdout, stderr); !ok {
 		return code
@@ -127,7 +128,23 @@ func runAuthLibTVLogin(ctx context.Context, args []string, stdout, stderr io.Wri
 		_, _ = fmt.Fprintf(stderr, "difflo auth libtv-login error: %s\n", scrubSecrets(err.Error(), secrets...))
 		return 1
 	}
-	oauth := libtv.NewOAuthClient(fv, hooks.oauthHTTPClient, nil)
+	oauthClientHTTP := hooks.oauthHTTPClient
+	if oauthClientHTTP == nil {
+		bypassProxy := cfg.Providers[libtv.ProviderName].ShouldBypassProxy(libtv.ProviderName)
+		if rawBypass := strings.TrimSpace(*bypassProxyFlag); rawBypass != "" {
+			switch strings.ToLower(rawBypass) {
+			case "true", "1", "yes":
+				bypassProxy = true
+			case "false", "0", "no":
+				bypassProxy = false
+			default:
+				_, _ = fmt.Fprintln(stderr, "difflo auth libtv-login: --bypass-proxy must be true or false")
+				return 2
+			}
+		}
+		oauthClientHTTP = libtv.NewHTTPClient(60*time.Second, bypassProxy)
+	}
+	oauth := libtv.NewOAuthClient(fv, oauthClientHTTP, nil)
 	if p.callbackURL == "" {
 		return runLibTVLoginInitiate(ctx, fv, oauth, cfg, p, stdout, stderr, secrets)
 	}

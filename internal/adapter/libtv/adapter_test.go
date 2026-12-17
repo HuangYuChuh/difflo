@@ -567,3 +567,36 @@ func TestBuildCreateNodeParamsLiveProtocolShape(t *testing.T) {
 		t.Fatalf("project idempotency key %q failed regex check", idem)
 	}
 }
+
+func TestNewHTTPClientBypassProxySkipsEnvProxy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	// 指向不可达的本地代理，验证 bypassProxy=true 仍可直连成功。
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+
+	directClient := NewHTTPClient(5*time.Second, true)
+	resp, err := directClient.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("bypassProxy=true should ignore HTTP_PROXY, got error: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+
+	tr, ok := directClient.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatalf("expected direct transport with Proxy=nil, got %#v", directClient.Transport)
+	}
+	proxiedClient := NewHTTPClient(5*time.Second, false)
+	proxiedTr, ok := proxiedClient.Transport.(*http.Transport)
+	if !ok || proxiedTr.Proxy == nil {
+		t.Fatalf("expected proxied transport with ProxyFromEnvironment, got %#v", proxiedClient.Transport)
+	}
+}

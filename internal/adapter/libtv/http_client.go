@@ -41,19 +41,29 @@ func loadPEMRootPoolFromFiles(paths ...string) (*x509.CertPool, error) {
 	return nil, errors.New("libtv tls: no readable PEM root certificate bundle")
 }
 
-func newDefaultHTTPClient(timeout time.Duration) *http.Client {
+// NewHTTPClient 构造适用于 LibTV 官方端点的 HTTP 客户端；bypassProxy 为 true 时跳过系统代理直连。
+func NewHTTPClient(timeout time.Duration, bypassProxy bool) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: newDefaultHTTPTransport(),
+		Transport: newHTTPTransport(bypassProxy),
 	}
 }
 
-func newDefaultHTTPTransport() http.RoundTripper {
+func newDefaultHTTPClient(timeout time.Duration) *http.Client {
+	return NewHTTPClient(timeout, true)
+}
+
+func newHTTPTransport(bypassProxy bool) http.RoundTripper {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return http.DefaultTransport
 	}
 	tr := base.Clone()
+	if bypassProxy {
+		tr.Proxy = nil
+	} else {
+		tr.Proxy = http.ProxyFromEnvironment
+	}
 	if runtime.GOOS != "darwin" {
 		return tr
 	}
