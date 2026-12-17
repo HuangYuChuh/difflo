@@ -69,7 +69,7 @@ func NewStagingPersisterWithOptions(
 	}
 	client := httpClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultMediaDownloadTimeout}
+		client = newMediaDownloadHTTPClient()
 	}
 
 	return func(ctx context.Context, mediaURLs []string) ([]string, error) {
@@ -288,4 +288,31 @@ func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
 		return "", "", nil, fmt.Errorf("decode data URI base64: %w", err)
 	}
 	return fmt.Sprintf("output_%d", idx), mimeType, decoded, nil
+}
+
+func newMediaDownloadHTTPClient() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{Timeout: defaultMediaDownloadTimeout}
+	}
+	tr := base.Clone()
+	tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		if req != nil && req.URL != nil && shouldBypassMediaDownloadProxy(req.URL.Hostname()) {
+			return nil, nil
+		}
+		return http.ProxyFromEnvironment(req)
+	}
+	return &http.Client{
+		Timeout:   defaultMediaDownloadTimeout,
+		Transport: tr,
+	}
+}
+
+func shouldBypassMediaDownloadProxy(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "libtv-res.liblib.art" ||
+		h == "mcp.liblib.tv" ||
+		strings.HasSuffix(h, ".liblib.art") ||
+		strings.HasSuffix(h, ".liblib.tv") ||
+		strings.HasSuffix(h, ".byteimg.com")
 }

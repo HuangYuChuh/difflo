@@ -250,9 +250,11 @@ func buildConfiguredAdapters(
 			if mcpEndpoint == "" {
 				mcpEndpoint = libtv.DefaultMCPEndpointURL()
 			}
+			bypassLibTVProxy := pc.ShouldBypassProxy("libtv")
 			adapters["libtv"] = libtv.New(libtv.Config{
 				MCPEndpoint:     mcpEndpoint,
 				Vault:           v,
+				BypassProxy:     &bypassLibTVProxy,
 				Accounts:        libtvAccounts,
 				ReferenceLoader: refLoader,
 			})
@@ -265,11 +267,16 @@ func buildConfiguredAdapters(
 			if pc.Capabilities != nil {
 				caps = *pc.Capabilities
 			}
+			var paygHTTP *http.Client
+			if pc.ShouldBypassProxy(payg.DefaultProviderName) {
+				paygHTTP = libtv.NewHTTPClient(0, true)
+			}
 			adapters[payg.DefaultProviderName] = payg.New(payg.Config{
 				Name:         payg.DefaultProviderName,
 				Vault:        v,
 				Accounts:     paygAccounts,
 				Capabilities: caps,
+				HTTPClient:   paygHTTP,
 			})
 		}
 	}
