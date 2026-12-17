@@ -22,6 +22,7 @@ const (
 	defaultSubmitTimeout        = 30 * time.Second
 	defaultPollInterval         = 2 * time.Second
 	defaultPollTimeout          = 5 * time.Minute
+	defaultVideoPollTimeout     = 15 * time.Minute
 	defaultReconcileTimeout     = 30 * time.Second
 	defaultPersistTimeout       = 60 * time.Second
 	defaultSettleTimeout        = 5 * time.Second
@@ -38,6 +39,7 @@ type Config struct {
 	PrepareTimeout       time.Duration
 	PollInterval         time.Duration
 	PollTimeout          time.Duration
+	VideoPollTimeout     time.Duration
 	PollAttemptTimeout   time.Duration
 	SubmitTimeout        time.Duration
 	ReconcileTimeout     time.Duration
@@ -51,18 +53,19 @@ type Config struct {
 	Store                JobStore
 	ProbeGranter         func(now time.Time, accounts []domain.AccountState) map[string]bool
 	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
-	OnHealthRecordError  func(jobID string, accountID string, err error)
+	OnHealthRecordError func(jobID string, accountID string, err error)
 	// MediaPersister 在任务进入 Succeeded 前将上游临时媒体落盘并替换为稳定访问地址。
-	MediaPersister       func(ctx context.Context, mediaURLs []string) ([]string, error)
+	MediaPersister func(ctx context.Context, mediaURLs []string) ([]string, error)
 }
 
 // DefaultConfig 返回带安全超时与回退阈值的默认配置。
 func DefaultConfig() Config {
 	return Config{
-		LeaseTTL:             defaultLeaseTTL,
+		LeaseTTL:             max(defaultLeaseTTL, defaultPrepareTimeout+defaultSubmitTimeout+defaultVideoPollTimeout+defaultReconcileTimeout+defaultSettleTimeout+defaultLeaseBuffer),
 		PrepareTimeout:       defaultPrepareTimeout,
 		PollInterval:         defaultPollInterval,
 		PollTimeout:          defaultPollTimeout,
+		VideoPollTimeout:     defaultVideoPollTimeout,
 		SubmitTimeout:        defaultSubmitTimeout,
 		ReconcileTimeout:     defaultReconcileTimeout,
 		PersistTimeout:       defaultPersistTimeout,
@@ -75,6 +78,7 @@ func DefaultConfig() Config {
 }
 
 func normalizeConfig(cfg Config) Config {
+	pollWasDefault := cfg.PollTimeout <= 0
 	if cfg.PrepareTimeout <= 0 {
 		cfg.PrepareTimeout = defaultPrepareTimeout
 	}
@@ -83,6 +87,13 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.PollTimeout <= 0 {
 		cfg.PollTimeout = defaultPollTimeout
+	}
+	if cfg.VideoPollTimeout <= 0 {
+		if pollWasDefault || cfg.PollTimeout >= defaultPollTimeout {
+			cfg.VideoPollTimeout = max(cfg.PollTimeout, defaultVideoPollTimeout)
+		} else {
+			cfg.VideoPollTimeout = cfg.PollTimeout
+		}
 	}
 	if cfg.SubmitTimeout <= 0 {
 		cfg.SubmitTimeout = defaultSubmitTimeout
@@ -99,7 +110,8 @@ func normalizeConfig(cfg Config) Config {
 	if cfg.SettleTimeout <= 0 {
 		cfg.SettleTimeout = defaultSettleTimeout
 	}
-	minSafeLease := cfg.PrepareTimeout + cfg.SubmitTimeout + cfg.PollTimeout + cfg.ReconcileTimeout + cfg.SettleTimeout + defaultLeaseBuffer
+	maxPollTimeout := max(cfg.PollTimeout, cfg.VideoPollTimeout)
+	minSafeLease := cfg.PrepareTimeout + cfg.SubmitTimeout + maxPollTimeout + cfg.ReconcileTimeout + cfg.SettleTimeout + defaultLeaseBuffer
 	if cfg.LeaseTTL <= 0 {
 		cfg.LeaseTTL = max(defaultLeaseTTL, minSafeLease)
 	} else if cfg.LeaseTTL < minSafeLease {

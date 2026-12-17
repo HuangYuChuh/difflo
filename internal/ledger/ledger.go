@@ -31,3 +31,9 @@ type Ledger interface {
 type HealthRecorder interface {
 	RecordOutcome(ctx context.Context, accountID string, succeeded bool, latency time.Duration) error
 }
+
+// SubmittedHoldMarker 标记已成功提交上游并发生预扣费的在途预约，并提供账号状态变更序号防并发 Quota 旧快照倒灌。
+type SubmittedHoldMarker interface {
+	MarkReservationSubmitted(ctx context.Context, reservationID string, upstreamDeducted float64) error
+	AccountMutationEpoch(ctx context.Context, accountID string) (uint64, error)
+}

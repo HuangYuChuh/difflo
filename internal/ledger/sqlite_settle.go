@@ -76,7 +76,8 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 					ctx,
 					`UPDATE accounts
 					 SET active_slots = ?, requires_probe = 0,
-					     cooldown_until_sec = NULL, cooldown_until_nsec = NULL, cooldown_reason = ''
+					     cooldown_until_sec = NULL, cooldown_until_nsec = NULL, cooldown_reason = '',
+					     mutation_epoch = mutation_epoch + 1
 					 WHERE id = ?`,
 					nextSlots,
 					accountID,
@@ -86,7 +87,7 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 			} else {
 				if _, err := conn.ExecContext(
 					ctx,
-					`UPDATE accounts SET active_slots = ? WHERE id = ?`,
+					`UPDATE accounts SET active_slots = ?, mutation_epoch = mutation_epoch + 1 WHERE id = ?`,
 					nextSlots,
 					accountID,
 				); err != nil {
@@ -181,7 +182,8 @@ func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error 
 		if _, err := conn.ExecContext(
 			ctx,
 			`UPDATE accounts
-			 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END
+			 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END,
+			     mutation_epoch = mutation_epoch + 1
 			 WHERE id = ?`,
 			accountID,
 		); err != nil {
@@ -284,7 +286,8 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 			if _, err := conn.ExecContext(
 				ctx,
 				`UPDATE accounts
-				 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END
+				 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END,
+				     mutation_epoch = mutation_epoch + 1
 				 WHERE id = ?`,
 				item.accountID,
 			); err != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/router"
 )
 
@@ -38,24 +39,19 @@ func (e *Engine) runJob(jobCtx context.Context, entry *jobEntry) {
 		_ = e.persistJob(entry)
 	}
 
-	cand, ok := e.prepareWithFailover(jobCtx, entry)
-	if !ok {
-		return
-	}
-
-	e.commitAndConverge(jobCtx, entry, cand)
+	e.executeWithPreCommitFailover(jobCtx, entry)
 }
 
-func (e *Engine) prepareWithFailover(jobCtx context.Context, entry *jobEntry) (preparedCandidate, bool) {
+func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *jobEntry) {
 	accounts, err := e.ledger.Snapshot(jobCtx)
 	if err != nil {
 		if e.shouldAbortRun(jobCtx, entry) {
 			e.abortOrCancel(jobCtx, entry, -1, "job canceled during ledger snapshot")
-			return preparedCandidate{}, false
+			return
 		}
 		entry.finishFailed(-1, "ledger_snapshot_error", fmt.Sprintf("snapshot accounts failed: %v", err), 0, e.now())
 		_ = e.persistJob(entry)
-		return preparedCandidate{}, false
+		return
 	}
 
 	now := e.now()
@@ -69,7 +65,7 @@ func (e *Engine) prepareWithFailover(jobCtx context.Context, entry *jobEntry) (p
 	if len(candidates) == 0 {
 		entry.finishFailed(-1, "no_eligible_account", "no eligible provider account matched job requirements", 0, e.now())
 		_ = e.persistJob(entry)
-		return preparedCandidate{}, false
+		return
 	}
 
 	failedAccounts := make(map[string]bool, len(candidates))
@@ -77,11 +73,12 @@ func (e *Engine) prepareWithFailover(jobCtx context.Context, entry *jobEntry) (p
 	triedCount := 0
 	var lastErr error
 	var lastCode string
+	failedStage := "preparation"
 
 	for _, decision := range candidates {
 		if e.shouldAbortRun(jobCtx, entry) {
 			e.abortOrCancel(jobCtx, entry, -1, "job canceled during candidate selection")
-			return preparedCandidate{}, false
+			return
 		}
 		if failedAccounts[decision.AccountID] {
 			continue
@@ -94,39 +91,53 @@ func (e *Engine) prepareWithFailover(jobCtx context.Context, entry *jobEntry) (p
 		triedCount++
 
 		cand, blacklistAccount, code, attemptErr, ok := e.tryPrepareCandidate(jobCtx, entry, decision)
-		if ok {
-			return cand, true
+		if !ok {
+			if e.shouldAbortRun(jobCtx, entry) {
+				e.abortOrCancel(jobCtx, entry, -1, "job canceled during candidate failover")
+				return
+			}
+			if blacklistAccount {
+				failedAccounts[decision.AccountID] = true
+			}
+			if code != "" {
+				lastCode = code
+			}
+			if attemptErr != nil {
+				lastErr = attemptErr
+			}
+			continue
+		}
+
+		rejectedBeforeCommit, rejectErr := e.commitAndConverge(jobCtx, entry, cand)
+		if !rejectedBeforeCommit {
+			return
 		}
 		if e.shouldAbortRun(jobCtx, entry) {
-			e.abortOrCancel(jobCtx, entry, -1, "job canceled during candidate failover")
-			return preparedCandidate{}, false
+			e.abortOrCancel(jobCtx, entry, -1, "job canceled during pre-commit failover")
+			return
 		}
-		if blacklistAccount {
-			failedAccounts[decision.AccountID] = true
-		}
-		if code != "" {
-			lastCode = code
-		}
-		if attemptErr != nil {
-			lastErr = attemptErr
+		failedAccounts[decision.AccountID] = true
+		lastCode = "submit_rejected"
+		failedStage = "pre-commit submission"
+		if rejectErr != nil {
+			lastErr = rejectErr
 		}
 	}
 
 	if e.shouldAbortRun(jobCtx, entry) {
 		e.abortOrCancel(jobCtx, entry, -1, "job canceled")
-		return preparedCandidate{}, false
+		return
 	}
 
 	if lastCode == "" {
 		lastCode = "all_candidates_failed"
 	}
-	errMsg := "all candidate accounts failed during preparation"
+	errMsg := fmt.Sprintf("all candidate accounts failed during %s", failedStage)
 	if lastErr != nil {
-		errMsg = fmt.Sprintf("all %d candidate attempt(s) failed during preparation: %v", triedCount, lastErr)
+		errMsg = fmt.Sprintf("all %d candidate attempt(s) failed during %s: %v", triedCount, failedStage, lastErr)
 	}
 	entry.finishFailed(-1, lastCode, errMsg, 0, e.now())
 	_ = e.persistJob(entry)
-	return preparedCandidate{}, false
 }
 
 func (e *Engine) tryPrepareCandidate(
@@ -187,6 +198,13 @@ func (e *Engine) tryPrepareCandidate(
 		if relErr != nil {
 			attemptNote = fmt.Sprintf("%s (slot release error: %s)", cleanReason, sanitizeErrorText(relErr.Error()))
 		}
+
+		if errors.Is(prepErr, adapter.ErrCandidateIneligible) {
+			entry.finishAttemptError(attemptIdx, "prepare_ineligible", attemptNote, finishTime)
+			_ = e.persistJob(entry)
+			return preparedCandidate{}, true, "candidate_ineligible", prepErr, false
+		}
+
 		entry.finishAttemptError(attemptIdx, "prepare", attemptNote, finishTime)
 		_ = e.persistJob(entry)
 		if !errors.Is(prepErr, context.Canceled) {
@@ -218,7 +236,7 @@ func (e *Engine) tryPrepareCandidate(
 	}, false, "", nil, true
 }
 
-func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand preparedCandidate) {
+func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand preparedCandidate) (rejectedBeforeCommit bool, rejectErr error) {
 	keepReservationForRecovery := false
 	defer func() {
 		if !keepReservationForRecovery {
@@ -229,7 +247,7 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 	if e.shouldAbortRun(jobCtx, entry) {
 		_ = cand.settler.Release()
 		e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled before submit")
-		return
+		return false, nil
 	}
 
 	entry.markSubmitAttempted(cand.attemptIdx, cand.decision, cand.settler.res.ID, e.now())
@@ -238,7 +256,7 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 		_ = cand.settler.Release()
 		entry.finishFailed(cand.attemptIdx, "store_persist_error", fmt.Sprintf("persist pre-submit checkpoint failed: %v", err), 0, e.now())
 		_ = e.persistJob(entry)
-		return
+		return false, nil
 	}
 
 	submitCtx, submitCancel := context.WithTimeout(jobCtx, e.cfg.SubmitTimeout)
@@ -249,36 +267,63 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 		if e.shouldAbortRun(jobCtx, entry) {
 			if e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled during submit") {
 				keepReservationForRecovery = true
-				return
+				return false, nil
 			}
 			_ = cand.settler.Release()
-			return
+			return false, nil
 		}
+
+		if errors.Is(submitErr, adapter.ErrSubmitRejectedBeforeCommit) {
+			entry.revertSubmitAttempted(e.now())
+			relErr := cand.settler.Release()
+			finishTime := e.now()
+			cleanReason := sanitizeErrorText(submitErr.Error())
+			attemptNote := cleanReason
+			if relErr != nil {
+				attemptNote = fmt.Sprintf("%s (slot release error: %s)", cleanReason, sanitizeErrorText(relErr.Error()))
+			}
+			entry.finishAttemptError(cand.attemptIdx, "submit_rejected", attemptNote, finishTime)
+			_ = e.persistJob(entry)
+			if !errors.Is(submitErr, context.Canceled) && !errors.Is(submitErr, adapter.ErrCandidateIneligible) {
+				e.recordHealthOutcome(entry.id(), cand.decision.AccountID, false, finishTime.Sub(cand.startedAt))
+				if e.cfg.PrepareCooldown > 0 {
+					_ = e.ledger.MarkCooldown(jobCtx, cand.decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
+				}
+			}
+			return true, submitErr
+		}
+
 		entry.updateAttemptStage(cand.attemptIdx, string(domain.PhaseReconciling), cand.settler.res.ID, e.now())
 		entry.transitionPhase(domain.PhaseReconciling, e.now())
 		_ = e.persistJob(entry)
 		keepReservationForRecovery = e.reconcileOnSameAccount(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, cand.decision.AccountID, cand.settler, submitErr)
-		return
+		return false, nil
 	}
 
 	if strings.TrimSpace(receipt.UpstreamJobID) == "" {
 		if e.shouldAbortRun(jobCtx, entry) {
 			if e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled during submit") {
 				keepReservationForRecovery = true
-				return
+				return false, nil
 			}
 			_ = cand.settler.Release()
-			return
+			return false, nil
 		}
 		entry.updateAttemptStage(cand.attemptIdx, string(domain.PhaseReconciling), cand.settler.res.ID, e.now())
 		entry.transitionPhase(domain.PhaseReconciling, e.now())
 		_ = e.persistJob(entry)
 		keepReservationForRecovery = e.reconcileOnSameAccount(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, cand.decision.AccountID, cand.settler, errors.New("upstream receipt missing job id"))
-		return
+		return false, nil
 	}
 
 	receipt.Provider = cand.decision.Provider
 	receipt.AccountID = cand.decision.AccountID
+
+	if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && cand.settler != nil && strings.TrimSpace(cand.settler.res.ID) != "" {
+		markCtx, markCancel := context.WithTimeout(context.Background(), e.cfg.SettleTimeout)
+		_ = marker.MarkReservationSubmitted(markCtx, cand.settler.res.ID, cand.settler.res.Estimated)
+		markCancel()
+	}
 
 	entry.markCommitted(cand.attemptIdx, receipt, e.now())
 	_ = e.persistJob(entry)
@@ -286,13 +331,21 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 	if e.shouldAbortRun(jobCtx, entry) {
 		if e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled after commit") {
 			keepReservationForRecovery = true
-			return
+			return false, nil
 		}
 		_ = cand.settler.Release()
-		return
+		return false, nil
 	}
 
 	keepReservationForRecovery = e.pollLoop(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, receipt, cand.settler)
+	return false, nil
+}
+
+func (e *Engine) pollTimeoutFor(kind domain.MediaKind) time.Duration {
+	if kind == domain.MediaVideo && e.cfg.VideoPollTimeout > 0 {
+		return e.cfg.VideoPollTimeout
+	}
+	return e.cfg.PollTimeout
 }
 
 func (e *Engine) pollLoop(
@@ -304,7 +357,7 @@ func (e *Engine) pollLoop(
 	receipt adapter.UpstreamReceipt,
 	settler *reservationSettler,
 ) (keepReservation bool) {
-	pollWindowCtx, pollWindowCancel := context.WithTimeout(jobCtx, e.cfg.PollTimeout)
+	pollWindowCtx, pollWindowCancel := context.WithTimeout(jobCtx, e.pollTimeoutFor(entry.specSnapshot().Kind))
 	defer pollWindowCancel()
 
 	for {
@@ -484,7 +537,9 @@ func (e *Engine) settleIfTerminal(
 	switch status.Phase {
 	case domain.PhaseSucceeded:
 		actualCost := settler.res.Estimated
-		if isFinitePositive(status.CreditCost) {
+		if status.CreditCostKnown && isFiniteNonNegative(status.CreditCost) {
+			actualCost = status.CreditCost
+		} else if isFinitePositive(status.CreditCost) {
 			actualCost = status.CreditCost
 		}
 		if err := settler.Commit(actualCost); err != nil {

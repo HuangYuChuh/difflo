@@ -16,14 +16,17 @@ type memoryAccountRecord struct {
 	state          domain.AccountState
 	cooldownReason string
 	healthSamples  int64
+	mutationEpoch  uint64
 }
 
 type memoryReservationRecord struct {
-	reservation Reservation
-	preDeducted float64
-	status      reservationStatus
-	actualCost  float64
-	settledAt   time.Time
+	reservation      Reservation
+	preDeducted      float64
+	submitted        bool
+	upstreamDeducted float64
+	status           reservationStatus
+	actualCost       float64
+	settledAt        time.Time
 }
 
 // MemoryLedger 提供基于内存锁保护的影子积分账本实现。
@@ -51,13 +54,26 @@ func (l *MemoryLedger) Close() error {
 	return nil
 }
 
-// UpsertAccount 注册或更新账号状态（以调用方传入的最新上游额度为基线，自动对齐在途活跃槽位与预扣影子余额）。
+// UpsertAccount 注册或更新账号状态（以调用方传入的最新上游额度为基线，还原已提交实扣后自动对齐在途活跃槽位与预扣影子余额）。
 func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountState) error {
+	_, err := l.upsertAccountWithGuard(ctx, state, nil)
+	return err
+}
+
+// UpsertAccountIfEpoch 仅当账号当前变更序号等于 expectedEpoch 时原子写回状态，防止并发 Quota 拉取旧快照倒灌。
+func (l *MemoryLedger) UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error) {
+	return l.upsertAccountWithGuard(ctx, state, &expectedEpoch)
+}
+
+func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.AccountState, expectedEpoch *uint64) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if err := validateAccountState(state); err != nil {
-		return err
+		return false, err
 	}
 
 	cloned := cloneAccountState(state)
@@ -65,12 +81,31 @@ func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	existing, hasExisting := l.accounts[cloned.ID]
+	if expectedEpoch != nil {
+		if !hasExisting || existing.mutationEpoch != *expectedEpoch {
+			return false, nil
+		}
+	}
+
+	if hasExisting {
+		cloned.Buckets = preserveExistingBucketMetadata(cloned.Buckets, existing.state.Buckets)
+	}
+
 	inFlight := l.activeReservationsForAccountLocked(cloned.ID)
 	cloned.ActiveSlots = len(inFlight)
 
 	bucketIdxByKind := make(map[domain.BucketKind]int, len(cloned.Buckets))
 	for i := range cloned.Buckets {
 		bucketIdxByKind[cloned.Buckets[i].Kind] = i
+	}
+	for _, rec := range inFlight {
+		if !rec.submitted || rec.upstreamDeducted <= 0 {
+			continue
+		}
+		if idx, ok := bucketIdxByKind[rec.reservation.BucketKind]; ok {
+			cloned.Buckets[idx].Remaining = sanitizeBalance(cloned.Buckets[idx].Remaining + rec.upstreamDeducted)
+		}
 	}
 	for _, rec := range inFlight {
 		idx, ok := bucketIdxByKind[rec.reservation.BucketKind]
@@ -87,10 +122,11 @@ func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 	reason := ""
 	var existingHealth domain.HealthSnapshot
 	var existingSamples int64
-	existing, hasExisting := l.accounts[cloned.ID]
+	nextEpoch := uint64(1)
 	if hasExisting {
 		existingHealth = existing.state.Health
 		existingSamples = existing.healthSamples
+		nextEpoch = existing.mutationEpoch + 1
 		if cloned.Health.RequiresProbe || cloned.Health.CooldownUntil != nil {
 			reason = existing.cooldownReason
 		}
@@ -100,8 +136,96 @@ func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 		state:          cloned,
 		cooldownReason: reason,
 		healthSamples:  resolveUpsertHealthSamples(cloned.Health, hasExisting, existingHealth, existingSamples),
+		mutationEpoch:  nextEpoch,
+	}
+	return true, nil
+}
+
+func preserveExistingBucketMetadata(incoming, existing []domain.CreditBucket) []domain.CreditBucket {
+	if len(incoming) == 0 || len(existing) == 0 {
+		return incoming
+	}
+	existingByKind := make(map[domain.BucketKind]domain.CreditBucket, len(existing))
+	for _, b := range existing {
+		existingByKind[b.Kind] = b
+	}
+	for i := range incoming {
+		prev, ok := existingByKind[incoming[i].Kind]
+		if !ok {
+			continue
+		}
+		if incoming[i].DailySoftLimit == 0 && prev.DailySoftLimit > 0 {
+			incoming[i].DailySoftLimit = prev.DailySoftLimit
+		}
+		if incoming[i].DailyUsed == 0 && prev.DailyUsed > 0 {
+			incoming[i].DailyUsed = prev.DailyUsed
+		}
+		if incoming[i].ResetsAt == nil && prev.ResetsAt != nil {
+			incoming[i].ResetsAt = cloneTimePtr(prev.ResetsAt)
+		}
+	}
+	return incoming
+}
+
+// MarkReservationSubmitted 标记活跃预约已在提交期由上游预扣额度，并递增账号变更序号。
+func (l *MemoryLedger) MarkReservationSubmitted(ctx context.Context, reservationID string, upstreamDeducted float64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateActualCost(reservationID, upstreamDeducted); err != nil {
+		return err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	rec, ok := l.reservations[reservationID]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
+	}
+	switch rec.status {
+	case statusCommitted:
+		return nil
+	case statusReleased:
+		return fmt.Errorf("%w: %q", ErrReservationAlreadyReleased, reservationID)
+	case statusExpired:
+		return fmt.Errorf("%w: %q", ErrReservationExpired, reservationID)
+	case statusActive:
+	default:
+		return fmt.Errorf("ledger: unknown reservation status %q", rec.status)
+	}
+
+	rec.submitted = true
+	rec.upstreamDeducted = sanitizeBalance(upstreamDeducted)
+	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
+		accRec.mutationEpoch++
 	}
 	return nil
+}
+
+// AccountMutationEpoch 返回指定账号当前的单调递增状态变更序号。
+func (l *MemoryLedger) AccountMutationEpoch(ctx context.Context, accountID string) (uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(accountID) == "" {
+		return 0, fmt.Errorf("%w: accountID must not be empty", ErrInvalidArgument)
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	acc, ok := l.accounts[accountID]
+	if !ok {
+		return 0, fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
+	}
+	return acc.mutationEpoch, nil
 }
 
 // CooldownReason 返回账号最近一次被标记冷却时的原因元数据。
@@ -188,6 +312,7 @@ func (l *MemoryLedger) AcquireSlot(
 	}
 
 	acc.ActiveSlots++
+	accRec.mutationEpoch++
 	preDeducted := 0.0
 	if estimatedCost > 0 {
 		preDeducted = math.Min(estimatedCost, targetBucket.Remaining)
@@ -243,6 +368,7 @@ func (l *MemoryLedger) Commit(ctx context.Context, reservationID string, actualC
 
 	now := normalizeTime(l.clock())
 	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
+		accRec.mutationEpoch++
 		acc := &accRec.state
 		if acc.ActiveSlots > 0 {
 			acc.ActiveSlots--
@@ -299,6 +425,7 @@ func (l *MemoryLedger) Release(ctx context.Context, reservationID string) error 
 	}
 
 	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
+		accRec.mutationEpoch++
 		acc := &accRec.state
 		if acc.ActiveSlots > 0 {
 			acc.ActiveSlots--
@@ -337,6 +464,7 @@ func (l *MemoryLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 		}
 
 		if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
+			accRec.mutationEpoch++
 			acc := &accRec.state
 			if acc.ActiveSlots > 0 {
 				acc.ActiveSlots--
@@ -465,6 +593,7 @@ func (l *MemoryLedger) countActiveBucketReservationsLocked(accountID string, buc
 }
 
 var (
-	_ Ledger         = (*MemoryLedger)(nil)
-	_ HealthRecorder = (*MemoryLedger)(nil)
+	_ Ledger              = (*MemoryLedger)(nil)
+	_ HealthRecorder      = (*MemoryLedger)(nil)
+	_ SubmittedHoldMarker = (*MemoryLedger)(nil)
 )
