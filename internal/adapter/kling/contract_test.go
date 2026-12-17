@@ -211,3 +211,26 @@ func TestAccountSamplesContainOnlyFieldTypes(t *testing.T) {
 		check(fields)
 	}
 }
+
+func TestLoginKeepsOriginalIdentity(t *testing.T) {
+	t.Parallel()
+	c, err := New(RegionCN, newTestStore(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := vault.NewSecretString(rand.Text())
+	login := mcpclient.TokenBundle{Subject: user}
+	for _, account := range []string{"one", "one", "two"} {
+		if err := c.saveLogin(account, login); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login.Subject = vault.NewSecretString(rand.Text())
+	if err := c.saveLogin("two", login); err == nil {
+		t.Fatal("不应允许另一用户覆盖已有绑定")
+	}
+	dupes, err := c.duplicateLogins("one", user.Expose())
+	if err != nil || !slices.Equal(dupes, []string{"two"}) {
+		t.Fatal("原账号的重复登录识别错误", err)
+	}
+}

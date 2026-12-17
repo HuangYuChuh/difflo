@@ -124,10 +124,25 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 		return Report{}, err
 	}
 	token.Subject = vault.NewSecretString(subject)
-	if err := c.auth.SaveTokenBundle(account, token); err != nil {
+	if err := c.saveLogin(account, token); err != nil {
 		return Report{}, err
 	}
 	return report, nil
+}
+
+// 任务通过本地账号名查回原凭据。重新登录不能将旧任务转交给另一位用户。
+func (c *Client) saveLogin(account string, token mcpclient.TokenBundle) error {
+	if token.Subject.IsEmpty() {
+		return errors.New("kling: missing account identity")
+	}
+	old, err := c.auth.LoadTokenBundle(account)
+	if err != nil && !errors.Is(err, mcpclient.ErrTokenMissing) {
+		return err
+	}
+	if err == nil && old.Subject.Expose() != token.Subject.Expose() {
+		return errors.New("kling: this local name is bound to a different user, choose a new account name")
+	}
+	return c.auth.SaveTokenBundle(account, token)
 }
 
 // CancelLogin 仅删除未完成的登录，保留先前验证成功的凭据。
