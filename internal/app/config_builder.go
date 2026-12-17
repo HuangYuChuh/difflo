@@ -52,7 +52,12 @@ type accountUpserter interface {
 	UpsertAccount(ctx context.Context, state domain.AccountState) error
 }
 
-// BuildFromConfig 基于 JSON 配置装配完整运行时，注册 dreamina、libtv 与 payg 官方适配器。
+type activeHoldInspector interface {
+	ActivePreDeducted(ctx context.Context) (map[string]map[domain.BucketKind]float64, error)
+}
+
+// BuildFromConfig 基于 JSON 配置装配完整运行时，注册 dreamina、libtv 与 payg 官方适配器，
+// 并在账本账号同步就绪后自动恢复未终态持久化任务。
 func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) (*Runtime, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -134,7 +139,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		apiToken = config.ResolveAPIToken(cfg)
 	}
 
-	rt, err := Build(Config{
+	rt, err := buildRuntime(ctx, Config{
 		Addr:             addr,
 		APIToken:         apiToken,
 		PublicBaseURL:    publicBaseURL,
@@ -145,7 +150,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		PersistOutputs:   true,
 		MediaHTTPClient:  opts.MediaHTTPClient,
 		Adapters:         adapters,
-	})
+	}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -159,8 +164,21 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 			_ = rt.Close(ctx)
 			return nil, fmt.Errorf("snapshot existing ledger accounts: %w", err)
 		}
+		var activeHolds map[string]map[domain.BucketKind]float64
+		if inspector, ok := rt.Ledger.(activeHoldInspector); ok {
+			activeHolds, err = inspector.ActivePreDeducted(ctx)
+			if err != nil {
+				_ = rt.Close(ctx)
+				return nil, fmt.Errorf("inspect active ledger holds: %w", err)
+			}
+		}
 		existingByID := make(map[string]domain.AccountState, len(existingAccounts))
 		for _, existing := range existingAccounts {
+			if byBucket := activeHolds[existing.ID]; len(byBucket) > 0 {
+				for i := range existing.Buckets {
+					existing.Buckets[i].Remaining += byBucket[existing.Buckets[i].Kind]
+				}
+			}
 			existingByID[existing.ID] = existing
 		}
 		for _, acc := range resolvedAccounts {
@@ -173,6 +191,11 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 				return nil, fmt.Errorf("register account %q: %w", acc.ID, err)
 			}
 		}
+	}
+
+	if err := rt.Engine.Recover(ctx); err != nil {
+		_ = rt.Close(ctx)
+		return nil, fmt.Errorf("recover engine jobs: %w", err)
 	}
 
 	return rt, nil

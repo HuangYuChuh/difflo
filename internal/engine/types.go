@@ -48,6 +48,7 @@ type Config struct {
 	SubscriberBufferSize int
 	Clock                func() time.Time
 	CostEstimator        func(spec domain.JobSpec, decision domain.RouteDecision) float64
+	Store                JobStore
 	ProbeGranter         func(now time.Time, accounts []domain.AccountState) map[string]bool
 	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
 	OnHealthRecordError  func(jobID string, accountID string, err error)
@@ -154,22 +155,23 @@ type Attempt struct {
 
 // Job 表示异步任务在某一时刻的并发安全状态快照。
 type Job struct {
-	ID            string                   `json:"id"`
-	Spec          domain.JobSpec           `json:"spec"`
-	Phase         domain.JobPhase          `json:"phase"`
-	Provider      string                   `json:"provider,omitempty"`
-	AccountID     string                   `json:"account_id,omitempty"`
-	BucketKind    domain.BucketKind        `json:"bucket_kind,omitempty"`
-	ReservationID string                   `json:"reservation_id,omitempty"`
-	Receipt       *adapter.UpstreamReceipt `json:"receipt,omitempty"`
-	Progress      int                      `json:"progress"`
-	MediaURLs     []string                 `json:"media_urls,omitempty"`
-	ErrorCode     string                   `json:"error_code,omitempty"`
-	ErrorText     string                   `json:"error_text,omitempty"`
-	CreditCost    float64                  `json:"credit_cost,omitempty"`
-	Attempts      []Attempt                `json:"attempts,omitempty"`
-	CreatedAt     time.Time                `json:"created_at"`
-	UpdatedAt     time.Time                `json:"updated_at"`
+	ID              string                   `json:"id"`
+	Spec            domain.JobSpec           `json:"spec"`
+	Phase           domain.JobPhase          `json:"phase"`
+	Provider        string                   `json:"provider,omitempty"`
+	AccountID       string                   `json:"account_id,omitempty"`
+	BucketKind      domain.BucketKind        `json:"bucket_kind,omitempty"`
+	ReservationID   string                   `json:"reservation_id,omitempty"`
+	SubmitAttempted bool                     `json:"submit_attempted,omitempty"`
+	Receipt         *adapter.UpstreamReceipt `json:"receipt,omitempty"`
+	Progress        int                      `json:"progress"`
+	MediaURLs       []string                 `json:"media_urls,omitempty"`
+	ErrorCode       string                   `json:"error_code,omitempty"`
+	ErrorText       string                   `json:"error_text,omitempty"`
+	CreditCost      float64                  `json:"credit_cost,omitempty"`
+	Attempts        []Attempt                `json:"attempts,omitempty"`
+	CreatedAt       time.Time                `json:"created_at"`
+	UpdatedAt       time.Time                `json:"updated_at"`
 }
 
 // Event 表示任务状态阶段迁移或进度变化事件。

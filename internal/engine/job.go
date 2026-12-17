@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"log"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,26 +16,39 @@ import (
 )
 
 type jobEntry struct {
-	mu              sync.Mutex
-	job             Job
-	events          []Event
-	subscribers     map[uint64]chan Event
-	nextSubID       uint64
-	subBufSize      int
-	cancelRequested bool
-	cancelFn        context.CancelFunc
-	done            chan struct{}
+	mu                sync.Mutex
+	persistMu         sync.Mutex
+	job               Job
+	events            []Event
+	subscribers       map[uint64]chan Event
+	nextSubID         uint64
+	subBufSize        int
+	cancelRequested   bool
+	shutdownPreserved bool
+	cancelFn          context.CancelFunc
+	done              chan struct{}
 }
 
 func newJobEntry(job Job, now time.Time, subBufSize int, cancelFn context.CancelFunc) *jobEntry {
+	cloned := cloneJob(job)
+	evTime := now
+	if !cloned.UpdatedAt.IsZero() {
+		evTime = cloned.UpdatedAt
+	}
 	initialEvent := Event{
-		JobID:     job.ID,
-		Phase:     job.Phase,
-		Progress:  job.Progress,
-		Timestamp: now,
+		JobID:      cloned.ID,
+		Phase:      cloned.Phase,
+		Provider:   cloned.Provider,
+		AccountID:  cloned.AccountID,
+		Progress:   cloned.Progress,
+		MediaURLs:  slices.Clone(cloned.MediaURLs),
+		ErrorCode:  cloned.ErrorCode,
+		ErrorText:  cloned.ErrorText,
+		CreditCost: cloned.CreditCost,
+		Timestamp:  evTime,
 	}
 	return &jobEntry{
-		job:         job,
+		job:         cloned,
 		events:      []Event{initialEvent},
 		subscribers: make(map[uint64]chan Event),
 		subBufSize:  subBufSize,
@@ -45,6 +61,12 @@ func (e *jobEntry) id() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.job.ID
+}
+
+func (e *jobEntry) isTerminal() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return isTerminalPhase(e.job.Phase)
 }
 
 func (e *jobEntry) snapshot() Job {
@@ -68,10 +90,27 @@ func (e *jobEntry) isCancelRequested() bool {
 	return e.cancelRequested
 }
 
+func (e *jobEntry) isShutdownPreserved() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.shutdownPreserved
+}
+
+func (e *jobEntry) tryPreserveForShutdown() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if isTerminalPhase(e.job.Phase) || e.cancelRequested {
+		return false
+	}
+	e.shutdownPreserved = true
+	e.closeSubscribersLocked()
+	return true
+}
+
 func (e *jobEntry) requestCancel() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if isTerminalPhase(e.job.Phase) {
+	if isTerminalPhase(e.job.Phase) || e.shutdownPreserved {
 		return false
 	}
 	e.cancelRequested = true
@@ -79,6 +118,12 @@ func (e *jobEntry) requestCancel() bool {
 		e.cancelFn()
 	}
 	return true
+}
+
+func (e *jobEntry) closeSubscribers() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.closeSubscribersLocked()
 }
 
 func (e *jobEntry) subscribe() (<-chan Event, func()) {
@@ -94,7 +139,7 @@ func (e *jobEntry) subscribe() (<-chan Event, func()) {
 		sendNonBlocking(ch, cloneEvent(ev))
 	}
 
-	if isTerminalPhase(e.job.Phase) {
+	if isTerminalPhase(e.job.Phase) || e.shutdownPreserved {
 		close(ch)
 		return ch, func() {}
 	}
@@ -145,6 +190,30 @@ func (e *jobEntry) updateAttemptStage(idx int, stage string, reservationID strin
 	e.job.UpdatedAt = now
 }
 
+func (e *jobEntry) markSubmitAttempted(idx int, decision domain.RouteDecision, reservationID string, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.job.Provider = decision.Provider
+	e.job.AccountID = decision.AccountID
+	e.job.BucketKind = decision.BucketKind
+	e.job.ReservationID = reservationID
+	e.job.SubmitAttempted = true
+	if idx >= 0 && idx < len(e.job.Attempts) {
+		e.job.Attempts[idx].Stage = "submit"
+		if reservationID != "" {
+			e.job.Attempts[idx].ReservationID = reservationID
+		}
+	}
+	e.job.UpdatedAt = now
+}
+
+func (e *jobEntry) revertSubmitAttempted(now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.job.SubmitAttempted = false
+	e.job.UpdatedAt = now
+}
+
 func (e *jobEntry) finishAttemptError(idx int, stage string, errText string, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -163,11 +232,11 @@ func (e *jobEntry) finishAttemptError(idx int, stage string, errText string, now
 	e.job.UpdatedAt = now
 }
 
-func (e *jobEntry) transitionPhase(phase domain.JobPhase, now time.Time) {
+func (e *jobEntry) transitionPhase(phase domain.JobPhase, now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if isTerminalPhase(e.job.Phase) {
-		return
+		return false
 	}
 	changed := e.job.Phase != phase
 	e.job.Phase = phase
@@ -175,6 +244,7 @@ func (e *jobEntry) transitionPhase(phase domain.JobPhase, now time.Time) {
 	if changed {
 		e.emitLocked(now)
 	}
+	return changed
 }
 
 func (e *jobEntry) markCommitted(attemptIdx int, receipt adapter.UpstreamReceipt, now time.Time) {
@@ -187,6 +257,7 @@ func (e *jobEntry) markCommitted(attemptIdx int, receipt adapter.UpstreamReceipt
 	e.job.Phase = domain.PhaseCommitted
 	e.job.Provider = receipt.Provider
 	e.job.AccountID = receipt.AccountID
+	e.job.SubmitAttempted = true
 	e.job.Receipt = &receiptCopy
 	e.job.UpdatedAt = now
 	if attemptIdx >= 0 && attemptIdx < len(e.job.Attempts) {
@@ -195,11 +266,11 @@ func (e *jobEntry) markCommitted(attemptIdx int, receipt adapter.UpstreamReceipt
 	e.emitLocked(now)
 }
 
-func (e *jobEntry) updateNonTerminalProgress(attemptIdx int, phase domain.JobPhase, progress int, now time.Time) {
+func (e *jobEntry) updateNonTerminalProgress(attemptIdx int, phase domain.JobPhase, progress int, now time.Time) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if isTerminalPhase(e.job.Phase) {
-		return
+		return false
 	}
 	clamped := clampProgress(progress)
 	if clamped < e.job.Progress {
@@ -210,11 +281,110 @@ func (e *jobEntry) updateNonTerminalProgress(attemptIdx int, phase domain.JobPha
 	e.job.Progress = clamped
 	e.job.UpdatedAt = now
 	if attemptIdx >= 0 && attemptIdx < len(e.job.Attempts) {
-		e.job.Attempts[attemptIdx].Stage = string(phase)
+		if e.job.Attempts[attemptIdx].Stage != string(phase) {
+			e.job.Attempts[attemptIdx].Stage = string(phase)
+			changed = true
+		}
 	}
 	if changed {
 		e.emitLocked(now)
 	}
+	return changed
+}
+
+func (e *jobEntry) prepareForCommittedRecovery(
+	provider string,
+	accountID string,
+	bucketKind domain.BucketKind,
+	reservationID string,
+	now time.Time,
+) (int, time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.job.Provider = provider
+	e.job.AccountID = accountID
+	if bucketKind != "" {
+		e.job.BucketKind = bucketKind
+	}
+	if reservationID != "" {
+		e.job.ReservationID = reservationID
+	}
+	e.job.SubmitAttempted = true
+	if e.job.Receipt != nil {
+		e.job.Receipt.Provider = provider
+		e.job.Receipt.AccountID = accountID
+	}
+
+	attemptIdx := -1
+	startedAt := e.job.CreatedAt
+	if startedAt.IsZero() {
+		startedAt = now
+	}
+
+	if n := len(e.job.Attempts); n > 0 {
+		last := &e.job.Attempts[n-1]
+		if last.AccountID == accountID && last.FinishedAt.IsZero() {
+			attemptIdx = n - 1
+			last.Stage = string(domain.PhaseReconciling)
+			if reservationID != "" && last.ReservationID == "" {
+				last.ReservationID = reservationID
+			}
+			if !last.StartedAt.IsZero() {
+				startedAt = last.StartedAt
+			}
+		}
+	}
+	if attemptIdx < 0 {
+		e.job.Attempts = append(e.job.Attempts, Attempt{
+			Provider:      provider,
+			AccountID:     accountID,
+			BucketKind:    e.job.BucketKind,
+			ReservationID: e.job.ReservationID,
+			Stage:         string(domain.PhaseReconciling),
+			StartedAt:     startedAt,
+		})
+		attemptIdx = len(e.job.Attempts) - 1
+	}
+
+	changed := e.job.Phase != domain.PhaseReconciling
+	e.job.Phase = domain.PhaseReconciling
+	e.job.UpdatedAt = now
+	if changed {
+		e.emitLocked(now)
+	}
+	return attemptIdx, startedAt
+}
+
+func (e *jobEntry) resetForUnsubmittedRecovery(now time.Time) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	var residual []string
+	addRes := func(id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" && !slices.Contains(residual, trimmed) {
+			residual = append(residual, trimmed)
+		}
+	}
+
+	addRes(e.job.ReservationID)
+	for i := range e.job.Attempts {
+		if e.job.Attempts[i].FinishedAt.IsZero() {
+			addRes(e.job.Attempts[i].ReservationID)
+			e.job.Attempts[i].Error = "interrupted by restart before submit"
+			e.job.Attempts[i].FinishedAt = now
+		}
+	}
+
+	e.job.Provider = ""
+	e.job.AccountID = ""
+	e.job.BucketKind = ""
+	e.job.ReservationID = ""
+	e.job.SubmitAttempted = false
+	e.job.Receipt = nil
+	e.job.UpdatedAt = now
+	return residual
 }
 
 func (e *jobEntry) finishSucceeded(attemptIdx int, mediaURLs []string, creditCost float64, now time.Time) {
@@ -339,11 +509,12 @@ func sendNonBlocking(ch chan Event, ev Event) {
 }
 
 type reservationSettler struct {
-	mu      sync.Mutex
-	settled bool
-	ledger  ledger.Ledger
-	res     ledger.Reservation
-	timeout time.Duration
+	mu            sync.Mutex
+	settled       bool
+	tolerateStale bool
+	ledger        ledger.Ledger
+	res           ledger.Reservation
+	timeout       time.Duration
 }
 
 func newReservationSettler(l ledger.Ledger, res ledger.Reservation, timeout time.Duration) *reservationSettler {
@@ -354,35 +525,73 @@ func newReservationSettler(l ledger.Ledger, res ledger.Reservation, timeout time
 	}
 }
 
+func newRecoveredReservationSettler(l ledger.Ledger, res ledger.Reservation, timeout time.Duration) *reservationSettler {
+	return &reservationSettler{
+		tolerateStale: true,
+		ledger:        l,
+		res:           res,
+		timeout:       timeout,
+	}
+}
+
+func isStaleReservationError(err error) bool {
+	return errors.Is(err, ledger.ErrReservationNotFound) ||
+		errors.Is(err, ledger.ErrReservationExpired) ||
+		errors.Is(err, ledger.ErrReservationAlreadyReleased) ||
+		errors.Is(err, ledger.ErrReservationAlreadyCommitted)
+}
+
 func (s *reservationSettler) Commit(actualCost float64) error {
-	s.mu.Lock()
-	if s.settled {
-		s.mu.Unlock()
+	if s == nil {
 		return nil
 	}
-	s.settled = true
-	s.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled {
+		return nil
+	}
+
+	if strings.TrimSpace(s.res.ID) == "" {
+		s.settled = true
+		return nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
-	return s.ledger.Commit(ctx, s.res.ID, actualCost)
+	err := s.ledger.Commit(ctx, s.res.ID, actualCost)
+	if err == nil {
+		s.settled = true
+		return nil
+	}
+	if s.tolerateStale && isStaleReservationError(err) {
+		s.settled = true
+		log.Printf("difflo engine: recovered job reservation %s no longer active on commit (%s); continuing terminal convergence", s.res.ID, sanitizeErrorText(err.Error()))
+		return nil
+	}
+	return err
 }
 
 func (s *reservationSettler) Release() error {
-	s.mu.Lock()
-	if s.settled {
-		s.mu.Unlock()
+	if s == nil {
 		return nil
 	}
-	s.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settled {
+		return nil
+	}
+
+	if strings.TrimSpace(s.res.ID) == "" {
+		s.settled = true
+		return nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 	err := s.ledger.Release(ctx, s.res.ID)
-	if err == nil {
-		s.mu.Lock()
+	if err == nil || (s.tolerateStale && isStaleReservationError(err)) {
 		s.settled = true
-		s.mu.Unlock()
+		return nil
 	}
 	return err
 }

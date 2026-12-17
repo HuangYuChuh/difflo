@@ -91,6 +91,7 @@ type Runtime struct {
 	HTTPServer       *http.Server
 
 	cancelHTTPBase context.CancelFunc
+	jobStoreCloser io.Closer
 	ledgerCloser   io.Closer
 	bg             backgroundState
 	closeOnce      sync.Once
@@ -104,6 +105,14 @@ func DefaultAdapters() map[string]adapter.ProviderAdapter {
 }
 
 func Build(cfg Config) (*Runtime, error) {
+	return buildRuntime(context.Background(), cfg, true)
+}
+
+func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	addr := strings.TrimSpace(cfg.Addr)
 	if addr == "" {
 		addr = DefaultAddr
@@ -120,6 +129,7 @@ func Build(cfg Config) (*Runtime, error) {
 	var (
 		activeLedger   ledger.Ledger
 		closer         io.Closer
+		ownLedger      bool
 		backend        string
 		cleanDBPath    = strings.TrimSpace(cfg.DBPath)
 		reportedDBPath string
@@ -146,13 +156,29 @@ func Build(cfg Config) (*Runtime, error) {
 		}
 		activeLedger = sqlLedger
 		closer = sqlLedger
+		ownLedger = true
 		backend = LedgerBackendSQLite
 		reportedDBPath = gateway.SanitizeMessage(cleanDBPath)
 	} else {
 		memLedger := ledger.NewMemoryLedger()
 		activeLedger = memLedger
 		closer = memLedger
+		ownLedger = true
 		backend = LedgerBackendMemory
+	}
+
+	engineCfg := cfg.EngineConfig
+	var jobStoreCloser io.Closer
+	if cleanDBPath != "" && engineCfg.Store == nil {
+		sqlJobStore, err := engine.NewSQLiteJobStore(cleanDBPath)
+		if err != nil {
+			if ownLedger && closer != nil {
+				_ = closer.Close()
+			}
+			return nil, fmt.Errorf("init sqlite job store: %w", err)
+		}
+		engineCfg.Store = sqlJobStore
+		jobStoreCloser = sqlJobStore
 	}
 
 	rawAdapters := cfg.Adapters
@@ -196,10 +222,10 @@ func Build(cfg Config) (*Runtime, error) {
 		AssetStore:       assetStore,
 		AssetPrunePolicy: cfg.AssetPrunePolicy,
 		Ledger:           activeLedger,
+		jobStoreCloser:   jobStoreCloser,
 		ledgerCloser:     closer,
 	}
 
-	engineCfg := cfg.EngineConfig
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
 		engineCfg.MediaPersister = NewStagingPersister(assetStore, rt.effectivePublicBaseURL, cfg.MediaHTTPClient)
 	}
@@ -237,6 +263,13 @@ func Build(cfg Config) (*Runtime, error) {
 	rt.Gateway = gwSrv
 	rt.HTTPServer = httpSrv
 	rt.cancelHTTPBase = cancelHTTPBase
+
+	if autoRecover {
+		if err := eng.Recover(ctx); err != nil {
+			_ = rt.Close(ctx)
+			return nil, fmt.Errorf("recover engine jobs: %w", err)
+		}
+	}
 
 	return rt, nil
 }
@@ -402,6 +435,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 		if bgStarted {
 			if bgDrainErr = r.waitBackground(ctx, bgDone); bgDrainErr != nil {
 				errs = append(errs, bgDrainErr)
+			}
+		}
+		if r.jobStoreCloser != nil {
+			if err := r.jobStoreCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close job store: %w", err))
 			}
 		}
 		if r.ledgerCloser != nil && bgDrainErr == nil {
