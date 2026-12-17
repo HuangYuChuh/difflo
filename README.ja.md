@@ -6,7 +6,7 @@
 
 > [!NOTE]
 > This translation is maintained by the community. If you find errors, PRs are welcome!
-> Based on [`README.md`](README.md) at commit `63147e3`.
+> Synced with [`README.md`](README.md) (`v0.1.0`).
 
 <!--
   Social Preview / Theme-Aware Banner Slot:
@@ -26,6 +26,7 @@
 
 **One flow for every image and video model.**
 
+[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -37,7 +38,21 @@
 
 ## クイックスタート
 
-ソースコードから単一バイナリをビルドします（**Go 1.26.3 以上**が必要、CGO や外部ランタイムへの依存はゼロです）：
+### 方法 1：ビルド済み単一バイナリのダウンロード（`v0.1.0`、依存関係ゼロ）
+
+[GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0) から対象プラットフォームの CGO フリーアーカイブ（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`linux/amd64`、`linux/arm64`）を取得し、`SHA256SUMS.txt` で検証後に初期化・起動します：
+
+```bash
+./difflo init
+./difflo doctor
+./difflo serve
+```
+
+`difflo init` は `~/.difflo/difflo.json` と権限 `0600` の AES-256 `master.key` を自動生成し、以降のコマンドで設定を自動検出します。
+
+### 方法 2：ソースからビルド
+
+**Go 1.26.3 以上**が必要です（CGO や外部ランタイムへの依存はゼロです）：
 
 ```bash
 git clone https://github.com/HuangYuChuh/difflo.git
@@ -46,7 +61,7 @@ go build -o difflo ./cmd/difflo
 ./difflo version
 ```
 
-永続化された SQLite WAL クレジット台帳を指定して、統合 HTTP ゲートウェイ（`REST` + `SSE` + `OpenAI` + `Streamable HTTP MCP`）を起動します：
+永続化された SQLite WAL ストレージ（クレジット台帳とクラッシュ安全なジョブ状態の両方を保存）を指定して、統合 HTTP ゲートウェイ（`REST` + `SSE` + `OpenAI` + `Streamable HTTP MCP`）を起動します：
 
 ```bash
 ./difflo serve --addr 127.0.0.1:3426 --db ./difflo.db
@@ -66,16 +81,17 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 主な機能
 
-- **公式チャネル限定のアカウントプール（スクレイピング一切なし）**：公式 Remote HTTP MCP サーバー（`OAuth 2.1` DCR + PKCE）、アカウントごとに隔離された認証サンドボックス内で動作する公式ベンダー CLI、および公式の従量課金フォールバック API のみを経由して接続します。**LibTV**、**Dreamina（即夢）**、**Kling（可霊）**、**Vidu** などの公式チャネル向けに設計されており、ブラウザ自動操作や非公開 Web API のリバースエンジニアリングは一切行いません。
-- **二重課金を防ぐ二段階ステートマシン**：アカウント間のフェイルオーバーが可能な事前検証・アセットステージング段階（`preparing`：上流課金ゼロ）と、上流タスク確定段階（`committed`：`(provider, account_id)` に厳密固定）を明確に分離します。コミット後のネットワーク遅延や CLI タイムアウト時は、別アカウントへ再送信せず同一アカウント上で `reconciling`（照合リカバリ）を実行します。
+- **公式チャネル限定のアカウントプール（スクレイピング一切なし）**：公式 Remote HTTP MCP サーバー（`OAuth 2.1` RFC 9728 自動検出 + DCR + PKCE）、アカウントごとに隔離された認証サンドボックス内で動作する公式ベンダー CLI、および公式の従量課金フォールバック API のみを経由して接続します。`v0.1.0` では **Dreamina（即夢公式 CLI）**、**LibTV（公式 Remote HTTP MCP：`mcp.liblib.tv/mcp`）**、**従量課金 OpenAI 互換 API**（国内エンドポイントは `bypass_proxy` 直結デフォルト）を標準搭載しており、**Kling（可霊）** と **Vidu** は今後のロードマップです。
+- **二重課金を防ぐ二段階ステートマシンと SQLite クラッシュリカバリ**：アカウント間のフェイルオーバーが可能な事前検証・アセットステージング段階（`preparing`：上流課金ゼロ）と、上流タスク確定段階（`committed`：`(provider, account_id)` に厳密固定）を明確に分離します。ジョブスナップショット、`SubmitAttempted` フラグ、上流レシート `UpstreamReceipt` を SQLite（`engine_jobs`）へ永続化し、再起動時に `Engine.Recover` が元のアカウント上で自動的に照合リカバリを行うため、ジョブ消失や二重課金を防ぎます。
 - **クレジット期限を考慮した決定論的スマートルーティング**：I/O を一切持たない純粋関数ルーター（`internal/router`）が、失効サイクルの異なる 4 種類のクレジットバケット（`daily_free`、`monthly_sub`、`relax_free`、`payg_cash`）を以下の 4 モードで最適にルーティングします：
   - `smart_burn` *（デフォルト）*：24 時間で失効する `daily_free` を最優先で消化し、次にリセットまでの消化緊急度（`remaining / hours_until_reset`）が高い `monthly_sub`、続いてゼロクレジットのオフピークキュー `relax_free`、最後に従量課金 `payg_cash` へフォールバックします。
   - `smart_value`：バッチ処理向けにゼロコストの `relax_free` と `daily_free` を優先し、`monthly_sub` や `payg_cash` の消費を温存します。
   - `smart_fast`：`(success_rate^2 * (60 / ewma_latency_sec)) / (1 + 0.25 * queue_depth)` のスコアに基づき、成功率と応答速度が最も優れたアカウントを選択します。
   - `order`：運用者が定義した `priority`（優先順位）に従って厳密にルーティングし、障害時のみ自動フェイルオーバーします。
-- **REST・SSE・OpenAI 互換・デュアルモード MCP の統合インターフェース**：非同期ジョブ管理（`POST /v1/media/jobs` + リアルタイム SSE `/events`）、既存の OpenAI SDK からそのまま呼べる同期画像生成ラッパー（`POST /v1/images/generations`）、さらに `stdio` と Streamable HTTP（`POST /mcp`）の両方に対応したタイムアウト耐性付き MCP サーバーを単一プロセスで提供します。
-- **シャドウクレジット台帳と同時実行制御**：インメモリの `MemoryLedger` と Pure Go 製 SQLite WAL ベースの `SQLiteLedger` を内蔵し、アカウント単位の同時実行スロットロック、EWMA レイテンシ計測、クォータ枯渇時のクールダウン遮断、ハーフオープン状態での単一スロットプローブを管理します。
-- **AES-256-GCM 暗号化クレデンシャルボールトと機密情報マスキング**：保存時の認証情報を `AES-256-GCM`（12 バイト乱数 Nonce + キー束縛 AAD）で認証付き暗号化し（`MemoryVault` および権限 `0600` でアトミック書き込みを行う `FileVault`）、`SecretString` によるメモリゼロクリアとログ・エラー・HTTP/SSE/MCP レスポンスの自動リダクションによってトークン漏洩を防ぎます。
+- **メディアステージング・ドライラン見積もり・ローカル永続化**：コンテンツアドレス方式の `internal/staging` ストアにより、マジックバイト検証付き参照アセットアップロード（`POST /v1/media/assets`）、生成メディアのローカル永続化と配信（`GET /v1/media/assets/{asset_id}`、バックグラウンド GC 対応）、および無課金の能力・コスト見積もり（`POST /v1/media/quote`）を提供します。
+- **REST・SSE・OpenAI 互換・デュアルモード MCP の統合インターフェース**：非同期ジョブ管理（`POST /v1/media/jobs` + リアルタイム SSE `/events`）、OpenAI 同期画像生成ラッパー（`POST /v1/images/generations`）、非ループバック待受時の必須 Bearer 認証、さらに `stdio` と Streamable HTTP（`POST /mcp`）両対応の MCP サーバーを単一プロセスで提供します。
+- **シャドウクレジット台帳と同時実行制御**：インメモリの `MemoryLedger` と Pure Go 製 SQLite WAL ベースの `SQLiteLedger` を内蔵し、同時実行スロットロック、EWMA レイテンシ計測、リアルタイム残高同期、クールダウン遮断、ハーフオープン単一スロットプローブを管理します。
+- **AES-256-GCM 暗号化ボールトと統一機密情報マスキング**：保存時の認証情報を `AES-256-GCM`（12 バイト乱数 Nonce + キー束縛 AAD）で暗号化し（`MemoryVault` および `0600` アトミック書込の `FileVault`）、`SecretString` ゼロクリアと全パッケージ統一の `vault.Redact` によりログ・エラー・API レスポンスからの漏洩を防ぎます。
 
 ## アーキテクチャと仕組み
 
@@ -141,9 +157,13 @@ go build -o difflo ./cmd/difflo
 
 | コマンド | フラグ | 説明 |
 | :--- | :--- | :--- |
-| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--db <path>` | REST、SSE、OpenAI 互換エンドポイント、および `POST /mcp` を公開する HTTP サーバーを起動します。`--db` 省略時はインメモリ台帳、ファイルパス指定時は永続 SQLite 台帳を使用します。 |
-| `difflo mcp` | `--db <path>` | `stdio`（`stdin`/`stdout`）経由で MCP JSON-RPC 2.0 サーバーを起動します。 |
-| `difflo version` | *（なし）* | Difflo のビルドバージョン（`difflo 0.1.0-dev`）を表示します。 |
+| `difflo init` | `--data-dir <dir>`<br>`--force` | `~/.difflo`（または `--data-dir`）に `difflo.json` と権限 `0600` の AES-256 `master.key` を初期化します。 |
+| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | REST、SSE、OpenAI、`POST /mcp` を公開する統合 HTTP サーバーを起動し、リース回収・残高同期・再起動リカバリを実行します。非ループバック待受時は `api_token` または `DIFFLO_API_TOKEN` が必須です。 |
+| `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | `stdio`（`stdin`/`stdout`）経由で MCP JSON-RPC 2.0 サーバーを起動します。 |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | 暗号化ボールト内の API キー管理（`--value-env` / `--stdin`）および LibTV OAuth 2.1 PKCE ログインを実行します。 |
+| `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | ランタイム準備状態、読み込み済みアダプタ、マスターキー参照元、アカウント数を診断します。 |
+| `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | 対応プロバイダからリアルタイム残高を同期し、マスク済みのアカウントクォータ一覧を出力します。 |
+| `difflo version` | *（なし）* | Difflo のビルドバージョン（例：`difflo 0.1.0`）を表示します。 |
 
 ### MCP クライアント設定（`stdio`）
 
@@ -170,13 +190,18 @@ go build -o difflo ./cmd/difflo
 
 | メソッドとパス | 説明 |
 | :--- | :--- |
-| `GET /healthz` | ヘルスチェックおよびバージョン確認（`200 OK`）。 |
+| `GET /healthz` | ヘルスチェックおよびバージョン確認（`200 OK`、Bearer 認証対象外）。 |
+| `POST /v1/media/assets` | マジックバイト・サイズ検証付きで参照画像／動画をアップロード登録し、`asset_id` を返却。 |
+| `GET /v1/media/assets/{asset_id}` | ステージング済み参照アセットまたはローカル永続化された生成メディアを配信。 |
+| `POST /v1/media/quote` | クレジット消費なしで対応可否と候補アカウントのコスト見積もりをドライラン実行。 |
 | `POST /v1/media/jobs` | 非同期の `image` または `video` 生成ジョブを投入（`202 Accepted`）。`route_mode`、`allow_relax`、`reference_ids`、`Idempotency-Key` に対応。 |
-| `GET /v1/media/jobs/{job_id}` | 正規化されたジョブフェーズ、`0–100` の進捗率、プロバイダ／アカウント情報、出力 `media_urls` を取得。 |
+| `GET /v1/media/jobs/{job_id}` | 正規化されたジョブフェーズ、`0–100` の進捗率、プロバイダ／アカウント情報、出力 `media_urls` を取得（再起動後も永続照会可能）。 |
 | `GET /v1/media/jobs/{job_id}/events` | `: keepalive` ハートビート付きで `job.update` Server-Sent Events（`text/event-stream`）をリアルタイム配信。 |
 | `POST /v1/media/jobs/{job_id}/cancel` | 実行中のジョブをキャンセルし、アカウントの同時実行スロットを解放。 |
 | `POST /v1/images/generations` | OpenAI 互換の同期画像生成エンドポイント（`size` から正規化された `aspect_ratio` と `resolution` へ自動変換）。 |
 | `POST /mcp` | JSON-RPC 2.0 および SSE `notifications/progress` ストリーミングに対応した Streamable HTTP MCP エンドポイント。 |
+
+> `api_token`（または `DIFFLO_API_TOKEN`）設定時、あるいは `--addr` が非ループバックアドレスの場合は、`GET /healthz` 以外の全エンドポイントで `Authorization: Bearer <token>` が必須になります。
 
 #### リクエスト例：非同期動画生成ジョブの投入
 
