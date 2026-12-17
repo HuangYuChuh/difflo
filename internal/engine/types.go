@@ -113,7 +113,31 @@ func normalizeConfig(cfg Config) Config {
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
+	if cfg.ProbeGranter == nil {
+		cfg.ProbeGranter = DefaultProbeGranter
+	}
 	return cfg
+}
+
+// DefaultProbeGranter 为冷却期已结束且当前无活跃槽位的半开账号授予单槽探活许可。
+func DefaultProbeGranter(now time.Time, accounts []domain.AccountState) map[string]bool {
+	var granted map[string]bool
+	for _, acc := range accounts {
+		if !acc.Health.RequiresProbe {
+			continue
+		}
+		if acc.Health.CooldownUntil != nil && acc.Health.CooldownUntil.After(now) {
+			continue
+		}
+		if acc.ActiveSlots > 0 {
+			continue
+		}
+		if granted == nil {
+			granted = make(map[string]bool)
+		}
+		granted[acc.ID] = true
+	}
+	return granted
 }
 
 // Attempt 记录单次候选账号尝试的执行阶段与错误摘要。

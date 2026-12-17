@@ -660,3 +660,30 @@ func TestEngineAndRouterSmartFastEndToEndIntegration(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultProbeGranterSingleSlotHalfOpenPolicy(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	future := now.Add(30 * time.Second)
+	past := now.Add(-1 * time.Second)
+
+	accounts := []domain.AccountState{
+		{ID: "in-cooldown", ActiveSlots: 0, Health: domain.HealthSnapshot{RequiresProbe: true, CooldownUntil: &future}},
+		{ID: "busy-probing", ActiveSlots: 1, Health: domain.HealthSnapshot{RequiresProbe: true, CooldownUntil: &past}},
+		{ID: "ready-probe", ActiveSlots: 0, Health: domain.HealthSnapshot{RequiresProbe: true, CooldownUntil: &past}},
+		{ID: "healthy", ActiveSlots: 0, Health: domain.HealthSnapshot{RequiresProbe: false}},
+	}
+
+	granted := engine.DefaultProbeGranter(now, accounts)
+	if granted["in-cooldown"] {
+		t.Fatal("account still in cooldown must not receive probe grant")
+	}
+	if granted["busy-probing"] {
+		t.Fatal("account with active in-flight slot must not receive a second probe grant")
+	}
+	if !granted["ready-probe"] {
+		t.Fatal("account with expired cooldown and zero active slots must receive probe grant")
+	}
+	if granted["healthy"] {
+		t.Fatal("healthy account should not be marked as probe")
+	}
+}
