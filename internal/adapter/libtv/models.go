@@ -16,9 +16,20 @@ const (
 	// ProviderName 是 LibTV 官方 Remote HTTP MCP 适配器的唯一标识。
 	ProviderName = "libtv"
 
+	// DefaultMCPHost 是 LibTV 官方 Remote HTTP MCP 服务主机名。
+	DefaultMCPHost = "mcp.liblib.tv"
+
+	// DefaultMCPPath 是 LibTV 官方 Streamable HTTP MCP 路径。
+	DefaultMCPPath = "/mcp"
+
 	// DefaultAllowedResultHost 是 LibTV 产物 URL 允许的唯一合法域名。
 	DefaultAllowedResultHost = "libtv-res.liblib.art"
 )
+
+// DefaultMCPEndpointURL 返回官方已验证的 LibTV Remote HTTP MCP 默认端点 URL。
+func DefaultMCPEndpointURL() string {
+	return (&url.URL{Scheme: "https", Host: DefaultMCPHost, Path: DefaultMCPPath}).String()
+}
 
 var (
 	// IdempotencyKeyRegex 约束上游 create_node 幂等键格式。
@@ -310,19 +321,19 @@ func ClassifyError(errText string) (string, ErrorCategory) {
 		return ErrCodeTransient, CategoryTransient
 	}
 
-	for _, kw := range []string{"content_policy", "nsfw", "违禁", "违规", "安全策略"} {
+	for _, kw := range []string{"content_policy", "nsfw", "违禁", "违规", "不合规", "安全策略"} {
 		if strings.Contains(lower, kw) {
 			return ErrCodeModerationRejected, CategoryHardModeration
 		}
 	}
 
-	for _, kw := range []string{"resource_exhausted", "api_call_error", "渠道请求失败"} {
+	for _, kw := range []string{"resource_exhausted", "resource exhausted", "resource has been exhausted", "api_call_error", "provider invoke", "渠道请求失败"} {
 		if strings.Contains(lower, kw) {
 			return ErrCodeDownstreamCapacity, CategoryDownstreamCapacity
 		}
 	}
 
-	for _, kw := range []string{"积分不足", "余额不足", "额度不足", "会员已过期", "insufficient balance", "insufficient credit"} {
+	for _, kw := range []string{"积分不足", "余额不足", "额度不足", "点数不足", "会员已过期", "会员失效", "insufficient balance", "insufficient credit"} {
 		if strings.Contains(lower, kw) {
 			return ErrCodeQuotaExhausted, CategoryAccountQuota
 		}

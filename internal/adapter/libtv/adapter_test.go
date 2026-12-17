@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -329,5 +330,210 @@ func TestMCPClientJSONSSEAndToolWhitelist(t *testing.T) {
 	}
 	if !strings.Contains(string(resSSE), `"SUCCEEDED"`) {
 		t.Fatalf("unexpected SSE result: %s", string(resSSE))
+	}
+}
+
+func TestOAuthDiscoveryOnMCPEndpointPathAndRFC9728(t *testing.T) {
+	var (
+		srvURL           string
+		legacySubpath404 atomic.Int32
+		lastTokenRes     atomic.Value
+		lastRefreshRes   atomic.Value
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource":                 srvURL + "/mcp",
+			"authorization_servers":    []string{srvURL + "/"},
+			"bearer_methods_supported": []string{"header"},
+		})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                 srvURL + "/",
+			"authorization_endpoint": srvURL + "/authorize",
+			"token_endpoint":         srvURL + "/token",
+			"registration_endpoint":  srvURL + "/register",
+			"revocation_endpoint":    srvURL + "/revoke",
+		})
+	})
+	mux.HandleFunc("/mcp/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		legacySubpath404.Add(1)
+		http.NotFound(w, nil)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		vals, _ := url.ParseQuery(string(raw))
+		switch vals.Get("grant_type") {
+		case "authorization_code":
+			lastTokenRes.Store(vals.Get("resource"))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "tok_initial_rfc9728",
+				"refresh_token": "tok_refresh_rfc9728",
+				"token_type":    "Bearer",
+				"expires_in":    10,
+			})
+		case "refresh_token":
+			lastRefreshRes.Store(vals.Get("resource"))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "tok_refreshed_rfc9728",
+				"refresh_token": "tok_refresh_rfc9728_v2",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+		default:
+			http.Error(w, "unsupported grant_type", http.StatusBadRequest)
+		}
+	})
+
+	srv, httpClient := newTestHTTPServer(t, mux)
+	srvURL = srv.URL
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	oauth := NewOAuthClient(newTestVault(t), httpClient, func() time.Time { return now })
+
+	mcpEndpoint := srv.URL + "/mcp"
+	meta, err := oauth.DiscoverMetadata(context.Background(), mcpEndpoint)
+	if err != nil {
+		t.Fatalf("DiscoverMetadata(%q) failed: %v", mcpEndpoint, err)
+	}
+	if legacySubpath404.Load() != 0 {
+		t.Fatalf("expected RFC 9728 discovery to avoid hitting 404 /mcp/.well-known/oauth-authorization-server, hits=%d", legacySubpath404.Load())
+	}
+	if meta.AuthorizationEndpoint != srv.URL+"/authorize" || meta.TokenEndpoint != srv.URL+"/token" || meta.RegistrationEndpoint != srv.URL+"/register" {
+		t.Fatalf("unexpected discovered endpoints: %+v", meta)
+	}
+
+	pkce, err := GeneratePKCEPair()
+	if err != nil {
+		t.Fatalf("GeneratePKCEPair: %v", err)
+	}
+	authURL, err := BuildAuthorizeURL(meta, "cid-9728", srv.URL+"/cb", "st-9728", "", pkce)
+	if err != nil {
+		t.Fatalf("BuildAuthorizeURL: %v", err)
+	}
+	parsedAuth, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("url.Parse(authURL): %v", err)
+	}
+	if gotRes := parsedAuth.Query().Get("resource"); gotRes != mcpEndpoint {
+		t.Fatalf("expected authorize_url resource=%q, got %q (url=%s)", mcpEndpoint, gotRes, authURL)
+	}
+
+	bundle, err := oauth.ExchangeCodeWithResource(
+		context.Background(),
+		meta.TokenEndpoint,
+		"cid-9728",
+		vault.SecretString{},
+		"code-9728",
+		srv.URL+"/cb",
+		pkce.Verifier,
+		meta.Resource,
+	)
+	if err != nil {
+		t.Fatalf("ExchangeCodeWithResource: %v", err)
+	}
+	if gotTokenRes, _ := lastTokenRes.Load().(string); gotTokenRes != mcpEndpoint {
+		t.Fatalf("expected token exchange resource=%q, got %q", mcpEndpoint, gotTokenRes)
+	}
+	if err := oauth.SaveTokenBundle("acc-9728", bundle); err != nil {
+		t.Fatalf("SaveTokenBundle: %v", err)
+	}
+
+	tok, err := oauth.ValidAccessToken(context.Background(), "acc-9728")
+	if err != nil {
+		t.Fatalf("ValidAccessToken: %v", err)
+	}
+	if tok.Expose() != "tok_refreshed_rfc9728" {
+		t.Fatalf("expected refreshed token, got %q", tok.Expose())
+	}
+	if gotRefreshRes, _ := lastRefreshRes.Load().(string); gotRefreshRes != mcpEndpoint {
+		t.Fatalf("expected refresh token request resource=%q, got %q", mcpEndpoint, gotRefreshRes)
+	}
+}
+
+func TestOAuthDiscoveryRejectsCrossOriginPRMAndHTTPSDowngrade(t *testing.T) {
+	t.Run("cross_origin_prm_resource_rejected", func(t *testing.T) {
+		var srvURL string
+		mux := http.NewServeMux()
+		mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              "https://mcp.liblib.tv/mcp",
+				"authorization_servers": []string{srvURL},
+			})
+		})
+		mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 srvURL,
+				"authorization_endpoint": srvURL + "/authorize",
+				"token_endpoint":         srvURL + "/token",
+			})
+		})
+		srv, client := newTestHTTPServer(t, mux)
+		srvURL = srv.URL
+		oauth := NewOAuthClient(newTestVault(t), client, nil)
+		if _, err := oauth.DiscoverMetadata(context.Background(), srv.URL+"/mcp"); !errors.Is(err, ErrInvalidOAuthInput) {
+			t.Fatalf("expected ErrInvalidOAuthInput for cross-origin PRM resource, got %v", err)
+		}
+	})
+
+	t.Run("trailing_slash_canonicalizes_resource", func(t *testing.T) {
+		var srvURL string
+		mux := http.NewServeMux()
+		mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srvURL + "/mcp",
+				"authorization_servers": []string{srvURL},
+			})
+		})
+		mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 srvURL,
+				"authorization_endpoint": srvURL + "/authorize",
+				"token_endpoint":         srvURL + "/token",
+			})
+		})
+		srv, client := newTestHTTPServer(t, mux)
+		srvURL = srv.URL
+		oauth := NewOAuthClient(newTestVault(t), client, nil)
+		meta, err := oauth.DiscoverMetadata(context.Background(), srv.URL+"/mcp/")
+		if err != nil {
+			t.Fatalf("DiscoverMetadata with trailing slash: %v", err)
+		}
+		if meta.Resource != srv.URL+"/mcp" {
+			t.Fatalf("expected canonical resource %q, got %q", srv.URL+"/mcp", meta.Resource)
+		}
+	})
+
+	t.Run("https_downgrade_and_issuer_mismatch_rejected", func(t *testing.T) {
+		if err := validateAuthServerMetadata(AuthServerMetadata{
+			AuthorizationEndpoint: "https://auth.example/authorize",
+			TokenEndpoint:         "http://auth.example/token",
+		}, true, ""); !errors.Is(err, ErrInvalidOAuthInput) {
+			t.Fatalf("expected ErrInvalidOAuthInput for http token_endpoint under https, got %v", err)
+		}
+
+		if err := validateAuthServerMetadata(AuthServerMetadata{
+			Issuer:                "https://other.example",
+			AuthorizationEndpoint: "https://auth.example/authorize",
+			TokenEndpoint:         "https://auth.example/token",
+		}, true, "https://auth.example"); !errors.Is(err, ErrInvalidOAuthInput) {
+			t.Fatalf("expected ErrInvalidOAuthInput for issuer mismatch, got %v", err)
+		}
+	})
+}
+
+func TestDarwinSecTrustSandboxErrorMatching(t *testing.T) {
+	if isDarwinSecTrustSandboxError(nil) {
+		t.Fatal("nil error must not match")
+	}
+	if isDarwinSecTrustSandboxError(errors.New("OSStatus -26276")) {
+		t.Fatal("plain non-CertificateVerificationError must not match")
+	}
+	if !isDarwinSecTrustSandboxError(&tls.CertificateVerificationError{Err: errors.New("x509: OSStatus -26276")}) {
+		t.Fatal("expected CertificateVerificationError with OSStatus -26276 to match")
 	}
 }

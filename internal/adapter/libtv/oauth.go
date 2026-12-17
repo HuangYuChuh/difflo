@@ -23,10 +23,11 @@ const (
 	// DefaultScopes 是 LibTV 官方 Remote MCP OAuth 2.1 授权所需的最小权限集。
 	DefaultScopes = "libtv:account:read libtv:project:read libtv:project:write libtv:media:write libtv:task:write libtv:export:write"
 
-	wellKnownOAuthPath = "/.well-known/oauth-authorization-server"
-	vaultKeyPrefix     = "libtv/oauth/"
-	defaultRefreshSkew = 60 * time.Second
-	maxOAuthRespBytes  = 1 << 20
+	wellKnownProtectedResourcePath = "/.well-known/oauth-protected-resource"
+	wellKnownOAuthPath             = "/.well-known/oauth-authorization-server"
+	vaultKeyPrefix                 = "libtv/oauth/"
+	defaultRefreshSkew             = 60 * time.Second
+	maxOAuthRespBytes              = 1 << 20
 )
 
 var (
@@ -36,12 +37,22 @@ var (
 	ErrInvalidOAuthInput = errors.New("libtv oauth: invalid oauth parameter")
 )
 
+// ProtectedResourceMetadata 描述 RFC 9728 /.well-known/oauth-protected-resource 元数据。
+type ProtectedResourceMetadata struct {
+	Resource               string   `json:"resource"`
+	AuthorizationServers   []string `json:"authorization_servers"`
+	ScopesSupported        []string `json:"scopes_supported,omitempty"`
+	BearerMethodsSupported []string `json:"bearer_methods_supported,omitempty"`
+}
+
 // AuthServerMetadata 描述 RFC 8414 /.well-known/oauth-authorization-server 元数据。
 type AuthServerMetadata struct {
 	Issuer                        string   `json:"issuer"`
 	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
 	TokenEndpoint                 string   `json:"token_endpoint"`
 	RegistrationEndpoint          string   `json:"registration_endpoint,omitempty"`
+	RevocationEndpoint            string   `json:"revocation_endpoint,omitempty"`
+	Resource                      string   `json:"resource,omitempty"`
 	ScopesSupported               []string `json:"scopes_supported,omitempty"`
 	ResponseTypesSupported        []string `json:"response_types_supported,omitempty"`
 	GrantTypesSupported           []string `json:"grant_types_supported,omitempty"`
@@ -83,6 +94,7 @@ type TokenBundle struct {
 	ClientID      string             `json:"client_id,omitempty"`
 	ClientSecret  vault.SecretString `json:"client_secret,omitempty"`
 	TokenEndpoint string             `json:"token_endpoint,omitempty"`
+	Resource      string             `json:"resource,omitempty"`
 	ExpiresAt     time.Time          `json:"expires_at"`
 }
 
@@ -94,6 +106,7 @@ type tokenBundleRecord struct {
 	ClientID      string    `json:"client_id,omitempty"`
 	ClientSecret  string    `json:"client_secret,omitempty"`
 	TokenEndpoint string    `json:"token_endpoint,omitempty"`
+	Resource      string    `json:"resource,omitempty"`
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 
@@ -121,7 +134,7 @@ type OAuthClient struct {
 // NewOAuthClient 创建 OAuth 2.1 客户端。
 func NewOAuthClient(v vault.Vault, httpClient *http.Client, clock func() time.Time) *OAuthClient {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = newDefaultHTTPClient(30 * time.Second)
 	}
 	if clock == nil {
 		clock = time.Now
@@ -201,47 +214,253 @@ func BuildAuthorizeURL(
 	if strings.TrimSpace(state) != "" {
 		q.Set("state", strings.TrimSpace(state))
 	}
+	if res := strings.TrimSpace(meta.Resource); res != "" {
+		q.Set("resource", res)
+	}
 	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil
 }
 
-// DiscoverMetadata 从 /.well-known/oauth-authorization-server 拉取授权服务器元数据。
+// DiscoverMetadata 支持标准 MCP OAuth 2.1 发现链路：优先探测 RFC 9728 /.well-known/oauth-protected-resource，
+// 再按授权服务器发行方拉取 RFC 8414 /.well-known/oauth-authorization-server（若上游未暴露 RFC 9728 则平滑回退同源发现）。
 func (c *OAuthClient) DiscoverMetadata(ctx context.Context, baseURL string) (AuthServerMetadata, error) {
-	trimmed := strings.TrimSpace(baseURL)
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return AuthServerMetadata{}, fmt.Errorf("%w: invalid base url", ErrInvalidOAuthInput)
+	parsed, err := parseOAuthBaseURL(baseURL)
+	if err != nil {
+		return AuthServerMetadata{}, err
 	}
-	discoveryURL := strings.TrimRight(trimmed, "/") + wellKnownOAuthPath
+	requireHTTPS := strings.EqualFold(parsed.Scheme, "https")
+	origin := (&url.URL{Scheme: strings.ToLower(parsed.Scheme), Host: strings.ToLower(parsed.Host)}).String()
+	cleanPath := strings.TrimRight(parsed.Path, "/")
+	canonicalResource := (&url.URL{
+		Scheme: strings.ToLower(parsed.Scheme),
+		Host:   strings.ToLower(parsed.Host),
+		Path:   cleanPath,
+	}).String()
 
+	prm, matchedRoot, hasPRM, prmErr := c.discoverProtectedResource(ctx, origin, cleanPath)
+	if prmErr != nil {
+		return AuthServerMetadata{}, prmErr
+	}
+	if hasPRM && len(prm.AuthorizationServers) > 0 {
+		validatedResource, resErr := validatePRMResource(prm.Resource, canonicalResource, origin, matchedRoot)
+		if resErr != nil {
+			return AuthServerMetadata{}, resErr
+		}
+		issuerURL, issuerErr := selectAuthorizationServer(prm.AuthorizationServers, requireHTTPS)
+		if issuerErr != nil {
+			return AuthServerMetadata{}, issuerErr
+		}
+		meta, asErr := c.discoverAuthServerFromIssuer(ctx, issuerURL, requireHTTPS)
+		if asErr != nil {
+			return AuthServerMetadata{}, asErr
+		}
+		meta.Resource = validatedResource
+		return meta, nil
+	}
+
+	candidates := []string{origin + wellKnownOAuthPath}
+	if cleanPath != "" {
+		candidates = append(candidates,
+			origin+wellKnownOAuthPath+cleanPath,
+			origin+cleanPath+wellKnownOAuthPath,
+		)
+	}
+	meta, err := c.fetchFirstAuthServerMetadata(ctx, candidates, requireHTTPS, "")
+	if err != nil {
+		return AuthServerMetadata{}, err
+	}
+	if strings.TrimSpace(meta.Resource) == "" && cleanPath != "" {
+		meta.Resource = canonicalResource
+	}
+	return meta, nil
+}
+
+func (c *OAuthClient) discoverProtectedResource(
+	ctx context.Context,
+	origin string,
+	cleanPath string,
+) (ProtectedResourceMetadata, bool, bool, error) {
+	type prmCandidate struct {
+		url    string
+		isRoot bool
+	}
+	var candidates []prmCandidate
+	if cleanPath != "" {
+		candidates = append(candidates, prmCandidate{url: origin + wellKnownProtectedResourcePath + cleanPath, isRoot: false})
+	}
+	candidates = append(candidates, prmCandidate{url: origin + wellKnownProtectedResourcePath, isRoot: true})
+
+	for _, candidate := range candidates {
+		status, body, err := c.getDiscoveryJSON(ctx, candidate.url)
+		if err != nil {
+			return ProtectedResourceMetadata{}, false, false, err
+		}
+		if status < 200 || status >= 300 {
+			continue
+		}
+		var prm ProtectedResourceMetadata
+		if err := json.Unmarshal(body, &prm); err != nil {
+			continue
+		}
+		if len(prm.AuthorizationServers) > 0 || strings.TrimSpace(prm.Resource) != "" {
+			return prm, candidate.isRoot, true, nil
+		}
+	}
+	return ProtectedResourceMetadata{}, false, false, nil
+}
+
+func validatePRMResource(rawPRMResource, canonicalResource, origin string, matchedRoot bool) (string, error) {
+	trimmed := strings.TrimSpace(rawPRMResource)
+	if trimmed == "" {
+		return canonicalResource, nil
+	}
+	parsed, err := parseOAuthBaseURL(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid protected resource identifier", ErrInvalidOAuthInput)
+	}
+	normalized := (&url.URL{
+		Scheme: strings.ToLower(parsed.Scheme),
+		Host:   strings.ToLower(parsed.Host),
+		Path:   strings.TrimRight(parsed.Path, "/"),
+	}).String()
+	if normalized == canonicalResource || (matchedRoot && normalized == origin) {
+		return normalized, nil
+	}
+	return "", fmt.Errorf("%w: protected resource metadata resource %q does not match %q", ErrInvalidOAuthInput, normalized, canonicalResource)
+}
+
+func selectAuthorizationServer(servers []string, requireHTTPS bool) (*url.URL, error) {
+	for _, raw := range servers {
+		parsed, err := parseOAuthBaseURL(strings.TrimSpace(raw))
+		if err != nil {
+			continue
+		}
+		if requireHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
+			continue
+		}
+		return parsed, nil
+	}
+	return nil, fmt.Errorf("%w: protected resource metadata contains no valid authorization_servers", ErrInvalidOAuthInput)
+}
+
+func (c *OAuthClient) discoverAuthServerFromIssuer(ctx context.Context, issuer *url.URL, requireHTTPS bool) (AuthServerMetadata, error) {
+	asOrigin := (&url.URL{Scheme: strings.ToLower(issuer.Scheme), Host: strings.ToLower(issuer.Host)}).String()
+	asPath := strings.TrimRight(issuer.Path, "/")
+	expectedIssuer := (&url.URL{
+		Scheme: strings.ToLower(issuer.Scheme),
+		Host:   strings.ToLower(issuer.Host),
+		Path:   asPath,
+	}).String()
+	var candidates []string
+	if asPath != "" {
+		candidates = append(candidates,
+			asOrigin+wellKnownOAuthPath+asPath,
+			asOrigin+asPath+wellKnownOAuthPath,
+		)
+	}
+	candidates = append(candidates, asOrigin+wellKnownOAuthPath)
+	return c.fetchFirstAuthServerMetadata(ctx, candidates, requireHTTPS, expectedIssuer)
+}
+
+func (c *OAuthClient) fetchFirstAuthServerMetadata(
+	ctx context.Context,
+	candidates []string,
+	requireHTTPS bool,
+	expectedIssuer string,
+) (AuthServerMetadata, error) {
+	var lastStatusErr error
+	for _, discoveryURL := range candidates {
+		status, body, err := c.getDiscoveryJSON(ctx, discoveryURL)
+		if err != nil {
+			return AuthServerMetadata{}, err
+		}
+		if status < 200 || status >= 300 {
+			lastStatusErr = fmt.Errorf("libtv oauth: discovery returned status %d: %s", status, vault.Redact(string(body)))
+			continue
+		}
+		var meta AuthServerMetadata
+		if err := json.Unmarshal(body, &meta); err != nil {
+			return AuthServerMetadata{}, fmt.Errorf("libtv oauth: decode metadata: %s", vault.Redact(err.Error()))
+		}
+		if err := validateAuthServerMetadata(meta, requireHTTPS, expectedIssuer); err != nil {
+			return AuthServerMetadata{}, err
+		}
+		return meta, nil
+	}
+	if lastStatusErr != nil {
+		return AuthServerMetadata{}, lastStatusErr
+	}
+	return AuthServerMetadata{}, fmt.Errorf("%w: empty discovery candidates", ErrInvalidOAuthInput)
+}
+
+func validateAuthServerMetadata(meta AuthServerMetadata, requireHTTPS bool, expectedIssuer string) error {
+	if strings.TrimSpace(meta.AuthorizationEndpoint) == "" || strings.TrimSpace(meta.TokenEndpoint) == "" {
+		return fmt.Errorf("%w: metadata missing authorization_endpoint or token_endpoint", ErrInvalidOAuthInput)
+	}
+	if expectedIssuer != "" && strings.TrimSpace(meta.Issuer) != "" {
+		parsedIss, err := parseOAuthBaseURL(meta.Issuer)
+		if err != nil {
+			return fmt.Errorf("%w: invalid metadata issuer", ErrInvalidOAuthInput)
+		}
+		normalizedIss := (&url.URL{
+			Scheme: strings.ToLower(parsedIss.Scheme),
+			Host:   strings.ToLower(parsedIss.Host),
+			Path:   strings.TrimRight(parsedIss.Path, "/"),
+		}).String()
+		if normalizedIss != expectedIssuer {
+			return fmt.Errorf("%w: metadata issuer %q does not match expected %q", ErrInvalidOAuthInput, normalizedIss, expectedIssuer)
+		}
+	}
+	for _, endpoint := range []string{
+		meta.AuthorizationEndpoint,
+		meta.TokenEndpoint,
+		meta.RegistrationEndpoint,
+		meta.RevocationEndpoint,
+	} {
+		trimmed := strings.TrimSpace(endpoint)
+		if trimmed == "" {
+			continue
+		}
+		parsed, err := parseOAuthBaseURL(trimmed)
+		if err != nil {
+			return fmt.Errorf("%w: invalid oauth endpoint metadata", ErrInvalidOAuthInput)
+		}
+		if requireHTTPS && !strings.EqualFold(parsed.Scheme, "https") {
+			return fmt.Errorf("%w: oauth endpoint %q must use https", ErrInvalidOAuthInput, parsed.Host)
+		}
+	}
+	return nil
+}
+
+func (c *OAuthClient) getDiscoveryJSON(ctx context.Context, discoveryURL string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
 	if err != nil {
-		return AuthServerMetadata{}, fmt.Errorf("libtv oauth: build discovery request: %s", vault.Redact(err.Error()))
+		return 0, nil, fmt.Errorf("libtv oauth: build discovery request: %s", vault.Redact(err.Error()))
 	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return AuthServerMetadata{}, fmt.Errorf("libtv oauth: discovery request failed: %s", vault.Redact(err.Error()))
+		return 0, nil, fmt.Errorf("libtv oauth: discovery request failed: %s", vault.Redact(err.Error()))
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRespBytes))
 	if err != nil {
-		return AuthServerMetadata{}, fmt.Errorf("libtv oauth: read discovery body: %s", vault.Redact(err.Error()))
+		return 0, nil, fmt.Errorf("libtv oauth: read discovery body: %s", vault.Redact(err.Error()))
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return AuthServerMetadata{}, fmt.Errorf("libtv oauth: discovery returned status %d: %s", resp.StatusCode, vault.Redact(string(body)))
-	}
+	return resp.StatusCode, body, nil
+}
 
-	var meta AuthServerMetadata
-	if err := json.Unmarshal(body, &meta); err != nil {
-		return AuthServerMetadata{}, fmt.Errorf("libtv oauth: decode metadata: %s", vault.Redact(err.Error()))
+func parseOAuthBaseURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		return nil, fmt.Errorf("%w: invalid base url", ErrInvalidOAuthInput)
 	}
-	if strings.TrimSpace(meta.AuthorizationEndpoint) == "" || strings.TrimSpace(meta.TokenEndpoint) == "" {
-		return AuthServerMetadata{}, fmt.Errorf("%w: metadata missing authorization_endpoint or token_endpoint", ErrInvalidOAuthInput)
+	if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
+		return nil, fmt.Errorf("%w: invalid base url scheme", ErrInvalidOAuthInput)
 	}
-	return meta, nil
+	return parsed, nil
 }
 
 // RegisterClient 执行 OAuth 2.0 Dynamic Client Registration (DCR)。
@@ -322,19 +541,42 @@ func (c *OAuthClient) ExchangeCode(
 	redirectURI string,
 	pkceVerifier vault.SecretString,
 ) (TokenBundle, error) {
+	return c.ExchangeCodeWithResource(ctx, tokenEndpoint, clientID, clientSecret, code, redirectURI, pkceVerifier, "")
+}
+
+// ExchangeCodeWithResource 使用授权码、PKCE code_verifier 与可选 RFC 8707 resource 指示符换取 TokenBundle。
+func (c *OAuthClient) ExchangeCodeWithResource(
+	ctx context.Context,
+	tokenEndpoint string,
+	clientID string,
+	clientSecret vault.SecretString,
+	code string,
+	redirectURI string,
+	pkceVerifier vault.SecretString,
+	resource string,
+) (TokenBundle, error) {
 	if strings.TrimSpace(tokenEndpoint) == "" || strings.TrimSpace(code) == "" {
 		return TokenBundle{}, fmt.Errorf("%w: token_endpoint and code are required", ErrInvalidOAuthInput)
 	}
+	cleanRes := strings.TrimSpace(resource)
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", strings.TrimSpace(code))
 	form.Set("redirect_uri", strings.TrimSpace(redirectURI))
 	form.Set("client_id", strings.TrimSpace(clientID))
+	if cleanRes != "" {
+		form.Set("resource", cleanRes)
+	}
 	if !pkceVerifier.IsEmpty() {
 		form.Set("code_verifier", pkceVerifier.Expose())
 	}
 	if !clientSecret.IsEmpty() {
 		form.Set("client_secret", clientSecret.Expose())
 	}
-	return c.postTokenForm(ctx, tokenEndpoint, clientID, clientSecret, form)
+	bundle, err := c.postTokenForm(ctx, tokenEndpoint, clientID, clientSecret, form)
+	if err != nil {
+		return TokenBundle{}, err
+	}
+	bundle.Resource = cleanRes
+	return bundle, nil
 }

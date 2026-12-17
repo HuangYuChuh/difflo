@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	defaultLibTVHost         = "mcp.liblib.art"
+	defaultLibTVHost         = libtv.DefaultMCPHost
 	defaultLoopbackHost      = "127.0.0.1:3427"
 	defaultOAuthCallbackPath = "/oauth/callback"
 	libtvPendingKeyPrefix    = "libtv/oauth_pending/"
@@ -34,7 +34,7 @@ const (
 var pkceVerifierPattern = regexp.MustCompile(`^[A-Za-z0-9\-._~]{43,128}$`)
 
 func defaultLibTVEndpointURL() string {
-	return (&url.URL{Scheme: "https", Host: defaultLibTVHost}).String()
+	return libtv.DefaultMCPEndpointURL()
 }
 
 func defaultLibTVRedirectURL() string {
@@ -66,6 +66,7 @@ type libtvPendingSession struct {
 	AccountID     string    `json:"account_id"`
 	Endpoint      string    `json:"endpoint"`
 	TokenEndpoint string    `json:"token_endpoint"`
+	Resource      string    `json:"resource,omitempty"`
 	RedirectURI   string    `json:"redirect_uri"`
 	ClientID      string    `json:"client_id"`
 	ClientSecret  string    `json:"client_secret,omitempty"`
@@ -211,6 +212,7 @@ func runLibTVLoginInitiate(
 		AccountID:     p.accountID,
 		Endpoint:      endpoint,
 		TokenEndpoint: meta.TokenEndpoint,
+		Resource:      meta.Resource,
 		RedirectURI:   redirectURI,
 		ClientID:      clientID,
 		ClientSecret:  clientSecret.Expose(),
@@ -281,8 +283,8 @@ func runLibTVLoginExchange(
 	cbBaseURI := (&url.URL{Scheme: parsedCB.Scheme, Host: parsedCB.Host, Path: parsedCB.Path}).String()
 
 	var (
-		clientID, verifier, redirectURI, tokenEndpoint string
-		clientSecret                                   vault.SecretString
+		clientID, verifier, redirectURI, tokenEndpoint, resource string
+		clientSecret                                             vault.SecretString
 	)
 	if p.clientID != "" || p.verifier != "" {
 		if p.clientID == "" || p.verifier == "" || p.state == "" {
@@ -299,8 +301,12 @@ func runLibTVLoginExchange(
 			return 1
 		}
 		clientID, verifier = p.clientID, p.verifier
-		if hasPending && pending.ClientID == clientID && constantTimeStateEqual(pending.State, p.state) && pending.ClientSecret != "" {
-			clientSecret = vault.NewSecretString(pending.ClientSecret)
+		var pendingResource string
+		if hasPending && pending.ClientID == clientID && constantTimeStateEqual(pending.State, p.state) {
+			if pending.ClientSecret != "" {
+				clientSecret = vault.NewSecretString(pending.ClientSecret)
+			}
+			pendingResource = strings.TrimSpace(pending.Resource)
 		}
 		endpoint := firstNonEmptyAuth(p.endpoint, cfg.Providers[libtv.ProviderName].Endpoint, defaultLibTVEndpointURL())
 		if err := validateOAuthEndpointURL(endpoint); err != nil {
@@ -313,6 +319,7 @@ func runLibTVLoginExchange(
 			return 1
 		}
 		tokenEndpoint = meta.TokenEndpoint
+		resource = firstNonEmptyAuth(meta.Resource, pendingResource)
 	} else {
 		if !hasPending {
 			_, _ = fmt.Fprintln(stderr, "difflo auth libtv-login: no pending session found; pass --client-id, --verifier, and --state or initiate login first")
@@ -341,6 +348,7 @@ func runLibTVLoginExchange(
 			clientSecret = vault.NewSecretString(pending.ClientSecret)
 		}
 		tokenEndpoint = strings.TrimSpace(pending.TokenEndpoint)
+		resource = strings.TrimSpace(pending.Resource)
 		if p.endpoint != "" || tokenEndpoint == "" {
 			endpoint := firstNonEmptyAuth(p.endpoint, pending.Endpoint, cfg.Providers[libtv.ProviderName].Endpoint, defaultLibTVEndpointURL())
 			if err := validateOAuthEndpointURL(endpoint); err != nil {
@@ -353,10 +361,11 @@ func runLibTVLoginExchange(
 				return 1
 			}
 			tokenEndpoint = meta.TokenEndpoint
+			resource = firstNonEmptyAuth(meta.Resource, resource)
 		}
 	}
 
-	bundle, err := oauth.ExchangeCode(ctx, tokenEndpoint, clientID, clientSecret, code, redirectURI, vault.NewSecretString(verifier))
+	bundle, err := oauth.ExchangeCodeWithResource(ctx, tokenEndpoint, clientID, clientSecret, code, redirectURI, vault.NewSecretString(verifier), resource)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo auth libtv-login token exchange error: %s\n", scrubSecrets(err.Error(), secrets...))
 		return 1
@@ -442,18 +451,7 @@ func constantTimeStateEqual(a, b string) bool {
 }
 
 func discoverLibTVMetadata(ctx context.Context, oauth *libtv.OAuthClient, rawEndpoint string) (libtv.AuthServerMetadata, error) {
-	trimmed := strings.TrimSpace(rawEndpoint)
-	if meta, err := oauth.DiscoverMetadata(ctx, trimmed); err == nil {
-		return meta, nil
-	} else if parsed, pErr := url.Parse(trimmed); pErr == nil && parsed.Scheme != "" && parsed.Host != "" && strings.Trim(parsed.Path, "/") != "" {
-		origin := (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host}).String()
-		if fallbackMeta, fbErr := oauth.DiscoverMetadata(ctx, origin); fbErr == nil {
-			return fallbackMeta, nil
-		}
-		return libtv.AuthServerMetadata{}, err
-	} else {
-		return libtv.AuthServerMetadata{}, err
-	}
+	return oauth.DiscoverMetadata(ctx, strings.TrimSpace(rawEndpoint))
 }
 
 func loadLibTVPendingSession(fv *vault.FileVault, accountID string) (libtvPendingSession, bool) {
