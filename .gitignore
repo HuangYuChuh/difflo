@@ -10,8 +10,16 @@
 .env
 .env.*
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.key
+*.enc
+*.pem
+config.json
+config.local.json
+difflo.json
 .difflo/
 credentials/
 
