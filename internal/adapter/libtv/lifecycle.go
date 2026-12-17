@@ -75,17 +75,30 @@ func (a *Adapter) resolveWeeklyProject(
 		return "", fmt.Errorf("libtv list_projects: %s", vault.Redact(err.Error()))
 	}
 
+	type projectItem struct {
+		UUID string          `json:"uuid"`
+		ID   json.RawMessage `json:"id"`
+		Name string          `json:"name"`
+	}
 	var listResp struct {
-		Projects []struct {
-			UUID string `json:"uuid"`
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"projects"`
+		Projects        []projectItem `json:"projects"`
+		ProjectMetaList []projectItem `json:"projectMetaList"`
+		Data            *struct {
+			ProjectMetaList []projectItem `json:"projectMetaList"`
+			Projects        []projectItem `json:"projects"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &listResp); err == nil {
-		for _, p := range listResp.Projects {
+		allProjects := make([]projectItem, 0, len(listResp.Projects)+len(listResp.ProjectMetaList))
+		allProjects = append(allProjects, listResp.Projects...)
+		allProjects = append(allProjects, listResp.ProjectMetaList...)
+		if listResp.Data != nil {
+			allProjects = append(allProjects, listResp.Data.ProjectMetaList...)
+			allProjects = append(allProjects, listResp.Data.Projects...)
+		}
+		for _, p := range allProjects {
 			if strings.EqualFold(strings.TrimSpace(p.Name), workspaceName) {
-				if id := firstNonEmpty(p.UUID, p.ID); id != "" {
+				if id := firstNonEmpty(p.UUID, decodeJSONString(p.ID)); id != "" {
 					a.cacheProject(cacheKey, id)
 					return id, nil
 				}
@@ -93,23 +106,55 @@ func (a *Adapter) resolveWeeklyProject(
 		}
 	}
 
-	createdRaw, err := a.mcp.CallTool(ctx, accountID, token, "create_project", map[string]any{"name": workspaceName})
+	projectIdemKey := buildProjectIdempotencyKey(workspaceName)
+	createdRaw, err := a.mcp.CallTool(ctx, accountID, token, "create_project", map[string]any{
+		"name":           workspaceName,
+		"idempotencyKey": projectIdemKey,
+	})
 	if err != nil {
 		return "", fmt.Errorf("libtv create_project: %s", vault.Redact(err.Error()))
 	}
 	var createResp struct {
-		UUID string `json:"uuid"`
-		ID   string `json:"id"`
+		ProjectID   string          `json:"projectId"`
+		UUID        string          `json:"uuid"`
+		ProjectUUID string          `json:"projectUuid"`
+		ID          json.RawMessage `json:"id"`
+		Project     *struct {
+			UUID string          `json:"uuid"`
+			ID   json.RawMessage `json:"id"`
+		} `json:"project"`
 	}
 	if err := json.Unmarshal(createdRaw, &createResp); err != nil {
 		return "", fmt.Errorf("libtv create_project decode: %s", vault.Redact(err.Error()))
 	}
-	projectID := firstNonEmpty(createResp.UUID, createResp.ID)
+	var nestedUUID, nestedID string
+	if createResp.Project != nil {
+		nestedUUID = createResp.Project.UUID
+		nestedID = decodeJSONString(createResp.Project.ID)
+	}
+	projectID := firstNonEmpty(createResp.ProjectID, nestedUUID, createResp.UUID, createResp.ProjectUUID, decodeJSONString(createResp.ID), nestedID)
 	if projectID == "" {
 		return "", errors.New("libtv create_project returned empty project uuid")
 	}
 	a.cacheProject(cacheKey, projectID)
 	return projectID, nil
+}
+
+func buildProjectIdempotencyKey(workspaceName string) string {
+	var b strings.Builder
+	b.WriteString("difflo:project:")
+	for _, r := range workspaceName {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == ':' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	key := b.String()
+	if len(key) > 255 {
+		key = key[:255]
+	}
+	return key
 }
 
 func (a *Adapter) cacheProject(cacheKey, projectID string) {
@@ -273,29 +318,57 @@ func (a *Adapter) pollTask(
 	nodeID string,
 ) (adapter.UpstreamStatus, error) {
 	raw, err := a.mcp.CallTool(ctx, accountID, token, "task_status", map[string]any{
-		"projectUuid": projectUUID,
-		"taskId":      taskID,
+		"project_id": projectUUID,
+		"task_id":    taskID,
 	})
 	if err != nil {
 		return adapter.UpstreamStatus{}, err
 	}
 
 	var st struct {
-		Status   string `json:"status"`
-		Progress int    `json:"progress"`
-		NodeID   string `json:"nodeId"`
-		Error    string `json:"error"`
-		Reason   string `json:"reason"`
-		Message  string `json:"message"`
+		Status      string `json:"status"`
+		Readiness   string `json:"readiness"`
+		Outcome     string `json:"outcome"`
+		Progress    int    `json:"progress"`
+		NodeID      string `json:"nodeId"`
+		NodeIDSnake string `json:"node_id"`
+		NodeKey     string `json:"nodeKey"`
+		NodeKeySnk  string `json:"node_key"`
+		Artifacts   []struct {
+			NodeKey    string `json:"nodeKey"`
+			NodeKeySnk string `json:"node_key"`
+			NodeID     string `json:"nodeId"`
+			NodeIDSnk  string `json:"node_id"`
+		} `json:"artifacts"`
+		Error   any    `json:"error"`
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return adapter.UpstreamStatus{}, fmt.Errorf("libtv poll decode task_status: %s", vault.Redact(err.Error()))
 	}
 
-	phase := mapTaskPhase(st.Status)
+	var phase domain.JobPhase
+	if strings.EqualFold(strings.TrimSpace(st.Readiness), "TERMINAL_READY") {
+		phase = mapTaskPhase(firstNonEmpty(st.Outcome, st.Status, "FAILED"))
+	} else if strings.TrimSpace(st.Readiness) != "" {
+		phase = domain.PhaseRunning
+	} else {
+		phase = mapTaskPhase(firstNonEmpty(st.Status, st.Outcome))
+	}
+
+	var artifactNode string
+	for _, art := range st.Artifacts {
+		if k := firstNonEmpty(art.NodeKey, art.NodeKeySnk, art.NodeID, art.NodeIDSnk); k != "" {
+			artifactNode = k
+			break
+		}
+	}
+	errStr := formatAnyError(st.Error)
+
 	switch phase {
 	case domain.PhaseSucceeded:
-		targetNode := firstNonEmpty(st.NodeID, nodeID)
+		targetNode := firstNonEmpty(artifactNode, st.NodeKey, st.NodeKeySnk, st.NodeID, st.NodeIDSnake, nodeID)
 		urls, err := a.readAndValidateNodeURLs(ctx, accountID, token, projectUUID, taskID, targetNode)
 		if err != nil {
 			return adapter.UpstreamStatus{}, err
@@ -307,7 +380,7 @@ func (a *Adapter) pollTask(
 		}, nil
 
 	case domain.PhaseFailed:
-		errText := vault.Redact(firstNonEmpty(st.Error, st.Reason, st.Message))
+		errText := vault.Redact(firstNonEmpty(errStr, st.Reason, st.Message))
 		errCode, _ := ClassifyError(errText)
 		if errText == "" {
 			errText = "libtv upstream task failed"
@@ -352,11 +425,12 @@ func (a *Adapter) readAndValidateNodeURLs(
 	nodeID string,
 ) ([]string, error) {
 	args := map[string]any{
-		"projectUuid": projectUUID,
-		"taskId":      taskID,
+		"projectId": projectUUID,
 	}
 	if nodeID != "" {
-		args["nodeId"] = nodeID
+		args["node"] = nodeID
+	} else {
+		args["node"] = taskID
 	}
 	raw, err := a.mcp.CallTool(ctx, accountID, token, "read_node", args)
 	if err != nil {
@@ -366,7 +440,15 @@ func (a *Adapter) readAndValidateNodeURLs(
 	var nodeResp struct {
 		MediaURLs []string `json:"mediaUrls"`
 		URLs      []string `json:"urls"`
-		Images    []struct {
+		Data      *struct {
+			URL json.RawMessage `json:"url"`
+		} `json:"data"`
+		Node *struct {
+			Data *struct {
+				URL json.RawMessage `json:"url"`
+			} `json:"data"`
+		} `json:"node"`
+		Images []struct {
 			URL string `json:"url"`
 		} `json:"images"`
 		Outputs []struct {
@@ -378,6 +460,12 @@ func (a *Adapter) readAndValidateNodeURLs(
 	}
 
 	var rawURLs []string
+	if nodeResp.Node != nil && nodeResp.Node.Data != nil {
+		rawURLs = append(rawURLs, decodeURLField(nodeResp.Node.Data.URL)...)
+	}
+	if nodeResp.Data != nil {
+		rawURLs = append(rawURLs, decodeURLField(nodeResp.Data.URL)...)
+	}
 	rawURLs = append(rawURLs, nodeResp.MediaURLs...)
 	rawURLs = append(rawURLs, nodeResp.URLs...)
 	for _, img := range nodeResp.Images {
@@ -404,4 +492,48 @@ func (a *Adapter) readAndValidateNodeURLs(
 		return nil, errors.New("libtv read_node returned no valid media urls")
 	}
 	return valid, nil
+}
+
+func decodeJSONString(raw json.RawMessage) string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func decodeURLField(raw json.RawMessage) []string {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if strings.TrimSpace(single) != "" {
+			return []string{single}
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list
+	}
+	return nil
+}
+
+func formatAnyError(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(x)
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return fmt.Sprint(x)
+		}
+		return strings.TrimSpace(string(b))
+	}
 }

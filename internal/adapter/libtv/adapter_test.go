@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -535,5 +536,34 @@ func TestDarwinSecTrustSandboxErrorMatching(t *testing.T) {
 	}
 	if !isDarwinSecTrustSandboxError(&tls.CertificateVerificationError{Err: errors.New("x509: OSStatus -26276")}) {
 		t.Fatal("expected CertificateVerificationError with OSStatus -26276 to match")
+	}
+}
+
+func TestBuildCreateNodeParamsLiveProtocolShape(t *testing.T) {
+	args, err := BuildCreateNodeParams(domain.JobSpec{
+		Kind:         domain.MediaImage,
+		Model:        "gemini-3.1-flash-image-preview",
+		Prompt:       "orange sphere",
+		AspectRatio:  "1:1",
+		Resolution:   "1K",
+		ReferenceIDs: []string{"ref1"},
+	}, "proj-uuid-123", map[string]string{"ref1": "node-ref-1"}, "idem-live-12345678")
+	if err != nil {
+		t.Fatalf("BuildCreateNodeParams: %v", err)
+	}
+	if args["projectId"] != "proj-uuid-123" || args["nodeType"] != "image" || args["run"] != true {
+		t.Fatalf("unexpected create_node top-level args: %+v", args)
+	}
+	params, ok := args["params"].(map[string]any)
+	if !ok || params["ratio"] != "1:1" || params["quality"] != "1K" || params["search_enabled"] != 0 || params["count"] != 1 {
+		t.Fatalf("unexpected create_node params: %+v", args["params"])
+	}
+	left, ok := args["left"].([]string)
+	if !ok || len(left) != 1 || left[0] != "node-ref-1" {
+		t.Fatalf("unexpected create_node left refs: %+v", args["left"])
+	}
+	idem := buildProjectIdempotencyKey("DiffloLive-2026-W51")
+	if !IdempotencyKeyRegex.MatchString(idem) {
+		t.Fatalf("project idempotency key %q failed regex check", idem)
 	}
 }

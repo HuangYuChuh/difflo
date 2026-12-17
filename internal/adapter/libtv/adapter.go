@@ -74,6 +74,7 @@ type Adapter struct {
 	mu             sync.RWMutex
 	submittedByKey map[string]submittedTaskMeta
 	projectCache   map[string]string
+	nodeByReceipt  map[string]string
 }
 
 // New 创建 LibTV 官方 Remote HTTP MCP 适配器实例。
@@ -103,6 +104,7 @@ func New(cfg Config) *Adapter {
 		clock:          clock,
 		submittedByKey: make(map[string]submittedTaskMeta),
 		projectCache:   make(map[string]string),
+		nodeByReceipt:  make(map[string]string),
 	}
 }
 
@@ -201,7 +203,7 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	if err != nil {
 		return adapter.UpstreamReceipt{}, err
 	}
-	createArgs["projectUuid"] = projectUUID
+	createArgs["projectId"] = projectUUID
 	createArgs["idempotencyKey"] = idemKey
 
 	token, err := a.oauth.ValidAccessToken(ctx, prepared.AccountID)
@@ -215,11 +217,18 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	}
 
 	var resp struct {
-		TaskID      string `json:"taskId"`
-		TaskIDSnake string `json:"task_id"`
-		NodeID      string `json:"nodeId"`
-		NodeIDSnake string `json:"node_id"`
-		ProjectUUID string `json:"projectUuid"`
+		TaskID          string `json:"taskId"`
+		TaskIDSnake     string `json:"task_id"`
+		NodeID          string `json:"nodeId"`
+		NodeIDSnake     string `json:"node_id"`
+		ProjectID       string `json:"projectId"`
+		ProjectUUID     string `json:"projectUuid"`
+		Plan            *struct {
+			NodeID string `json:"nodeId"`
+		} `json:"plan"`
+		OperationResult *struct {
+			SubjectNodeID string `json:"subjectNodeId"`
+		} `json:"operationResult"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return adapter.UpstreamReceipt{}, fmt.Errorf("libtv submit decode create_node: %s", vault.Redact(err.Error()))
@@ -228,11 +237,19 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	if taskID == "" {
 		return adapter.UpstreamReceipt{}, errors.New("libtv submit: create_node returned empty task_id")
 	}
-	if resp.ProjectUUID != "" {
-		projectUUID = resp.ProjectUUID
+	if resolvedProj := firstNonEmpty(resp.ProjectID, resp.ProjectUUID); resolvedProj != "" {
+		projectUUID = resolvedProj
 	}
-	nodeID := firstNonEmpty(resp.NodeID, resp.NodeIDSnake)
+	var planNodeID, opNodeID string
+	if resp.Plan != nil {
+		planNodeID = resp.Plan.NodeID
+	}
+	if resp.OperationResult != nil {
+		opNodeID = resp.OperationResult.SubjectNodeID
+	}
+	nodeID := firstNonEmpty(resp.NodeID, resp.NodeIDSnake, planNodeID, opNodeID)
 
+	receiptID := formatReceiptID(projectUUID, taskID)
 	a.saveSubmittedTask(prepared.AccountID, idemKey, submittedTaskMeta{
 		AccountID:      prepared.AccountID,
 		IdempotencyKey: idemKey,
@@ -241,11 +258,19 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		NodeID:         nodeID,
 		SubmittedAt:    a.clock(),
 	})
+	if nodeID != "" {
+		a.mu.Lock()
+		if len(a.nodeByReceipt) >= maxSubmittedCacheSize {
+			clear(a.nodeByReceipt)
+		}
+		a.nodeByReceipt[receiptID] = nodeID
+		a.mu.Unlock()
+	}
 
 	return adapter.UpstreamReceipt{
 		Provider:      ProviderName,
 		AccountID:     prepared.AccountID,
-		UpstreamJobID: formatReceiptID(projectUUID, taskID),
+		UpstreamJobID: receiptID,
 	}, nil
 }
 
@@ -262,7 +287,10 @@ func (a *Adapter) Poll(ctx context.Context, receipt adapter.UpstreamReceipt) (ad
 	if err != nil {
 		return adapter.UpstreamStatus{}, err
 	}
-	return a.pollTask(ctx, receipt.AccountID, token, projectUUID, taskID, "")
+	a.mu.RLock()
+	cachedNodeID := a.nodeByReceipt[receipt.UpstreamJobID]
+	a.mu.RUnlock()
+	return a.pollTask(ctx, receipt.AccountID, token, projectUUID, taskID, cachedNodeID)
 }
 
 // Reconcile 在原账号上通过幂等记录安全对账，严禁换号重发。

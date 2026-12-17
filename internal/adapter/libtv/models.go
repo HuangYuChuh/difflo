@@ -215,39 +215,52 @@ func BuildCreateNodeParams(
 	}
 
 	fullPrompt := attachReferenceNodes(prompt, spec.ReferenceIDs, uploadedAssets)
-	args := map[string]any{
-		"projectUuid":    projectUUID,
-		"model":          m.LibTVModel,
-		"family":         m.Family,
-		"prompt":         fullPrompt,
-		"aspectRatio":    ratio,
-		"expectedCount":  m.ExpectedCount,
-		"idempotencyKey": idempotencyKey,
+	params := map[string]any{
+		"ratio": ratio,
+		"count": m.ExpectedCount,
 	}
-
 	tierValue := resolution
 	if m.QualityOverride != "" {
 		tierValue = m.QualityOverride
 	}
 	if m.TierKey != "" {
-		args[m.TierKey] = tierValue
+		params[m.TierKey] = tierValue
 	} else {
-		args["resolution"] = tierValue
+		params["resolution"] = tierValue
+	}
+	if m.Family == "lib" {
+		params["quality"] = "high"
 	}
 	if m.SearchKey != "" {
-		args[m.SearchKey] = false
+		params[m.SearchKey] = 0
 	}
 
+	leftNodes := make([]string, 0, len(uploadedAssets))
 	if len(uploadedAssets) > 0 {
-		refNodes := make([]string, 0, len(uploadedAssets))
 		for _, refID := range spec.ReferenceIDs {
 			if nodeID := strings.TrimSpace(uploadedAssets[refID]); nodeID != "" {
-				refNodes = append(refNodes, nodeID)
+				leftNodes = append(leftNodes, nodeID)
 			}
 		}
-		if len(refNodes) > 0 {
-			args["referenceNodeIds"] = refNodes
-		}
+	}
+
+	nodeSuffix := idempotencyKey
+	if len(nodeSuffix) > 8 {
+		nodeSuffix = nodeSuffix[len(nodeSuffix)-8:]
+	}
+	if nodeSuffix == "" {
+		nodeSuffix = "gen"
+	}
+	args := map[string]any{
+		"name":           "difflo-" + nodeSuffix,
+		"nodeType":       "image",
+		"projectId":      projectUUID,
+		"model":          m.LibTVModel,
+		"prompt":         fullPrompt,
+		"params":         params,
+		"left":           leftNodes,
+		"run":            true,
+		"idempotencyKey": idempotencyKey,
 	}
 
 	return args, nil
