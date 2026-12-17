@@ -1,0 +1,221 @@
+package kling
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
+)
+
+type JournalState string
+
+const (
+	JournalInFlight        JournalState = "in_flight"
+	JournalSubmitted       JournalState = "submitted"
+	JournalUncertainLocked JournalState = "uncertain_locked"
+)
+
+var (
+	ErrAlreadyRecorded = errors.New("kling: submission already recorded, reconcile on original account")
+	ErrJournalAffinity = errors.New("kling: submission belongs to another region or account")
+	ErrJournalConflict = errors.New("kling: invalid or stale submission transition")
+	ErrSubmitUncertain = errors.New("kling_submit_uncertain_no_receipt")
+)
+
+type SubmitJournal struct {
+	db *sql.DB
+}
+
+type JournalRecord struct {
+	State        JournalState
+	TaskTraceID  uuid.UUID
+	ToolName     string
+	Model        string
+	GenerationID string
+	Credits      *float64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// 仅首次写入者持有修改权。按幂等键跨账号去重，重启后通过原账号查询。
+type Submission struct {
+	journal *SubmitJournal
+	hash    [sha256.Size]byte
+	trace   uuid.UUID
+}
+
+func (s *Submission) TaskTraceID() uuid.UUID { return s.trace }
+
+const journalSchema = `
+CREATE TABLE IF NOT EXISTS kling_submit_journal (
+	idem_hash BLOB PRIMARY KEY CHECK(length(idem_hash) = 32),
+	region TEXT NOT NULL CHECK(region IN ('cn','global')),
+	account_id TEXT NOT NULL,
+	trace_id TEXT NOT NULL UNIQUE,
+	tool TEXT NOT NULL,
+	model TEXT NOT NULL,
+	state TEXT NOT NULL CHECK(state IN ('in_flight','submitted','uncertain_locked')),
+	generation_id TEXT NOT NULL DEFAULT '',
+	credits REAL CHECK(credits >= 0),
+	created_ms INTEGER NOT NULL,
+	updated_ms INTEGER NOT NULL,
+	CHECK ((state = 'submitted') = (generation_id <> '')),
+	CHECK (credits IS NULL OR state = 'submitted')
+) WITHOUT ROWID`
+
+func OpenSubmitJournal(ctx context.Context, path string) (*SubmitJournal, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, errors.New("kling: missing journal path")
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	// 每次重新建立数据库连接也必须保证提交回执写入磁盘。
+	dsn := path + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, journalSchema); err != nil {
+		return nil, errors.Join(fmt.Errorf("kling: open submit journal: %w", err), db.Close())
+	}
+	return &SubmitJournal{db: db}, nil
+}
+
+func (j *SubmitJournal) Close() error { return j.db.Close() }
+
+func journalKey(region Region, account, key string) ([sha256.Size]byte, error) {
+	if err := region.ValidateAccount(account); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	clean := strings.TrimSpace(key)
+	if clean == "" {
+		return [sha256.Size]byte{}, errors.New("kling: missing idempotency key")
+	}
+	return sha256.Sum256([]byte(clean)), nil
+}
+
+// RecordInFlight 在提交前独占本次请求。没有获得写入权的调用方只能查询原记录。
+func (j *SubmitJournal) RecordInFlight(ctx context.Context, region Region, account, key, tool, model string) (*Submission, error) {
+	hash, err := journalKey(region, account, key)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(tool) == "" || strings.TrimSpace(model) == "" {
+		return nil, errors.New("kling: missing tool or model")
+	}
+	trace, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UnixMilli()
+	res, err := j.db.ExecContext(ctx, `
+		INSERT INTO kling_submit_journal
+			(idem_hash, region, account_id, trace_id, tool, model, state, created_ms, updated_ms)
+		VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?)
+		ON CONFLICT(idem_hash) DO NOTHING`,
+		hash[:], region, account, trace.String(), tool, model, now, now)
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 {
+		return nil, ErrAlreadyRecorded
+	}
+	return &Submission{journal: j, hash: hash, trace: trace}, nil
+}
+
+func (s *Submission) transition(ctx context.Context, query string, args ...any) error {
+	// 上游超时或用户取消时仍要保存已收到的回执，避免重启后丢失任务编号。
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	res, err := s.journal.db.ExecContext(writeCtx, query, append(args, s.hash[:], s.trace.String())...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrJournalConflict
+	}
+	return nil
+}
+
+func (s *Submission) MarkUncertain(ctx context.Context) error {
+	return s.transition(ctx, `
+		UPDATE kling_submit_journal SET state='uncertain_locked', updated_ms=?
+		WHERE idem_hash=? AND trace_id=? AND state='in_flight'`, time.Now().UnixMilli())
+}
+
+// 允许同一次提交迟到的回执解除不确定态。nil 表示费用未知，零表示确认免费。
+func (s *Submission) MarkSubmitted(ctx context.Context, generationID string, credits *float64) error {
+	if strings.TrimSpace(generationID) == "" || strings.TrimSpace(generationID) != generationID {
+		return errors.New("kling: invalid generation ID")
+	}
+	if credits != nil && (*credits < 0 || math.IsNaN(*credits) || math.IsInf(*credits, 0)) {
+		return errors.New("kling: invalid credits")
+	}
+	return s.transition(ctx, `
+		UPDATE kling_submit_journal SET state='submitted', generation_id=?, credits=?, updated_ms=?
+		WHERE idem_hash=? AND trace_id=? AND state IN ('in_flight','uncertain_locked')`,
+		generationID, credits, time.Now().UnixMilli())
+}
+
+// 上游明确拒绝建单时才允许释放，过期写入者无法删除后续尝试。
+func (s *Submission) ReleaseRejected(ctx context.Context, reason error) error {
+	if !errors.Is(reason, adapter.ErrSubmitRejectedBeforeCommit) {
+		return ErrJournalConflict
+	}
+	return s.transition(ctx, `
+		DELETE FROM kling_submit_journal WHERE idem_hash=? AND trace_id=? AND state='in_flight'`)
+}
+
+func (j *SubmitJournal) Lookup(ctx context.Context, region Region, account, key string) (JournalRecord, error) {
+	hash, err := journalKey(region, account, key)
+	if err != nil {
+		return JournalRecord{}, err
+	}
+	var record JournalRecord
+	var owner string
+	var site Region
+	var created, updated int64
+	err = j.db.QueryRowContext(ctx, `
+		SELECT region, account_id, trace_id, tool, model, state, generation_id, credits, created_ms, updated_ms
+		FROM kling_submit_journal WHERE idem_hash=?`, hash[:]).Scan(
+		&site, &owner, &record.TaskTraceID, &record.ToolName, &record.Model,
+		&record.State, &record.GenerationID, &record.Credits, &created, &updated)
+	if err != nil {
+		return JournalRecord{}, err
+	}
+	if site != region || owner != account {
+		return JournalRecord{}, ErrJournalAffinity
+	}
+	record.CreatedAt = time.UnixMilli(created).UTC()
+	record.UpdatedAt = time.UnixMilli(updated).UTC()
+	return record, nil
+}
+
+// 仅凭原账号的正式回执恢复查询，未收到任务编号时禁止推断匹配。
+func (r JournalRecord) QueryArgs() (map[string]any, error) {
+	if r.State != JournalSubmitted || r.GenerationID == "" {
+		return nil, ErrSubmitUncertain
+	}
+	return map[string]any{"generationId": r.GenerationID, "taskTraceId": r.TaskTraceID.String()}, nil
+}

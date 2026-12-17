@@ -32,12 +32,7 @@ type identity struct {
 	User struct {
 		ID int64 `json:"userId"`
 	} `json:"user"`
-	Models map[string]struct {
-		Default string `json:"defaultModel"`
-		Models  []struct {
-			Name string `json:"model"`
-		} `json:"models"`
-	} `json:"availableModels"`
+	Models ModelCatalog `json:"availableModels"`
 }
 
 func (id identity) catalog() (map[string]ToolModels, int) {
