@@ -319,11 +319,7 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 	receipt.Provider = cand.decision.Provider
 	receipt.AccountID = cand.decision.AccountID
 
-	if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && cand.settler != nil && strings.TrimSpace(cand.settler.res.ID) != "" {
-		markCtx, markCancel := context.WithTimeout(context.Background(), e.cfg.SettleTimeout)
-		_ = marker.MarkReservationSubmitted(markCtx, cand.settler.res.ID, cand.settler.res.Estimated)
-		markCancel()
-	}
+	e.markReservationSubmitted(cand.settler)
 
 	entry.markCommitted(cand.attemptIdx, receipt, e.now())
 	_ = e.persistJob(entry)
@@ -339,6 +335,14 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 
 	keepReservationForRecovery = e.pollLoop(jobCtx, entry, cand.attemptIdx, cand.startedAt, cand.adapter, receipt, cand.settler)
 	return false, nil
+}
+
+func (e *Engine) markReservationSubmitted(settler *reservationSettler) {
+	if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && settler != nil && strings.TrimSpace(settler.res.ID) != "" {
+		markCtx, markCancel := context.WithTimeout(context.Background(), e.cfg.SettleTimeout)
+		_ = marker.MarkReservationSubmitted(markCtx, settler.res.ID, settler.res.Estimated)
+		markCancel()
+	}
 }
 
 func (e *Engine) pollTimeoutFor(kind domain.MediaKind) time.Duration {

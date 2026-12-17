@@ -365,6 +365,7 @@ func (e *Engine) runRecoveredCommittedJob(
 				if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseRunning, entry.snapshot().Progress, e.now()) {
 					_ = e.persistJob(entry)
 				}
+				e.markReservationSubmitted(settler)
 				keepReservationForRecovery = e.pollLoop(jobCtx, entry, attemptIdx, attemptStartedAt, adp, pinnedReceipt, settler)
 				return
 			}
@@ -399,6 +400,7 @@ func (e *Engine) runRecoveredCommittedJob(
 			if entry.updateNonTerminalProgress(attemptIdx, nextPhase, status.Progress, e.now()) {
 				_ = e.persistJob(entry)
 			}
+			e.markReservationSubmitted(settler)
 			keepReservationForRecovery = e.pollLoop(jobCtx, entry, attemptIdx, attemptStartedAt, adp, pinnedReceipt, settler)
 			return
 		}

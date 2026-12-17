@@ -74,7 +74,7 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 			if bErr != nil {
 				return bErr
 			}
-			cloned.Buckets = preserveExistingBucketMetadata(cloned.Buckets, existingBuckets)
+			cloned.Buckets = preserveExistingBucketMetadata(cloned.Buckets, existingBuckets, normalizeTime(l.clock()))
 		}
 
 		type activeHold struct {
@@ -135,21 +135,27 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 			}
 		}
 
-		for _, h := range holds {
-			idx, ok := bucketIdxByKind[h.bucketKind]
-			newPreDeducted := 0.0
-			if ok {
-				avail := cloned.Buckets[idx].Remaining
-				newPreDeducted = math.Min(h.estimated, avail)
-				cloned.Buckets[idx].Remaining = sanitizeBalance(avail - newPreDeducted)
-			}
-			if _, err := conn.ExecContext(
-				ctx,
-				`UPDATE reservations SET pre_deducted = ? WHERE id = ?`,
-				newPreDeducted,
-				h.id,
-			); err != nil {
-				return fmt.Errorf("ledger: sync reservation %q pre_deducted: %w", h.id, err)
+		// 先扣减已提交（submitted）的预占，再扣减未提交的预占，确保 Loop 1 还原的实扣额优先归属已提交租约。
+		for _, wantSubmitted := range []bool{true, false} {
+			for _, h := range holds {
+				if h.submitted != wantSubmitted {
+					continue
+				}
+				idx, ok := bucketIdxByKind[h.bucketKind]
+				newPreDeducted := 0.0
+				if ok {
+					avail := cloned.Buckets[idx].Remaining
+					newPreDeducted = math.Min(h.estimated, avail)
+					cloned.Buckets[idx].Remaining = sanitizeBalance(avail - newPreDeducted)
+				}
+				if _, err := conn.ExecContext(
+					ctx,
+					`UPDATE reservations SET pre_deducted = ? WHERE id = ?`,
+					newPreDeducted,
+					h.id,
+				); err != nil {
+					return fmt.Errorf("ledger: sync reservation %q pre_deducted: %w", h.id, err)
+				}
 			}
 		}
 
@@ -316,14 +322,15 @@ func (l *SQLiteLedger) MarkReservationSubmitted(ctx context.Context, reservation
 
 	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		var (
-			accountID string
-			statusStr string
+			accountID   string
+			statusStr   string
+			preDeducted float64
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT account_id, status FROM reservations WHERE id = ?`,
+			`SELECT account_id, status, pre_deducted FROM reservations WHERE id = ?`,
 			reservationID,
-		).Scan(&accountID, &statusStr)
+		).Scan(&accountID, &statusStr, &preDeducted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
 		}
@@ -343,10 +350,11 @@ func (l *SQLiteLedger) MarkReservationSubmitted(ctx context.Context, reservation
 			return fmt.Errorf("ledger: unknown reservation status %q", statusStr)
 		}
 
+		capped := math.Min(sanitizeBalance(upstreamDeducted), sanitizeBalance(preDeducted))
 		if _, err := conn.ExecContext(
 			ctx,
 			`UPDATE reservations SET submitted = 1, upstream_deducted = ? WHERE id = ?`,
-			sanitizeBalance(upstreamDeducted),
+			sanitizeBalance(capped),
 			reservationID,
 		); err != nil {
 			return fmt.Errorf("ledger: update reservation submitted mark: %w", err)

@@ -58,7 +58,7 @@ var (
 
 	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
 
-	urlQueryPairPattern = regexp.MustCompile(`(?i)([?&]|\\u0026)([A-Za-z0-9_.-]+)(=)([^&\s"'\\]+)`)
+	urlQueryPairPattern = regexp.MustCompile(`(?i)(^|[?&]|\\u0026)([A-Za-z0-9_.-]+)(=)((?:\\/|[^&\s"'\\])+)`)
 
 	cliFlagPattern = regexp.MustCompile(`(--[A-Za-z0-9][A-Za-z0-9_-]*)(\s*=\s*|\s+)("[^"]*"|'[^']*'|[^\s,;&]+)`)
 

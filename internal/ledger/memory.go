@@ -89,7 +89,7 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 	}
 
 	if hasExisting {
-		cloned.Buckets = preserveExistingBucketMetadata(cloned.Buckets, existing.state.Buckets)
+		cloned.Buckets = preserveExistingBucketMetadata(cloned.Buckets, existing.state.Buckets, normalizeTime(l.clock()))
 	}
 
 	inFlight := l.activeReservationsForAccountLocked(cloned.ID)
@@ -107,16 +107,22 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 			cloned.Buckets[idx].Remaining = sanitizeBalance(cloned.Buckets[idx].Remaining + rec.upstreamDeducted)
 		}
 	}
-	for _, rec := range inFlight {
-		idx, ok := bucketIdxByKind[rec.reservation.BucketKind]
-		if !ok {
-			rec.preDeducted = 0
-			continue
+	// 先扣减已提交（submitted）的预占，再扣减未提交的预占，确保 Loop 1 还原的实扣额优先归属已提交租约。
+	for _, wantSubmitted := range []bool{true, false} {
+		for _, rec := range inFlight {
+			if rec.submitted != wantSubmitted {
+				continue
+			}
+			idx, ok := bucketIdxByKind[rec.reservation.BucketKind]
+			if !ok {
+				rec.preDeducted = 0
+				continue
+			}
+			avail := cloned.Buckets[idx].Remaining
+			hold := math.Min(rec.reservation.Estimated, avail)
+			cloned.Buckets[idx].Remaining = sanitizeBalance(avail - hold)
+			rec.preDeducted = hold
 		}
-		avail := cloned.Buckets[idx].Remaining
-		hold := math.Min(rec.reservation.Estimated, avail)
-		cloned.Buckets[idx].Remaining = sanitizeBalance(avail - hold)
-		rec.preDeducted = hold
 	}
 
 	reason := ""
@@ -141,7 +147,17 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 	return true, nil
 }
 
-func preserveExistingBucketMetadata(incoming, existing []domain.CreditBucket) []domain.CreditBucket {
+func isBucketWindowRolledOver(prev, incoming domain.CreditBucket, now time.Time) bool {
+	if prev.ResetsAt == nil || prev.ResetsAt.IsZero() {
+		return false
+	}
+	if !now.Before(*prev.ResetsAt) {
+		return true
+	}
+	return incoming.ResetsAt != nil && !incoming.ResetsAt.IsZero() && incoming.ResetsAt.After(*prev.ResetsAt)
+}
+
+func preserveExistingBucketMetadata(incoming, existing []domain.CreditBucket, now time.Time) []domain.CreditBucket {
 	if len(incoming) == 0 || len(existing) == 0 {
 		return incoming
 	}
@@ -157,7 +173,7 @@ func preserveExistingBucketMetadata(incoming, existing []domain.CreditBucket) []
 		if incoming[i].DailySoftLimit == 0 && prev.DailySoftLimit > 0 {
 			incoming[i].DailySoftLimit = prev.DailySoftLimit
 		}
-		if incoming[i].DailyUsed == 0 && prev.DailyUsed > 0 {
+		if incoming[i].DailyUsed == 0 && prev.DailyUsed > 0 && !isBucketWindowRolledOver(prev, incoming[i], now) {
 			incoming[i].DailyUsed = prev.DailyUsed
 		}
 		if incoming[i].ResetsAt == nil && prev.ResetsAt != nil {
@@ -198,8 +214,9 @@ func (l *MemoryLedger) MarkReservationSubmitted(ctx context.Context, reservation
 		return fmt.Errorf("ledger: unknown reservation status %q", rec.status)
 	}
 
+	capped := math.Min(sanitizeBalance(upstreamDeducted), rec.preDeducted)
 	rec.submitted = true
-	rec.upstreamDeducted = sanitizeBalance(upstreamDeducted)
+	rec.upstreamDeducted = sanitizeBalance(capped)
 	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
 		accRec.mutationEpoch++
 	}

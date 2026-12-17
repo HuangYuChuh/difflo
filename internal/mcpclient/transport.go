@@ -77,10 +77,103 @@ func NewSafeMediaHTTPClient(
 	return &http.Client{
 		Timeout:       timeout,
 		CheckRedirect: checkRedirect,
-		Transport: newHTTPTransport(transportConfig{
+		Transport: newSafeMediaRoundTripper(transportConfig{
 			bypassProxyFn:  bypassProxyFn,
 			blockPrivateIP: true,
 		}),
+	}
+}
+
+func validateURLDestination(ctx context.Context, lookup LookupNetIPFunc, u *url.URL) error {
+	if u == nil {
+		return fmt.Errorf("mcpclient: nil request url")
+	}
+	host := strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
+	if host == "" {
+		return fmt.Errorf("mcpclient: empty request host in %q", u.String())
+	}
+	if literalIP, err := netip.ParseAddr(host); err == nil {
+		if IsBlockedDestinationIP(literalIP) {
+			return fmt.Errorf("%w: %s", ErrBlockedDestinationIP, literalIP.String())
+		}
+		return nil
+	}
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	ips, err := lookup(ctx, "ip", host)
+	if err != nil {
+		return err
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("mcpclient: dns lookup returned no addresses for %q", host)
+	}
+	for _, ip := range ips {
+		if IsBlockedDestinationIP(ip) {
+			return fmt.Errorf("%w: %s resolved to %s", ErrBlockedDestinationIP, host, ip.String())
+		}
+	}
+	return nil
+}
+
+type safeMediaRoundTripper struct {
+	proxyFn func(*http.Request) (*url.URL, error)
+	lookup  LookupNetIPFunc
+	direct  *http.Transport
+	proxied *http.Transport
+}
+
+func (rt *safeMediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, fmt.Errorf("mcpclient: nil request or url")
+	}
+	if err := validateURLDestination(req.Context(), rt.lookup, req.URL); err != nil {
+		return nil, err
+	}
+	if rt.proxyFn != nil {
+		proxyURL, err := rt.proxyFn(req)
+		if err != nil {
+			return nil, err
+		}
+		if proxyURL != nil {
+			return rt.proxied.RoundTrip(req)
+		}
+	}
+	return rt.direct.RoundTrip(req)
+}
+
+func newSafeMediaRoundTripper(cfg transportConfig) http.RoundTripper {
+	proxyFn := resolveProxyFunc(cfg)
+	directCfg := cfg
+	directCfg.bypassProxy = true
+	directCfg.bypassProxyFn = nil
+	directCfg.blockPrivateIP = true
+
+	proxiedCfg := cfg
+	proxiedCfg.bypassProxy = false
+	proxiedCfg.blockPrivateIP = false
+
+	return &safeMediaRoundTripper{
+		proxyFn: proxyFn,
+		lookup:  cfg.lookup,
+		direct:  newHTTPTransport(directCfg),
+		proxied: newHTTPTransport(proxiedCfg),
+	}
+}
+
+func resolveProxyFunc(cfg transportConfig) func(*http.Request) (*url.URL, error) {
+	switch {
+	case cfg.bypassProxy:
+		return nil
+	case cfg.bypassProxyFn != nil:
+		return func(req *http.Request) (*url.URL, error) {
+			if req != nil && req.URL != nil && cfg.bypassProxyFn(req.URL) {
+				return nil, nil
+			}
+			return http.ProxyFromEnvironment(req)
+		}
+	default:
+		return http.ProxyFromEnvironment
 	}
 }
 
@@ -177,19 +270,7 @@ func newHTTPTransport(cfg transportConfig) *http.Transport {
 		tr = &http.Transport{}
 	}
 
-	switch {
-	case cfg.bypassProxy:
-		tr.Proxy = nil
-	case cfg.bypassProxyFn != nil:
-		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			if req != nil && req.URL != nil && cfg.bypassProxyFn(req.URL) {
-				return nil, nil
-			}
-			return http.ProxyFromEnvironment(req)
-		}
-	default:
-		tr.Proxy = http.ProxyFromEnvironment
-	}
+	tr.Proxy = resolveProxyFunc(cfg)
 
 	netDialer := &net.Dialer{
 		Timeout:   30 * time.Second,

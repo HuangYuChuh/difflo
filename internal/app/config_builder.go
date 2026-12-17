@@ -469,7 +469,7 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 			continue
 		}
 		if (canUpsert || canCondUpsert) && len(snap.Buckets) > 0 {
-			acc.Buckets = mergeQuotaSyncBuckets(acc.Buckets, snap.Buckets)
+			acc.Buckets = mergeQuotaSyncBuckets(acc.Buckets, snap.Buckets, time.Now().UTC())
 			if hasEpoch && canCondUpsert {
 				applied, uErr := condUpserter.UpsertAccountIfEpoch(ctx, acc, epochBefore)
 				if uErr != nil {
@@ -532,7 +532,17 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 	return results
 }
 
-func mergeQuotaSyncBuckets(existing, live []domain.CreditBucket) []domain.CreditBucket {
+func isSyncBucketWindowRolledOver(prev, incoming domain.CreditBucket, now time.Time) bool {
+	if prev.ResetsAt == nil || prev.ResetsAt.IsZero() {
+		return false
+	}
+	if !now.Before(*prev.ResetsAt) {
+		return true
+	}
+	return incoming.ResetsAt != nil && !incoming.ResetsAt.IsZero() && incoming.ResetsAt.After(*prev.ResetsAt)
+}
+
+func mergeQuotaSyncBuckets(existing, live []domain.CreditBucket, now time.Time) []domain.CreditBucket {
 	if len(live) == 0 {
 		return existing
 	}
@@ -548,7 +558,7 @@ func mergeQuotaSyncBuckets(existing, live []domain.CreditBucket) []domain.Credit
 			if merged.DailySoftLimit == 0 && prev.DailySoftLimit > 0 {
 				merged.DailySoftLimit = prev.DailySoftLimit
 			}
-			if merged.DailyUsed == 0 && prev.DailyUsed > 0 {
+			if merged.DailyUsed == 0 && prev.DailyUsed > 0 && !isSyncBucketWindowRolledOver(prev, merged, now) {
 				merged.DailyUsed = prev.DailyUsed
 			}
 			if (merged.ResetsAt == nil || merged.ResetsAt.IsZero()) && prev.ResetsAt != nil {
