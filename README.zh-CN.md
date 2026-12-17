@@ -6,7 +6,7 @@
 
 > [!NOTE]
 > This translation is maintained by the community. If you find errors, PRs are welcome!
-> Based on [`README.md`](README.md) at commit `63147e3`.
+> Synced with [`README.md`](README.md) (`v0.1.0`).
 
 <!--
   Social Preview / Theme-Aware Banner Slot:
@@ -26,6 +26,7 @@
 
 **One flow for every image and video model.**
 
+[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -37,7 +38,21 @@
 
 ## 快速开始
 
-从源码编译单二进制文件（需 **Go 1.26.3+**，无 CGO 与外部运行时依赖）：
+### 方式一：下载预编译单二进制（`v0.1.0`，零依赖开箱即用）
+
+前往 [GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0) 下载对应平台包（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`linux/amd64`、`linux/arm64`），使用 `SHA256SUMS.txt` 校验后初始化并启动：
+
+```bash
+./difflo init
+./difflo doctor
+./difflo serve
+```
+
+`difflo init` 会在 `~/.difflo/` 自动生成 `difflo.json` 与 `0600` 权限的 AES-256 `master.key`，后续命令会自动发现该配置目录。
+
+### 方式二：从源码编译
+
+需 **Go 1.26.3+**（零 CGO 与外部运行时依赖）：
 
 ```bash
 git clone https://github.com/HuangYuChuh/difflo.git
@@ -46,7 +61,7 @@ go build -o difflo ./cmd/difflo
 ./difflo version
 ```
 
-启动统一 HTTP 网关（同时暴露 `REST` + `SSE` + `OpenAI` + `Streamable HTTP MCP`），并启用基于 SQLite WAL 的持久化影子账本：
+启动统一 HTTP 网关（同时暴露 `REST` + `SSE` + `OpenAI` + `Streamable HTTP MCP`），并启用基于 SQLite WAL 的持久化存储（同时承载影子账本与防崩溃任务状态）：
 
 ```bash
 ./difflo serve --addr 127.0.0.1:3426 --db ./difflo.db
@@ -66,16 +81,17 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 核心特性
 
-- **纯官方渠道号池化（零网页爬虫与逆向）**：仅通过官方 Remote HTTP MCP 服务（`OAuth 2.1` DCR + PKCE）、运行在单账号独立配置沙箱中的官方 CLI 工具，以及官方按量付费兜底 API 接入上游。架构原生围绕 **LibTV**、**Dreamina（即梦）**、**Kling（可灵）**、**Vidu** 及按量付费 API 设计，彻底拒绝浏览器自动化与私有网页接口逆向。
-- **两阶段防双扣异步状态机**：严格隔离可跨号重试的预检与素材暂存阶段（`preparing`，零上游扣费风险）与上游任务确认阶段（`committed`，强绑定 `(provider, account_id)`）。一旦进入 `committed`，网络抖动或 CLI 超时只会转入同账号 `reconciling` 对账恢复，绝不盲目跨账号重提。
+- **纯官方渠道号池化（零网页爬虫与逆向）**：仅通过官方 Remote HTTP MCP 服务（`OAuth 2.1` RFC 9728 自动发现 + DCR + PKCE）、运行在单账号独立配置沙箱中的官方 CLI 工具，以及官方按量付费兜底 API 接入上游。`v0.1.0` 已内置 **Dreamina（即梦官方 CLI）**、**LibTV（官方 Remote HTTP MCP：`mcp.liblib.tv/mcp`）** 与 **按量付费 OpenAI 兼容 API** 三个官方适配器（国内官方端点默认直连 `bypass_proxy`）；**Kling（可灵）** 与 **Vidu** 位于后续规划。
+- **两阶段防双扣异步状态机与 SQLite 崩溃恢复**：严格隔离可跨号重试的预检与素材暂存阶段（`preparing`，零上游扣费风险）与上游任务确认阶段（`committed`，强绑定 `(provider, account_id)`）。任务快照、`SubmitAttempted` 标记与上游回执 `UpstreamReceipt` 同步落盘到 SQLite（`engine_jobs` 表）；网关重启后 `Engine.Recover` 自动对未终态任务发起原号对账恢复，绝不丢单或重复扣费。
 - **额度感知的确定性智能路由**：纯函数、零 I/O 的路由规划器（`internal/router`）在四类衰减周期积分桶（`daily_free`、`monthly_sub`、`relax_free`、`payg_cash`）上内置四种调度策略：
   - `smart_burn` *（默认）*：优先消耗 24 小时过期的 `daily_free` 每日免费额度，其次按烧卡紧迫度（`remaining / hours_until_reset`）消耗 `monthly_sub` 月度订阅积分，随后使用零积分闲时队列 `relax_free`，最后兜底至按量付费 `payg_cash`。
   - `smart_value`：面向批量后台任务，优先调度零成本闲时队列 `relax_free` 与 `daily_free`，最大限度节省月度订阅与现金余额。
   - `smart_fast`：基于 `(success_rate^2 * (60 / ewma_latency_sec)) / (1 + 0.25 * queue_depth)` 综合成功率、EWMA 延迟与队列深度，优先路由最快可用渠道。
   - `order`：严格按运维配置的账号 `priority` 优先级顺序路由并自动故障转移。
-- **REST + SSE + OpenAI + 双模 MCP 统一协议面**：一套服务同时提供异步媒体任务编排（`POST /v1/media/jobs` + 实时 SSE `/events`）、开箱即用的 OpenAI 同步生图兼容端点（`POST /v1/images/generations`），以及支持 `stdio` 与 Streamable HTTP（`POST /mcp`）的抗超时 MCP Server。
-- **影子积分账本与并发熔断保护**：内置 `MemoryLedger` 与纯 Go 实现的 `SQLiteLedger`（WAL 模式），统一管理单账号并发槽位锁、EWMA 延迟健康度、额度耗尽冷却熔断以及半开单槽位探测恢复。
-- **AES-256-GCM 加密凭据库与全链路脱敏**：静态凭据采用 `AES-256-GCM` 认证加密存储（支持内存 `MemoryVault` 与 `0600` 权限原子落盘的 `FileVault`，12 字节随机 Nonce + 绑定条目键名的 AAD），结合 `SecretString` 内存清零与日志/错误/HTTP/SSE/MCP 响应自动脱敏，确保密钥与令牌零泄漏。
+- **媒体暂存、干跑预估与本地持久化**：基于内容寻址的 `internal/staging` 存储支持参考素材上传与魔数校验（`POST /v1/media/assets`）、生成结果媒体本地持久化与下载（`GET /v1/media/assets/{asset_id}`，内置后台 GC 清理），以及无扣费能力/成本预估（`POST /v1/media/quote`）。
+- **REST + SSE + OpenAI + 双模 MCP 统一协议面**：一套服务同时提供异步媒体任务编排（`POST /v1/media/jobs` + 实时 SSE `/events`）、开箱即用的 OpenAI 同步生图兼容端点（`POST /v1/images/generations`）、非环回监听强制 Bearer 鉴权，以及支持 `stdio` 与 Streamable HTTP（`POST /mcp`）的抗超时 MCP Server。
+- **影子积分账本与并发熔断保护**：内置 `MemoryLedger` 与纯 Go 实现的 `SQLiteLedger`（WAL 模式），统一管理单账号并发槽位锁、EWMA 延迟健康度、实时余额同步、额度耗尽冷却熔断以及半开单槽位探测恢复。
+- **AES-256-GCM 加密凭据库与统一脱敏**：静态凭据采用 `AES-256-GCM` 认证加密存储（支持内存 `MemoryVault` 与 `0600` 权限原子落盘的 `FileVault`，12 字节随机 Nonce + 绑定条目键名的 AAD），结合 `SecretString` 内存清零与全仓统一的 `vault.Redact` 脱敏，确保日志、错误与接口响应零明文泄露。
 
 ## 架构与工作原理
 
@@ -141,9 +157,13 @@ go build -o difflo ./cmd/difflo
 
 | 子命令 | 参数选项 | 说明 |
 | :--- | :--- | :--- |
-| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--db <path>` | 启动统一 HTTP 网关（包含 REST、SSE、OpenAI 兼容接口及 `POST /mcp`）。省略 `--db` 时使用内存账本，指定路径时启用持久化 SQLite 账本。 |
-| `difflo mcp` | `--db <path>` | 通过标准输入输出（`stdio`）运行 JSON-RPC 2.0 MCP Server。 |
-| `difflo version` | *（无）* | 输出当前 Difflo 构建版本号（`difflo 0.1.0-dev`）。 |
+| `difflo init` | `--data-dir <dir>`<br>`--force` | 在 `~/.difflo`（或 `--data-dir`）初始化 `difflo.json` 与 `0600` 权限的 AES-256 `master.key`。 |
+| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 启动统一 HTTP 网关（REST、SSE、OpenAI、`POST /mcp`），开启后台租约回收、实时额度同步与重启任务恢复。非环回地址监听必须配置 `api_token` 或 `DIFFLO_API_TOKEN`。 |
+| `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 通过标准输入输出（`stdio`）运行 JSON-RPC 2.0 MCP Server。 |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | 管理加密凭据库中的 API Key（支持 `--value-env` / `--stdin`）及 LibTV OAuth 2.1 PKCE 登录。 |
+| `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 检查运行时就绪状态、已加载适配器、主密钥来源与账号池数量。 |
+| `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | 从支持实时余额的渠道同步额度并输出脱敏后的账号积分快照。 |
+| `difflo version` | *（无）* | 输出当前 Difflo 构建版本号（如 `difflo 0.1.0`）。 |
 
 ### MCP 客户端配置（`stdio` 模式）
 
@@ -170,13 +190,18 @@ go build -o difflo ./cmd/difflo
 
 | 方法与路径 | 说明 |
 | :--- | :--- |
-| `GET /healthz` | 服务存活与版本健康检查（返回 `200 OK`）。 |
+| `GET /healthz` | 服务存活与版本健康检查（返回 `200 OK`，免 Bearer 鉴权）。 |
+| `POST /v1/media/assets` | 上传或登记参考图片/视频，执行魔数与体积校验并返回 `asset_id`。 |
+| `GET /v1/media/assets/{asset_id}` | 读取已暂存的参考素材或本地持久化的生成结果媒体。 |
+| `POST /v1/media/quote` | 无扣费干跑路由评估，返回可用候选账号与预估成本排序。 |
 | `POST /v1/media/jobs` | 提交异步 `image` 或 `video` 生成任务（返回 `202 Accepted`），支持 `route_mode`、`allow_relax`、`reference_ids` 与 `Idempotency-Key`。 |
-| `GET /v1/media/jobs/{job_id}` | 查询标准化任务阶段、`0–100` 进度、渠道/账号归属与生成产物 `media_urls`。 |
+| `GET /v1/media/jobs/{job_id}` | 查询标准化任务阶段、`0–100` 进度、渠道/账号归属与生成产物 `media_urls`（支持重启后持久化查询）。 |
 | `GET /v1/media/jobs/{job_id}/events` | 订阅实时 `job.update` Server-Sent Events（`text/event-stream`）进度流，内置 `: keepalive` 心跳保活。 |
 | `POST /v1/media/jobs/{job_id}/cancel` | 取消运行中的任务并释放对应账号并发槽位。 |
 | `POST /v1/images/generations` | OpenAI 兼容同步图像生成端点（自动将 `size` 解析映射为标准化 `aspect_ratio` 与 `resolution`）。 |
 | `POST /mcp` | Streamable HTTP MCP 端点，支持 JSON-RPC 2.0 调用与 SSE `notifications/progress` 实时进度通知。 |
+
+> 当配置了 `api_token`（或环境变量 `DIFFLO_API_TOKEN`），或 `--addr` 监听非环回地址时，除 `GET /healthz` 外的所有端点均强制要求 `Authorization: Bearer <token>`。
 
 #### 示例：提交异步视频生成任务
 

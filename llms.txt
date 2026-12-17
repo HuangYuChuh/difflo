@@ -6,8 +6,9 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 
 ## Key Capabilities
 
-- **Official-Only Channel Pooling**: Supports `official_mcp` (OAuth 2.1 DCR + PKCE), `official_cli` (isolated per-account home/config directories), and `official_api` (pay-as-you-go fallback) across providers such as LibTV, Dreamina (即梦), Kling (可灵), and Vidu.
-- **Two-Phase Async Job State Machine**: Prevents double credit deductions by separating `preparing` (zero billing impact; safely retryable across candidate accounts) from `committed` (pinned to `(provider, account_id)` with `reconciling` timeout recovery instead of blind cross-account retries). Phases: `queued`, `preparing`, `committed`, `running`, `reconciling`, `succeeded`, `failed`, `canceled`.
+- **Official-Only Channel Pooling**: Supports `official_mcp` (OAuth 2.1 RFC 9728 discovery + DCR + PKCE), `official_cli` (isolated per-account home/config directories), and `official_api` (pay-as-you-go fallback). `v0.1.0` ships built-in adapters for **Dreamina (即梦 CLI)**, **LibTV (official Remote HTTP MCP at `mcp.liblib.tv/mcp`)**, and **Pay-as-you-go OpenAI-compatible APIs** (with domestic `bypass_proxy` direct-connect default); Kling and Vidu are on the roadmap.
+- **Two-Phase Async Job State Machine & SQLite Crash Recovery**: Prevents double credit deductions by separating `preparing` (zero billing impact; safely retryable across candidate accounts) from `committed` (pinned to `(provider, account_id)` with `reconciling` timeout recovery instead of blind cross-account retries). Persists job snapshots, `SubmitAttempted`, and `UpstreamReceipt` in SQLite (`engine_jobs`) and runs `Engine.Recover` on startup to reconcile in-flight jobs on their original account. Phases: `queued`, `preparing`, `committed`, `running`, `reconciling`, `succeeded`, `failed`, `canceled`.
+- **Media Staging & Dry-Run Quoting (`internal/staging`)**: Content-addressed local/memory store with magic-byte validation (`POST /v1/media/assets`), persisted generated media serving (`GET /v1/media/assets/{asset_id}`), background GC pruning, and dry-run routing quotes (`POST /v1/media/quote`).
 - **Credit-Aware Deterministic Smart Routing (`internal/router`)**: Pure, zero-I/O planner scoring accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) using four routing strategies:
   - `smart_burn` (default): `daily_free` -> `monthly_sub` (ordered by burn-rate urgency `remaining / hours_until_reset`) -> `relax_free` -> `payg_cash`.
   - `smart_value`: `relax_free` -> `daily_free` -> `monthly_sub` -> `payg_cash`.
@@ -31,15 +32,22 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 
 ## CLI Reference (`cmd/difflo`)
 
-- `difflo serve [--addr 127.0.0.1:3426] [--db <sqlite-path>]`: Starts the unified HTTP server (`REST` + `SSE` + `OpenAI` + `POST /mcp`). Defaults to `127.0.0.1:3426` and in-memory ledger when `--db` is omitted.
-- `difflo mcp [--db <sqlite-path>]`: Starts the JSON-RPC 2.0 MCP server over `stdio` (`stdin`/`stdout`).
-- `difflo version`: Prints the binary version (`difflo 0.1.0-dev`).
+- `difflo init [--data-dir dir] [--force]`: Initializes `difflo.json` and a `0600` AES-256 `master.key` under `~/.difflo` (or `--data-dir`).
+- `difflo serve [--addr 127.0.0.1:3426] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]`: Starts the unified HTTP server (`REST` + `SSE` + `OpenAI` + `POST /mcp`) with background lease reclaim, live quota sync, and crash recovery. Non-loopback listeners require `api_token` or `DIFFLO_API_TOKEN`.
+- `difflo mcp [--config path] [--data-dir dir] [--db path]`: Starts the JSON-RPC 2.0 MCP server over `stdio` (`stdin`/`stdout`).
+- `difflo auth <set-key|list|delete|libtv-login> [flags]`: Manages encrypted vault API keys and LibTV OAuth 2.1 PKCE login.
+- `difflo doctor [--config path] [--data-dir dir] [--db path]`: Inspects runtime readiness, vault key source, loaded adapters, and account count.
+- `difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]`: Syncs live account balances and outputs a redacted quota snapshot.
+- `difflo version`: Prints the binary version (e.g. `difflo 0.1.0`).
 
 ## HTTP & OpenAI-Compatible Endpoints (`internal/gateway`)
 
-- `GET /healthz`: Returns JSON service health, version, and UTC timestamp.
+- `GET /healthz`: Returns JSON service health, version, and UTC timestamp (exempt from Bearer auth).
+- `POST /v1/media/assets`: Uploads or registers reference images/videos with magic-byte and size guards; returns `asset_id`.
+- `GET /v1/media/assets/{asset_id}`: Serves staged reference assets or persisted generated media outputs.
+- `POST /v1/media/quote`: Performs a dry-run capability check and ranked candidate quote without deducting credits.
 - `POST /v1/media/jobs`: Submits an async `image` or `video` generation job (`202 Accepted`). Accepts `kind`, `model`, `prompt`, `aspect_ratio`, `resolution`, `duration_sec`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key` (or `Idempotency-Key` header), and `extra`.
-- `GET /v1/media/jobs/{job_id}`: Returns normalized job record (`phase`, `progress`, `provider`, `account_id`, `media_urls`, `assets`, `error`).
+- `GET /v1/media/jobs/{job_id}`: Returns normalized job record (`phase`, `progress`, `provider`, `account_id`, `media_urls`, `assets`, `error`), persisted across restarts.
 - `GET /v1/media/jobs/{job_id}/events`: Streams `job.update` Server-Sent Events (`text/event-stream`) until a terminal phase is reached.
 - `POST /v1/media/jobs/{job_id}/cancel`: Cancels an in-flight job and releases its slot.
 - `POST /v1/images/generations`: OpenAI-compatible synchronous image generation endpoint (`response_format: "url"`, automatic `WIDTHxHEIGHT` to `aspect_ratio`/`resolution` mapping, plus optional `route_mode`, `allow_relax`, `reference_ids`, `idempotency_key`).
@@ -53,18 +61,23 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 
 ## Source Layout
 
-- `cmd/difflo/main.go`: CLI entrypoint and runtime wiring (`serve`, `mcp`, `version`).
+- `cmd/difflo/`: CLI entrypoint (`init`, `serve`, `mcp`, `auth`, `doctor`, `quota`, `version`).
+- `internal/app/`: Runtime wiring (`Build`, `BuildFromConfig`, `Runtime`, `StartBackground`, `DoctorReport`, `QuotaReport`) and `EngineJobService`.
+- `internal/config/`: JSON configuration loader, account resolution, `bypass_proxy` defaults, and `master.key` / `DIFFLO_MASTER_KEY` resolution.
 - `internal/domain/types.go`: Domain types (`MediaKind`, `RouteMode`, `JobPhase`, `BucketKind`, `ChannelKind`, `AccountState`, `JobSpec`, `RouteDecision`).
-- `internal/adapter/adapter.go`: Official `ProviderAdapter` contract (`Capabilities`, `Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`).
+- `internal/adapter/`: Official `ProviderAdapter` contract and built-in implementations (`dreamina/`, `libtv/`, `payg/`).
+- `internal/staging/`: Content-addressed local/memory media store, magic-byte validation, and background GC pruning.
 - `internal/router/planner.go`: Deterministic route planner (`Plan`).
-- `internal/engine/`: Two-phase async job execution state machine and background reconciliation.
+- `internal/engine/`: Two-phase async job state machine, `SQLiteJobStore` persistence, and `Engine.Recover` crash recovery.
 - `internal/ledger/`: In-memory and pure-Go SQLite WAL shadow credit ledgers.
-- `internal/vault/`: AES-256-GCM credential vault (`MemoryVault`, `FileVault`), `SecretString`, and secret redaction.
-- `internal/gateway/`: HTTP REST, SSE, and OpenAI-compatible handlers.
+- `internal/vault/`: AES-256-GCM credential vault (`MemoryVault`, `FileVault`), `SecretString`, and unified secret redaction.
+- `internal/gateway/`: HTTP REST (`/v1/media/assets`, `/v1/media/quote`, `/v1/media/jobs`), SSE, Bearer auth, and OpenAI-compatible handlers.
 - `internal/mcp/`: Dual-mode `stdio` and Streamable HTTP MCP server.
+- `internal/e2e/`: Offline deterministic full-stack smoke tests and opt-in `DIFFLO_LIVE_DREAMINA=1` live tests.
 
 ## Repository
 
 - GitHub: https://github.com/HuangYuChuh/difflo
+- Releases: https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0
 - Go Module: `github.com/HuangYuChuh/difflo`
 - License: [MIT License](LICENSE)

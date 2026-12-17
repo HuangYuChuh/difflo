@@ -18,6 +18,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
+[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -29,7 +30,21 @@
 
 ## Quick Start
 
-Build the single binary from source (requires **Go 1.26.3+**, zero CGO or external runtime dependencies):
+### Option 1: Download Prebuilt Binary (`v0.1.0`, Zero Dependencies)
+
+Download the standalone zero-CGO archive for your platform (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `linux/amd64`, `linux/arm64`) from [GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0), verify with `SHA256SUMS.txt`, and initialize your local workspace:
+
+```bash
+./difflo init
+./difflo doctor
+./difflo serve
+```
+
+`difflo init` bootstraps `~/.difflo/difflo.json` and a `0600` AES-256 `master.key` automatically (and auto-discovers `~/.difflo/difflo.json` on subsequent runs).
+
+### Option 2: Build from Source
+
+Requires **Go 1.26.3+** (zero CGO or external runtime dependencies):
 
 ```bash
 git clone https://github.com/HuangYuChuh/difflo.git
@@ -38,7 +53,7 @@ go build -o difflo ./cmd/difflo
 ./difflo version
 ```
 
-Start the unified HTTP gateway (`REST` + `SSE` + `OpenAI` + `Streamable HTTP MCP`) with a persistent SQLite WAL credit ledger:
+Start the unified HTTP gateway (`REST` + `SSE` + `OpenAI` + `Streamable HTTP MCP`) with persistent SQLite WAL storage (for both credit ledger and crash-safe job state):
 
 ```bash
 ./difflo serve --addr 127.0.0.1:3426 --db ./difflo.db
@@ -58,16 +73,17 @@ Or run Difflo directly as a local `stdio` MCP server for coding and design agent
 
 ## Core Features
 
-- **Official-Only Channel Pooling (Zero Web Scraping)**: Connects strictly through official Remote HTTP MCP servers (`OAuth 2.1` DCR + PKCE), official vendor CLI binaries running inside per-account isolated credential sandboxes, and official pay-as-you-go fallback APIs. Designed around official channels for **LibTV**, **Dreamina (即梦)**, **Kling (可灵)**, **Vidu**, and pay-as-you-go APIs—never browser automation or reverse-engineered private web endpoints.
-- **Two-Phase Anti-Double-Deduction State Machine**: Separates retryable pre-flight validation and reference staging (`preparing`, zero upstream billing impact) from upstream task confirmation (`committed`, strictly pinned to `(provider, account_id)`). Network or CLI timeouts transition into account-affine `reconciling` rather than blind cross-account retries.
+- **Official-Only Channel Pooling (Zero Web Scraping)**: Connects strictly through official Remote HTTP MCP servers (`OAuth 2.1` RFC 9728 discovery + DCR + PKCE), official vendor CLI binaries running inside per-account isolated credential sandboxes, and official pay-as-you-go fallback APIs. `v0.1.0` ships built-in adapters for **Dreamina (即梦 official CLI)**, **LibTV (official Remote HTTP MCP at `mcp.liblib.tv/mcp`)**, and **Pay-as-you-go OpenAI-compatible APIs** (with domestic direct-connect `bypass_proxy` enabled by default); **Kling (可灵)** and **Vidu** are on the roadmap.
+- **Two-Phase Anti-Double-Deduction State Machine & SQLite Crash Recovery**: Separates retryable pre-flight validation and reference staging (`preparing`, zero upstream billing impact) from upstream task confirmation (`committed`, strictly pinned to `(provider, account_id)`). Job snapshots, `SubmitAttempted` flags, and `UpstreamReceipt` handles are persisted to SQLite (`engine_jobs`); on restart, `Engine.Recover` automatically reconciles in-flight jobs on their original account without double billing.
 - **Credit-Aware Deterministic Smart Routing**: Pure, zero-I/O route planner (`internal/router`) ranks accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) with four built-in strategies:
   - `smart_burn` *(default)*: Drains expiring `daily_free` credits first, then `monthly_sub` ordered by burn-rate urgency (`remaining / hours_until_reset`), then zero-credit `relax_free` queues, and finally `payg_cash`.
   - `smart_value`: Prioritizes zero-cost `relax_free` off-peak queues and `daily_free` allowances for batch workloads before touching `monthly_sub` or `payg_cash`.
   - `smart_fast`: Optimizes turnaround speed using `(success_rate^2 * (60 / ewma_latency_sec)) / (1 + 0.25 * queue_depth)` across active buckets.
   - `order`: Enforces strict operator-defined account `priority` ordering with automatic failover.
-- **Unified REST, SSE, OpenAI & Dual-Mode MCP Surface**: Exposes async job orchestration (`POST /v1/media/jobs` + real-time SSE `/events`), a synchronous OpenAI-compatible image wrapper (`POST /v1/images/generations`), and an anti-timeout MCP server over both `stdio` and Streamable HTTP (`POST /mcp`).
-- **Shadow Credit Ledger & Concurrency Guards**: Built-in `MemoryLedger` and pure-Go WAL `SQLiteLedger` manage per-account concurrency slot locks, EWMA latency/health metrics, quota cooldown circuit breakers, and single-slot half-open recovery probes.
-- **AES-256-GCM Encrypted Credential Vault & Secret Redaction**: Encrypts credentials at rest (`MemoryVault` and atomic `0600` `FileVault` with random 12-byte GCM nonces and key-bound AAD), zeroes plaintext via `SecretString`, and sanitizes tokens/keys out of logs, errors, and HTTP/SSE/MCP payloads.
+- **Media Staging, Dry-Run Quoting & Local Persistence**: Content-addressed `internal/staging` store validates reference uploads via magic bytes (`POST /v1/media/assets`), serves persisted generated outputs (`GET /v1/media/assets/{asset_id}`) with background GC pruning, and provides capability/cost dry-run quotes (`POST /v1/media/quote`).
+- **Unified REST, SSE, OpenAI & Dual-Mode MCP Surface**: Exposes async job orchestration (`POST /v1/media/jobs` + real-time SSE `/events`), a synchronous OpenAI-compatible image wrapper (`POST /v1/images/generations`), mandatory Bearer token auth for non-loopback listeners, and an anti-timeout MCP server over both `stdio` and Streamable HTTP (`POST /mcp`).
+- **Shadow Credit Ledger & Concurrency Guards**: Built-in `MemoryLedger` and pure-Go WAL `SQLiteLedger` manage per-account concurrency slot locks, EWMA latency/health metrics, quota cooldown circuit breakers, live quota sync, and single-slot half-open recovery probes.
+- **AES-256-GCM Encrypted Credential Vault & Unified Secret Redaction**: Encrypts credentials at rest (`MemoryVault` and atomic `0600` `FileVault` with random 12-byte GCM nonces and key-bound AAD), zeroes plaintext via `SecretString`, and funnels all log/error/HTTP/SSE/MCP sanitization through `vault.Redact`.
 
 ## Architecture & How It Works
 
@@ -133,9 +149,13 @@ All commands and flags implemented in [`cmd/difflo/main.go`](cmd/difflo/main.go)
 
 | Command | Flags | Description |
 | :--- | :--- | :--- |
-| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--db <path>` | Start the HTTP server exposing REST, SSE, OpenAI compatibility, and `POST /mcp`. Omit `--db` for an ephemeral in-memory ledger or pass a file path for persistent SQLite storage. |
-| `difflo mcp` | `--db <path>` | Run the MCP JSON-RPC 2.0 server over `stdio` (`stdin`/`stdout`). |
-| `difflo version` | *(none)* | Print the current Difflo build version (`difflo 0.1.0-dev`). |
+| `difflo init` | `--data-dir <dir>`<br>`--force` | Initialize `difflo.json` and a `0600` AES-256 `master.key` under `~/.difflo` (or `--data-dir`). |
+| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | Start the unified HTTP server (REST, SSE, OpenAI, `POST /mcp`) with background lease reclaim, live quota sync, and crash recovery. Binding a non-loopback `--addr` requires `api_token` or `DIFFLO_API_TOKEN`. |
+| `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Run the MCP JSON-RPC 2.0 server over `stdio` (`stdin`/`stdout`). |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | Manage encrypted vault API keys (`--value-env` / `--stdin`) and LibTV OAuth 2.1 PKCE login (`libtv-login`). |
+| `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Inspect runtime readiness, loaded adapters, vault key source, and account count. |
+| `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | Sync live balances from supported providers and output a redacted account quota snapshot. |
+| `difflo version` | *(none)* | Print the current Difflo build version (e.g. `difflo 0.1.0`). |
 
 ### MCP Client Configuration (`stdio`)
 
@@ -162,13 +182,18 @@ Implemented in [`internal/gateway/server.go`](internal/gateway/server.go) and [`
 
 | Method & Path | Description |
 | :--- | :--- |
-| `GET /healthz` | Health and version check (`200 OK`). |
+| `GET /healthz` | Health and version check (`200 OK`, exempt from Bearer auth). |
+| `POST /v1/media/assets` | Upload or register reference images/videos with magic-byte and size validation; returns `asset_id`. |
+| `GET /v1/media/assets/{asset_id}` | Serve staged reference media or persisted generated outputs. |
+| `POST /v1/media/quote` | Dry-run capability check and ranked candidate quote across eligible accounts without deducting credits. |
 | `POST /v1/media/jobs` | Submit an async `image` or `video` job (`202 Accepted`). Supports `route_mode`, `allow_relax`, `reference_ids`, and `Idempotency-Key`. |
-| `GET /v1/media/jobs/{job_id}` | Fetch normalized job phase, `0–100` progress, provider/account attribution, and `media_urls`. |
+| `GET /v1/media/jobs/{job_id}` | Fetch normalized job phase, `0–100` progress, provider/account attribution, and `media_urls` (persisted across restarts). |
 | `GET /v1/media/jobs/{job_id}/events` | Stream live `job.update` Server-Sent Events (`text/event-stream`) with `: keepalive` heartbeats. |
 | `POST /v1/media/jobs/{job_id}/cancel` | Cancel an active job and release its account concurrency slot. |
 | `POST /v1/images/generations` | OpenAI-compatible synchronous image generation (`size` auto-maps to normalized `aspect_ratio` and `resolution`). |
 | `POST /mcp` | Streamable HTTP MCP endpoint supporting JSON-RPC 2.0 and SSE `notifications/progress`. |
+
+> When `api_token` (or `DIFFLO_API_TOKEN`) is configured—or whenever `--addr` binds a non-loopback address—all endpoints except `GET /healthz` require `Authorization: Bearer <token>`.
 
 #### Example: Submit an Async Video Job
 
