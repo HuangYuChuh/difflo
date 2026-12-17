@@ -78,6 +78,7 @@ type PKCEPair struct {
 
 // TokenBundle 保存单个账号的 OAuth 2.1 凭据包。
 type TokenBundle struct {
+	Subject       vault.SecretString `json:"-"`
 	AccessToken   vault.SecretString `json:"access_token"`
 	RefreshToken  vault.SecretString `json:"refresh_token,omitempty"`
 	TokenType     string             `json:"token_type,omitempty"`
@@ -104,6 +105,7 @@ type PendingSession struct {
 }
 
 type tokenBundleRecord struct {
+	Subject       string    `json:"subject,omitempty"`
 	AccessToken   string    `json:"access_token"`
 	RefreshToken  string    `json:"refresh_token,omitempty"`
 	TokenType     string    `json:"token_type,omitempty"`
@@ -393,6 +395,7 @@ func (c *OAuthClient) SaveTokenBundle(accountID string, bundle TokenBundle) erro
 		return err
 	}
 	rec := tokenBundleRecord{
+		Subject:       bundle.Subject.Expose(),
 		AccessToken:   bundle.AccessToken.Expose(),
 		RefreshToken:  bundle.RefreshToken.Expose(),
 		TokenType:     bundle.TokenType,
@@ -432,6 +435,7 @@ func (c *OAuthClient) LoadTokenBundle(accountID string) (TokenBundle, error) {
 		return TokenBundle{}, fmt.Errorf("mcpclient oauth: decode stored token bundle: %s", vault.Redact(err.Error()))
 	}
 	return TokenBundle{
+		Subject:       vault.NewSecretString(rec.Subject),
 		AccessToken:   vault.NewSecretString(rec.AccessToken),
 		RefreshToken:  vault.NewSecretString(rec.RefreshToken),
 		TokenType:     rec.TokenType,
@@ -568,6 +572,7 @@ func (c *OAuthClient) ValidAccessToken(ctx context.Context, accountID string) (v
 		refreshed.Scope = bundle.Scope
 	}
 	refreshed.Resource = bundle.Resource
+	refreshed.Subject = bundle.Subject
 	if err := c.SaveTokenBundle(accountID, refreshed); err != nil {
 		return vault.SecretString{}, err
 	}

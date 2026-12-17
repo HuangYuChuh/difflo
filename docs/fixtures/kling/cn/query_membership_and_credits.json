@@ -1,0 +1,6 @@
+{
+  "availableRemainCredits": "float64",
+  "membershipType": "string",
+  "membershipTypeDescription": "string",
+  "userId": "float64"
+}

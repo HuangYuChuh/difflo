@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -54,6 +55,8 @@ func runAuth(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return runAuthDelete(args[1:], stdout, stderr)
 	case "libtv-login":
 		return runAuthLibTVLogin(ctx, args[1:], stdout, stderr, hooks)
+	case "kling-login":
+		return runAuthKlingLogin(ctx, args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
 		printAuthUsage(stdout)
 		return 0
@@ -97,7 +100,8 @@ func runAuthSetKey(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		_, _ = fmt.Fprintln(stderr, "difflo auth set-key: --key is required")
 		return 2
 	}
-	if strings.HasPrefix(cleanKey, libtvPendingKeyPrefix) {
+	if strings.HasPrefix(cleanKey, libtvPendingKeyPrefix) || strings.HasPrefix(cleanKey, kling.PendingPrefix) ||
+		strings.HasPrefix(cleanKey, kling.TokenPrefix) {
 		_, _ = fmt.Fprintln(stderr, "difflo auth set-key: key prefix is reserved for internal oauth state")
 		return 2
 	}
@@ -178,7 +182,7 @@ func runAuthList(args []string, stdout, stderr io.Writer) int {
 	rawKeys := fv.List()
 	keys := make([]string, 0, len(rawKeys))
 	for _, k := range rawKeys {
-		if strings.HasPrefix(k, libtvPendingKeyPrefix) {
+		if strings.HasPrefix(k, libtvPendingKeyPrefix) || strings.HasPrefix(k, kling.PendingPrefix) {
 			continue
 		}
 		keys = append(keys, k)
@@ -280,6 +284,7 @@ func firstNonEmptyAuth(vals ...string) string {
 
 func printAuthUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage:")
+	_, _ = fmt.Fprintln(w, "  difflo auth kling-login --account <id> [--region cn|global] [--browser | --callback-stdin | --check] [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth set-key --key <vault_key> [--value-env ENV | --stdin] [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth list [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth delete --key <vault_key> [--config path] [--data-dir dir]")

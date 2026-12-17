@@ -1,0 +1,213 @@
+package kling
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/mcpclient"
+	"github.com/HuangYuChuh/difflo/internal/vault"
+)
+
+func fixture(t *testing.T, region Region, name string, dst any) {
+	t.Helper()
+	path := filepath.Join("..", "..", "..", "docs", "fixtures", "kling", string(region), name+".json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, dst); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newTestStore(t *testing.T) vault.Vault {
+	t.Helper()
+	key := make([]byte, vault.AES256KeySize)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	defer clear(key)
+	store, err := vault.NewMemoryVault(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func TestOfficialDiscovery(t *testing.T) {
+	t.Parallel()
+	for _, region := range []Region{RegionCN, RegionGlobal} {
+		c, err := New(region, newTestStore(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Endpoints []struct {
+				Status    int                                 `json:"status"`
+				Challenge string                              `json:"www_authenticate"`
+				Resource  mcpclient.ProtectedResourceMetadata `json:"resource"`
+			} `json:"endpoints"`
+			Meta mcpclient.AuthServerMetadata `json:"authorization_server"`
+		}
+		fixture(t, region, "oauth_discovery", &doc)
+		if len(doc.Endpoints) != 2 {
+			t.Fatal("公开端点数量错误")
+		}
+		for _, ep := range doc.Endpoints {
+			src := ep.Resource.Resource
+			got, err := mcpclient.ParseWWWAuthenticateResourceMetadata([]string{ep.Challenge}, src)
+			if err != nil || ep.Status != 401 || got == "" || len(ep.Resource.AuthorizationServers) != 1 ||
+				ep.Resource.AuthorizationServers[0] != doc.Meta.Issuer {
+				t.Fatalf("%s 授权元数据错误 %v", region, err)
+			}
+		}
+		doc.Meta.Resource = doc.Endpoints[0].Resource.Resource
+		if err := c.checkMetadata(doc.Meta); err != nil {
+			t.Fatal(err)
+		}
+		doc.Meta.TokenEndpoint = doc.Meta.RegistrationEndpoint
+		if err := c.checkMetadata(doc.Meta); err == nil {
+			t.Fatal("授权地址必须与原区域和用途一致")
+		}
+	}
+}
+
+func TestKlingReadOnlyTools(t *testing.T) {
+	t.Parallel()
+	client, err := New(RegionCN, newTestStore(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tools []mcpclient.ToolInfo
+	fixture(t, RegionCN, "tools_list", &tools)
+	if len(tools) != 20 {
+		t.Fatalf("工具数量 %d", len(tools))
+	}
+	for _, tool := range tools {
+		read := tool.Name == "who_am_i" || tool.Name == "query_membership_and_credits"
+		if client.mcp.IsAllowedTool(tool.Name) != read {
+			t.Fatalf("工具权限错误 %s", tool.Name)
+		}
+		if !read {
+			_, err := client.mcp.CallTool(t.Context(), t.Name(), vault.SecretString{}, tool.Name, nil)
+			if !errors.Is(err, mcpclient.ErrToolNotAllowed) {
+				t.Fatal("未获授权的工具必须在发送请求前拒绝")
+			}
+		}
+	}
+	if ReadScopes != "generation.read account.credit.read" {
+		t.Fatal("只读授权范围被更改")
+	}
+	var id identity
+	fixture(t, RegionCN, "models", &id)
+	catalog, count := id.catalog()
+	if len(catalog) != 7 || count != 14 {
+		t.Fatalf("模型清单解析错误 %d %d", len(catalog), count)
+	}
+	for name, entry := range catalog {
+		if !slices.Contains(entry.Models, entry.DefaultModel) {
+			t.Fatalf("%s 默认模型缺失", name)
+		}
+	}
+}
+
+func TestRegionIsolationAndCallbackValidation(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	cn, err := New(RegionCN, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	global, err := New(RegionGlobal, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkce, err := mcpclient.GeneratePKCEPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := mcpclient.PendingSession{
+		AccountID: t.Name(), Endpoint: cn.mcp.Endpoint(), Resource: cn.mcp.Endpoint(),
+		TokenEndpoint: cn.origin + "/auth/token", RedirectURI: "http://127.0.0.1:3427/oauth/callback",
+		ClientID: rand.Text(), State: rand.Text(), Verifier: pkce.Verifier, CreatedAt: time.Now().UTC(),
+	}
+	if err := cn.auth.SavePendingSession(p.AccountID, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := global.auth.LoadPendingSession(p.AccountID); !errors.Is(err, mcpclient.ErrTokenMissing) {
+		t.Fatalf("海外站读取到中国站授权 %v", err)
+	}
+	for _, cb := range []string{
+		p.RedirectURI + "?state=" + rand.Text(),
+		p.RedirectURI + "?state=" + p.State + "&state=" + p.State,
+		p.RedirectURI + "/other?state=" + p.State,
+	} {
+		if _, err := cn.CompleteLogin(t.Context(), p.AccountID, cb); err == nil {
+			t.Fatal("不应接受错误的回调")
+		}
+		if _, err := cn.auth.LoadPendingSession(p.AccountID); err != nil {
+			t.Fatal("无效回调不应消耗有效授权", err)
+		}
+	}
+	if _, err := cn.CompleteLogin(t.Context(), p.AccountID, p.RedirectURI+"?state="+p.State+"&error=access_denied"); err == nil {
+		t.Fatal("授权拒绝必须返回错误")
+	}
+	if len(store.List()) != 0 {
+		t.Fatal("授权已拒绝，凭据库应为空")
+	}
+	p.CreatedAt = time.Now().Add(-LoginTimeout)
+	if err := cn.auth.SavePendingSession(p.AccountID, p); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cn.CompleteLogin(t.Context(), p.AccountID, p.RedirectURI+"?state="+p.State)
+	if err == nil || !strings.Contains(err.Error(), "expired") || len(store.List()) != 0 {
+		t.Fatal("过期授权必须拒绝并清除")
+	}
+}
+
+func TestLoopbackTarget(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"localhost:3427", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "user@127.0.0.1:3427"} {
+		if validRedirect("http://" + host + "/oauth/callback") {
+			t.Fatal("接受了无效的回调地址")
+		}
+	}
+}
+
+func TestAccountSamplesContainOnlyFieldTypes(t *testing.T) {
+	t.Parallel()
+	var check func(any)
+	check = func(v any) {
+		switch val := v.(type) {
+		case map[string]any:
+			for key, item := range val {
+				if vault.IsSensitiveKey(key) {
+					t.Fatal("样本不应含有凭据字段")
+				}
+				check(item)
+			}
+		case []any:
+			for _, item := range val {
+				check(item)
+			}
+		case string:
+			if val != "float64" && val != "string" && val != "bool" {
+				t.Fatal("样本中发现非类型字符串")
+			}
+		default:
+			t.Fatal("样本中发现未脱敏的字段")
+		}
+	}
+	for _, name := range []string{"who_am_i", "query_membership_and_credits"} {
+		var fields map[string]any
+		fixture(t, RegionCN, name, &fields)
+		check(fields)
+	}
+}

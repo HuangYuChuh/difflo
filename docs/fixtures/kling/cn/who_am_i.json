@@ -1,0 +1,233 @@
+{
+  "authMode": "string",
+  "availableModels": {
+    "draft_to_final_video": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "inputs": [],
+          "model": "string"
+        }
+      ]
+    },
+    "image_to_image": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "inputs": [
+            {
+              "allowedInputTypes": [
+                "string"
+              ],
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "mediaConstraints": [
+            {
+              "description": "string",
+              "max": "float64",
+              "maxInclusive": "bool",
+              "messageTemplate": "string",
+              "metric": "string",
+              "min": "float64",
+              "name": "string",
+              "scope": "string",
+              "target": "string",
+              "unit": "string"
+            }
+          ],
+          "model": "string"
+        }
+      ]
+    },
+    "image_to_video": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "inputs": [
+            {
+              "allowedInputTypes": [
+                "string"
+              ],
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "mediaConstraints": [
+            {
+              "description": "string",
+              "max": "float64",
+              "maxInclusive": "bool",
+              "messageTemplate": "string",
+              "metric": "string",
+              "name": "string",
+              "scope": "string",
+              "target": "string",
+              "unit": "string"
+            }
+          ],
+          "model": "string"
+        }
+      ]
+    },
+    "motion_control": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "inputs": [
+            {
+              "allowedInputTypes": [
+                "string"
+              ],
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "mediaConstraints": [
+            {
+              "description": "string",
+              "maxInclusive": "bool",
+              "messageTemplate": "string",
+              "metric": "string",
+              "min": "float64",
+              "name": "string",
+              "scope": "string",
+              "target": "string",
+              "unit": "string"
+            }
+          ],
+          "model": "string"
+        }
+      ]
+    },
+    "omni_ref_video": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "elementSupport": {
+            "imageElements": "bool",
+            "maxImageElements": "float64",
+            "maxTotalElements": "float64",
+            "maxVideoElements": "float64",
+            "videoElements": "bool"
+          },
+          "inputs": [
+            {
+              "allowedInputTypes": [
+                "string"
+              ],
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "mediaConstraints": [
+            {
+              "description": "string",
+              "max": "float64",
+              "maxInclusive": "bool",
+              "messageTemplate": "string",
+              "metric": "string",
+              "min": "float64",
+              "name": "string",
+              "scope": "string",
+              "target": "string",
+              "unit": "string"
+            }
+          ],
+          "model": "string"
+        }
+      ]
+    },
+    "text_to_image": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "inputs": [],
+          "model": "string"
+        }
+      ]
+    },
+    "text_to_video": {
+      "defaultModel": "string",
+      "models": [
+        {
+          "alias": "string",
+          "arguments": [
+            {
+              "description": "string",
+              "name": "string",
+              "required": "bool"
+            }
+          ],
+          "description": "string",
+          "inputs": [],
+          "model": "string"
+        }
+      ]
+    }
+  },
+  "mcpVersion": "string",
+  "message": "string",
+  "user": {
+    "userId": "float64"
+  }
+}

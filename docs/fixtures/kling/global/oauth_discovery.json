@@ -1,0 +1,74 @@
+{
+  "endpoints": [
+    {
+      "status": 401,
+      "www_authenticate": "Bearer resource_metadata=https://kling.ai/.well-known/oauth-protected-resource/mcp",
+      "resource": {
+        "resource": "https://kling.ai/mcp",
+        "authorization_servers": [
+          "https://kling.ai/auth"
+        ],
+        "scopes_supported": [
+          "generation.create",
+          "generation.read",
+          "account.credit.read"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ],
+        "resource_name": "Spring MCP Resource Server"
+      }
+    },
+    {
+      "status": 401,
+      "www_authenticate": "Bearer resource_metadata=https://kling.ai/.well-known/oauth-protected-resource/mcp/plugin",
+      "resource": {
+        "resource": "https://kling.ai/mcp/plugin",
+        "authorization_servers": [
+          "https://kling.ai/auth"
+        ],
+        "scopes_supported": [
+          "generation.create",
+          "generation.read",
+          "account.credit.read"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ],
+        "resource_name": "Spring MCP Resource Server"
+      }
+    }
+  ],
+  "authorization_server": {
+    "issuer": "https://kling.ai/auth",
+    "authorization_endpoint": "https://kling.ai/auth/authorize",
+    "token_endpoint": "https://kling.ai/auth/token",
+    "registration_endpoint": "https://kling.ai/auth/register",
+    "revocation_endpoint": "https://kling.ai/auth/revoke",
+    "scopes_supported": [
+      "generation.create",
+      "generation.read",
+      "account.credit.read"
+    ],
+    "response_types_supported": [
+      "code"
+    ],
+    "grant_types_supported": [
+      "authorization_code",
+      "refresh_token"
+    ],
+    "code_challenge_methods_supported": [
+      "S256"
+    ],
+    "token_endpoint_auth_methods_supported": [
+      "none"
+    ],
+    "jwks_uri": "https://kling.ai/auth/.well-known/jwks.json",
+    "subject_types_supported": [
+      "public"
+    ],
+    "id_token_signing_alg_values_supported": [
+      "RS256"
+    ]
+  }
+}

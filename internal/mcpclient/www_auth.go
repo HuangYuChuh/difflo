@@ -3,6 +3,7 @@ package mcpclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -241,7 +242,8 @@ func (c *OAuthClient) DiscoverMetadataWithChallenge(
 		}
 		return meta, nil
 	}
-	if errors_isSecurityViolation(directErr) {
+	var violation *securityMetadataError
+	if errors.As(directErr, &violation) {
 		return AuthServerMetadata{}, directErr
 	}
 
@@ -408,26 +410,6 @@ type securityMetadataError struct {
 
 func (e *securityMetadataError) Error() string { return e.err.Error() }
 func (e *securityMetadataError) Unwrap() error { return e.err }
-
-func errors_isSecurityViolation(err error) bool {
-	var target *securityMetadataError
-	return err != nil && errorAsSecurity(err, &target)
-}
-
-func errorAsSecurity(err error, target **securityMetadataError) bool {
-	for err != nil {
-		if se, ok := err.(*securityMetadataError); ok {
-			*target = se
-			return true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
-}
 
 func (c *OAuthClient) fetchFirstAuthServerMetadata(
 	ctx context.Context,

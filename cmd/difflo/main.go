@@ -396,6 +396,6 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
 	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")
 	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]     Show account quota snapshot")
-	_, _ = fmt.Fprintln(w, "  difflo auth <set-key|list|delete|libtv-login> [flags]                       Manage encrypted credentials & OAuth")
+	_, _ = fmt.Fprintln(w, "  difflo auth <set-key|list|delete|libtv-login|kling-login> [flags]           Manage encrypted credentials & OAuth")
 	_, _ = fmt.Fprintln(w, "  difflo version                                                              Print Difflo version")
 }

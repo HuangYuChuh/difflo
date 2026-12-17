@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -324,7 +325,9 @@ func TestSingleFlightRotatingRefreshToken10GoroutinesAndKeyLayoutAAD(t *testing.
 		KeyLayout:  PrefixKeyLayout("libtv/oauth/", "libtv/oauth_pending/"),
 	})
 
+	subject := rand.Text()
 	if err := klingOAuth.SaveTokenBundle("acc-shared-id", TokenBundle{
+		Subject:       vault.NewSecretString(subject),
 		AccessToken:   vault.NewSecretString("at_expired_initial"),
 		RefreshToken:  vault.NewSecretString("rt_single_use_generation_1"),
 		ClientID:      "kling-cid",
@@ -379,6 +382,10 @@ func TestSingleFlightRotatingRefreshToken10GoroutinesAndKeyLayoutAAD(t *testing.
 	updatedBundle, err := klingOAuth.LoadTokenBundle("acc-shared-id")
 	if err != nil || updatedBundle.RefreshToken.Expose() != "rt_single_use_generation_2" {
 		t.Fatalf("expected rotated refresh_token persisted, err=%v", err)
+	}
+	raw, err := json.Marshal(updatedBundle)
+	if err != nil || updatedBundle.Subject.Expose() != subject || bytes.Contains(raw, []byte(subject)) {
+		t.Fatal("刷新凭据后应保留用户标识并禁止明文序列化")
 	}
 }
 
