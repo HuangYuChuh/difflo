@@ -234,3 +234,63 @@ func TestLoginKeepsOriginalIdentity(t *testing.T) {
 		t.Fatal("原账号的重复登录识别错误", err)
 	}
 }
+
+func TestGenerationRequiresExplicitChinaScope(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	if _, err := NewGenerationClient(RegionGlobal, store, nil); err == nil {
+		t.Fatal("海外媒体域名尚未验证")
+	}
+	c, err := NewGenerationClient(RegionCN, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasScopes(ReadScopes, c.scopes) || !hasScopes("generation.create account.credit.read generation.read", c.scopes) {
+		t.Fatal("生成权限与只读授权混淆")
+	}
+	for _, name := range []string{"file_upload", "query_tasks", "image_to_image", "image_to_video"} {
+		if !c.mcp.IsAllowedTool(name) {
+			t.Fatal("缺少工具", name)
+		}
+	}
+	for _, name := range []string{"logout", "feedback", "element_delete", "draft_to_final_video"} {
+		if c.mcp.IsAllowedTool(name) {
+			t.Fatal("不应允许调用", name)
+		}
+	}
+}
+
+func TestReadOnlyGrantCannotSubmit(t *testing.T) {
+	t.Parallel()
+	client, err := NewGenerationClient(RegionCN, newTestStore(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, consent := range []string{"", ReadScopes} {
+		if client.canGenerate(mcpclient.TokenBundle{RequestedScope: consent, Scope: GenerationScopes}) {
+			t.Fatal("授权服务器返回更多权限时也不得超出本地授权范围")
+		}
+	}
+	if client.canGenerate(mcpclient.TokenBundle{RequestedScope: GenerationScopes, Scope: ReadScopes}) {
+		t.Fatal("可灵未授予实际生成权限")
+	}
+	pair, err := mcpclient.GeneratePKCEPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := mcpclient.PendingSession{
+		Scope: ReadScopes, AccountID: t.Name(), ClientID: rand.Text(), Verifier: pair.Verifier,
+		Endpoint: client.mcp.Endpoint(), Resource: client.mcp.Endpoint(), TokenEndpoint: client.origin + "/auth/token",
+		RedirectURI: "http://127.0.0.1:3427/oauth/callback", State: rand.Text(), CreatedAt: time.Now(),
+	}
+	if err := client.auth.SavePendingSession(t.Name(), pending); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.CompleteLogin(t.Context(), t.Name(), pending.RedirectURI+"?state="+pending.State+"&error=access_denied")
+	if err == nil || !strings.Contains(err.Error(), "scope mismatch") {
+		t.Fatal("只读回调不得升级为生成授权")
+	}
+	if _, err := client.auth.LoadPendingSession(t.Name()); err != nil {
+		t.Fatal(err)
+	}
+}

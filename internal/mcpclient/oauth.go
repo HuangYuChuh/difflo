@@ -78,20 +78,23 @@ type PKCEPair struct {
 
 // TokenBundle 保存单个账号的 OAuth 2.1 凭据包。
 type TokenBundle struct {
-	Subject       vault.SecretString `json:"-"`
-	AccessToken   vault.SecretString `json:"access_token"`
-	RefreshToken  vault.SecretString `json:"refresh_token,omitempty"`
-	TokenType     string             `json:"token_type,omitempty"`
-	Scope         string             `json:"scope,omitempty"`
-	ClientID      string             `json:"client_id,omitempty"`
-	ClientSecret  vault.SecretString `json:"client_secret,omitempty"`
-	TokenEndpoint string             `json:"token_endpoint,omitempty"`
-	Resource      string             `json:"resource,omitempty"`
-	ExpiresAt     time.Time          `json:"expires_at"`
+	// RequestedScope 保留本地授权时用户同意的权限上限，刷新不会扩大授权。
+	RequestedScope string             `json:"-"`
+	Subject        vault.SecretString `json:"-"`
+	AccessToken    vault.SecretString `json:"access_token"`
+	RefreshToken   vault.SecretString `json:"refresh_token,omitempty"`
+	TokenType      string             `json:"token_type,omitempty"`
+	Scope          string             `json:"scope,omitempty"`
+	ClientID       string             `json:"client_id,omitempty"`
+	ClientSecret   vault.SecretString `json:"client_secret,omitempty"`
+	TokenEndpoint  string             `json:"token_endpoint,omitempty"`
+	Resource       string             `json:"resource,omitempty"`
+	ExpiresAt      time.Time          `json:"expires_at"`
 }
 
 // PendingSession 保存两步式 OAuth 登录过程中的临时 PKCE/State 会话。
 type PendingSession struct {
+	Scope         string             `json:"scope,omitempty"`
 	AccountID     string             `json:"account_id"`
 	Endpoint      string             `json:"endpoint"`
 	TokenEndpoint string             `json:"token_endpoint"`
@@ -105,19 +108,21 @@ type PendingSession struct {
 }
 
 type tokenBundleRecord struct {
-	Subject       string    `json:"subject,omitempty"`
-	AccessToken   string    `json:"access_token"`
-	RefreshToken  string    `json:"refresh_token,omitempty"`
-	TokenType     string    `json:"token_type,omitempty"`
-	Scope         string    `json:"scope,omitempty"`
-	ClientID      string    `json:"client_id,omitempty"`
-	ClientSecret  string    `json:"client_secret,omitempty"`
-	TokenEndpoint string    `json:"token_endpoint,omitempty"`
-	Resource      string    `json:"resource,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	RequestedScope string    `json:"requested_scope,omitempty"`
+	Subject        string    `json:"subject,omitempty"`
+	AccessToken    string    `json:"access_token"`
+	RefreshToken   string    `json:"refresh_token,omitempty"`
+	TokenType      string    `json:"token_type,omitempty"`
+	Scope          string    `json:"scope,omitempty"`
+	ClientID       string    `json:"client_id,omitempty"`
+	ClientSecret   string    `json:"client_secret,omitempty"`
+	TokenEndpoint  string    `json:"token_endpoint,omitempty"`
+	Resource       string    `json:"resource,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
 }
 
 type pendingSessionRecord struct {
+	Scope         string    `json:"scope,omitempty"`
 	AccountID     string    `json:"account_id"`
 	Endpoint      string    `json:"endpoint"`
 	TokenEndpoint string    `json:"token_endpoint"`
@@ -395,16 +400,17 @@ func (c *OAuthClient) SaveTokenBundle(accountID string, bundle TokenBundle) erro
 		return err
 	}
 	rec := tokenBundleRecord{
-		Subject:       bundle.Subject.Expose(),
-		AccessToken:   bundle.AccessToken.Expose(),
-		RefreshToken:  bundle.RefreshToken.Expose(),
-		TokenType:     bundle.TokenType,
-		Scope:         bundle.Scope,
-		ClientID:      bundle.ClientID,
-		ClientSecret:  bundle.ClientSecret.Expose(),
-		TokenEndpoint: bundle.TokenEndpoint,
-		Resource:      bundle.Resource,
-		ExpiresAt:     bundle.ExpiresAt,
+		Subject:        bundle.Subject.Expose(),
+		RequestedScope: bundle.RequestedScope,
+		AccessToken:    bundle.AccessToken.Expose(),
+		RefreshToken:   bundle.RefreshToken.Expose(),
+		TokenType:      bundle.TokenType,
+		Scope:          bundle.Scope,
+		ClientID:       bundle.ClientID,
+		ClientSecret:   bundle.ClientSecret.Expose(),
+		TokenEndpoint:  bundle.TokenEndpoint,
+		Resource:       bundle.Resource,
+		ExpiresAt:      bundle.ExpiresAt,
 	}
 	raw, err := json.Marshal(rec)
 	if err != nil {
@@ -435,16 +441,17 @@ func (c *OAuthClient) LoadTokenBundle(accountID string) (TokenBundle, error) {
 		return TokenBundle{}, fmt.Errorf("mcpclient oauth: decode stored token bundle: %s", vault.Redact(err.Error()))
 	}
 	return TokenBundle{
-		Subject:       vault.NewSecretString(rec.Subject),
-		AccessToken:   vault.NewSecretString(rec.AccessToken),
-		RefreshToken:  vault.NewSecretString(rec.RefreshToken),
-		TokenType:     rec.TokenType,
-		Scope:         rec.Scope,
-		ClientID:      rec.ClientID,
-		ClientSecret:  vault.NewSecretString(rec.ClientSecret),
-		TokenEndpoint: rec.TokenEndpoint,
-		Resource:      rec.Resource,
-		ExpiresAt:     rec.ExpiresAt,
+		Subject:        vault.NewSecretString(rec.Subject),
+		RequestedScope: rec.RequestedScope,
+		AccessToken:    vault.NewSecretString(rec.AccessToken),
+		RefreshToken:   vault.NewSecretString(rec.RefreshToken),
+		TokenType:      rec.TokenType,
+		Scope:          rec.Scope,
+		ClientID:       rec.ClientID,
+		ClientSecret:   vault.NewSecretString(rec.ClientSecret),
+		TokenEndpoint:  rec.TokenEndpoint,
+		Resource:       rec.Resource,
+		ExpiresAt:      rec.ExpiresAt,
 	}, nil
 }
 
@@ -458,6 +465,7 @@ func (c *OAuthClient) SavePendingSession(accountID string, session PendingSessio
 		return err
 	}
 	rec := pendingSessionRecord{
+		Scope:         session.Scope,
 		AccountID:     session.AccountID,
 		Endpoint:      session.Endpoint,
 		TokenEndpoint: session.TokenEndpoint,
@@ -498,6 +506,7 @@ func (c *OAuthClient) LoadPendingSession(accountID string) (PendingSession, erro
 		return PendingSession{}, fmt.Errorf("mcpclient oauth: decode pending session: %s", vault.Redact(err.Error()))
 	}
 	return PendingSession{
+		Scope:         rec.Scope,
 		AccountID:     rec.AccountID,
 		Endpoint:      rec.Endpoint,
 		TokenEndpoint: rec.TokenEndpoint,
@@ -573,6 +582,7 @@ func (c *OAuthClient) ValidAccessToken(ctx context.Context, accountID string) (v
 	}
 	refreshed.Resource = bundle.Resource
 	refreshed.Subject = bundle.Subject
+	refreshed.RequestedScope = bundle.RequestedScope
 	if err := c.SaveTokenBundle(accountID, refreshed); err != nil {
 		return vault.SecretString{}, err
 	}

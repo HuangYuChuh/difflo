@@ -28,7 +28,7 @@ var (
 	ErrAlreadyRecorded = errors.New("kling: submission already recorded, reconcile on original account")
 	ErrJournalAffinity = errors.New("kling: submission belongs to another region or account")
 	ErrJournalConflict = errors.New("kling: invalid or stale submission transition")
-	ErrSubmitUncertain = errors.New("kling_submit_uncertain_no_receipt")
+	ErrSubmitUncertain = fmt.Errorf("kling_submit_uncertain_no_receipt: %w", adapter.ErrSubmitUncertain)
 )
 
 type SubmitJournal struct {
@@ -49,6 +49,8 @@ type JournalRecord struct {
 // 仅首次写入者持有修改权。按幂等键跨账号去重，重启后通过原账号查询。
 type Submission struct {
 	journal *SubmitJournal
+	region  Region
+	account string
 	hash    [sha256.Size]byte
 	trace   uuid.UUID
 }
@@ -109,6 +111,14 @@ func journalKey(region Region, account, key string) ([sha256.Size]byte, error) {
 
 // RecordInFlight 在提交前独占本次请求。没有获得写入权的调用方只能查询原记录。
 func (j *SubmitJournal) RecordInFlight(ctx context.Context, region Region, account, key, tool, model string) (*Submission, error) {
+	trace, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	return j.claim(ctx, region, account, key, tool, model, trace)
+}
+
+func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, tool, model string, trace uuid.UUID) (*Submission, error) {
 	hash, err := journalKey(region, account, key)
 	if err != nil {
 		return nil, err
@@ -116,9 +126,8 @@ func (j *SubmitJournal) RecordInFlight(ctx context.Context, region Region, accou
 	if strings.TrimSpace(tool) == "" || strings.TrimSpace(model) == "" {
 		return nil, errors.New("kling: missing tool or model")
 	}
-	trace, err := uuid.NewV7()
-	if err != nil {
-		return nil, err
+	if trace.Version() != 7 || trace.Variant() != uuid.RFC4122 {
+		return nil, ErrJournalConflict
 	}
 	now := time.Now().UnixMilli()
 	res, err := j.db.ExecContext(ctx, `
@@ -137,7 +146,7 @@ func (j *SubmitJournal) RecordInFlight(ctx context.Context, region Region, accou
 	if n != 1 {
 		return nil, ErrAlreadyRecorded
 	}
-	return &Submission{journal: j, hash: hash, trace: trace}, nil
+	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account}, nil
 }
 
 func (s *Submission) transition(ctx context.Context, query string, args ...any) error {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/adapter/libtv"
 	"github.com/HuangYuChuh/difflo/internal/adapter/payg"
 	"github.com/HuangYuChuh/difflo/internal/config"
@@ -62,7 +63,7 @@ type activeHoldInspector interface {
 	ActivePreDeducted(ctx context.Context) (map[string]map[domain.BucketKind]float64, error)
 }
 
-// BuildFromConfig 基于 JSON 配置装配完整运行时，注册 dreamina、libtv 与 payg 官方适配器，
+// BuildFromConfig 基于 JSON 配置装配完整运行时，注册已配置的官方适配器，
 // 并在账本账号同步就绪后自动恢复未终态持久化任务。
 func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) (*Runtime, error) {
 	if ctx == nil {
@@ -126,6 +127,13 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 
 	resolvedAccounts := cfg.ResolvedAccounts()
 	adapters := buildConfiguredAdapters(cfg, resolvedAccounts, v, assetStore)
+	klingAdapter, err := configuredKling(ctx, cfg, resolvedAccounts, v, assetStore, dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("configure kling: %w", err)
+	}
+	if klingAdapter != nil {
+		adapters[kling.ProviderName] = klingAdapter
+	}
 
 	publicBaseURL := strings.TrimSpace(opts.PublicBaseURL)
 	if publicBaseURL == "" {
@@ -155,10 +163,17 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		AssetPrunePolicy: prunePolicy,
 		PersistOutputs:   true,
 		MediaHTTPClient:  opts.MediaHTTPClient,
+		KlingBypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
 		Adapters:         adapters,
 	}, false)
 	if err != nil {
+		if klingAdapter != nil {
+			return nil, errors.Join(err, klingAdapter.Close())
+		}
 		return nil, err
+	}
+	if klingAdapter != nil {
+		rt.klingCloser = klingAdapter
 	}
 	rt.DataDir = dataDir
 	rt.VaultSource = vaultSource
@@ -205,6 +220,32 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	}
 
 	return rt, nil
+}
+
+func configuredKling(ctx context.Context, cfg config.Config, accounts []config.AccountConfig,
+	v vault.Vault, assets staging.AssetStore, dbPath string) (*kling.Provider, error) {
+	if !cfg.ProviderEnabled(kling.ProviderName) {
+		return nil, nil
+	}
+	selected := make(map[string]kling.AccountConfig)
+	for _, acc := range accounts {
+		if acc.Provider == kling.ProviderName {
+			selected[acc.ID] = kling.AccountConfig{
+				Region:              kling.Region(acc.Region),
+				PreferWatermarkFree: acc.PreferWatermarkFree,
+			}
+		}
+	}
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	if dbPath == "" {
+		dbPath = ":memory:"
+	}
+	return kling.NewProvider(ctx, kling.Config{
+		Accounts: selected, Assets: assets, Vault: v, JournalPath: dbPath,
+		BypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
+	})
 }
 
 func buildConfiguredAdapters(

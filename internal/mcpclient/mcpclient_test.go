@@ -327,13 +327,14 @@ func TestSingleFlightRotatingRefreshToken10GoroutinesAndKeyLayoutAAD(t *testing.
 
 	subject := rand.Text()
 	if err := klingOAuth.SaveTokenBundle("acc-shared-id", TokenBundle{
-		Subject:       vault.NewSecretString(subject),
-		AccessToken:   vault.NewSecretString("at_expired_initial"),
-		RefreshToken:  vault.NewSecretString("rt_single_use_generation_1"),
-		ClientID:      "kling-cid",
-		TokenEndpoint: srv.URL + "/oauth/token",
-		Resource:      srv.URL + "/mcp",
-		ExpiresAt:     now.Add(10 * time.Second),
+		RequestedScope: "generation.read account.credit.read",
+		Subject:        vault.NewSecretString(subject),
+		AccessToken:    vault.NewSecretString("at_expired_initial"),
+		RefreshToken:   vault.NewSecretString("rt_single_use_generation_1"),
+		ClientID:       "kling-cid",
+		TokenEndpoint:  srv.URL + "/oauth/token",
+		Resource:       srv.URL + "/mcp",
+		ExpiresAt:      now.Add(10 * time.Second),
 	}); err != nil {
 		t.Fatalf("SaveTokenBundle: %v", err)
 	}
@@ -382,6 +383,9 @@ func TestSingleFlightRotatingRefreshToken10GoroutinesAndKeyLayoutAAD(t *testing.
 	updatedBundle, err := klingOAuth.LoadTokenBundle("acc-shared-id")
 	if err != nil || updatedBundle.RefreshToken.Expose() != "rt_single_use_generation_2" {
 		t.Fatalf("expected rotated refresh_token persisted, err=%v", err)
+	}
+	if updatedBundle.RequestedScope != "generation.read account.credit.read" {
+		t.Fatal("并发刷新时丢失本地授权范围")
 	}
 	raw, err := json.Marshal(updatedBundle)
 	if err != nil || updatedBundle.Subject.Expose() != subject || bytes.Contains(raw, []byte(subject)) {

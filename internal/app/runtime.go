@@ -47,6 +47,7 @@ type Config struct {
 	AssetPrunePolicy  staging.PrunePolicy
 	PersistOutputs    bool
 	MediaHTTPClient   *http.Client
+	KlingBypassProxy  *bool
 	Adapters          map[string]adapter.ProviderAdapter
 	EngineConfig      engine.Config
 	GatewayOptions    []gateway.Option
@@ -92,6 +93,7 @@ type Runtime struct {
 
 	cancelHTTPBase context.CancelFunc
 	jobStoreCloser io.Closer
+	klingCloser    io.Closer
 	ledgerCloser   io.Closer
 	bg             backgroundState
 	closeOnce      sync.Once
@@ -227,7 +229,8 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
-		engineCfg.MediaPersister = NewStagingPersister(assetStore, rt.effectivePublicBaseURL, cfg.MediaHTTPClient)
+		engineCfg.MediaPersister = NewStagingPersisterWithOptions(assetStore, rt.effectivePublicBaseURL,
+			cfg.MediaHTTPClient, MediaPersistOptions{KlingBypassProxy: cfg.KlingBypassProxy})
 	}
 
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
@@ -435,6 +438,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 		if bgStarted {
 			if bgDrainErr = r.waitBackground(ctx, bgDone); bgDrainErr != nil {
 				errs = append(errs, bgDrainErr)
+			}
+		}
+		if r.klingCloser != nil {
+			if err := r.klingCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close kling submit journal: %w", err))
 			}
 		}
 		if r.jobStoreCloser != nil {

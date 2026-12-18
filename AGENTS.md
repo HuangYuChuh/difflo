@@ -24,7 +24,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/gateway/`: Asynchronous HTTP REST API (`/v1/media/assets`, `/v1/media/quote`, `/v1/media/jobs`, SSE), and OpenAI image compatibility endpoint.
 - `internal/mcp/`: Dual-mode MCP server (stdio and Streamable HTTP) for `generate_image`, `submit_video_job`, and `get_media_job`.
 - `internal/mcpclient/`: Shared Remote MCP transport, JSON-RPC and SSE decoding, session negotiation, OAuth discovery and encrypted token storage.
-- `internal/adapter/kling/`: Regional read-only Kling OAuth, account capabilities and credit checks. Model validation, multipart encoding and the SQLite submission journal run offline. Generation is not registered with the gateway. Contract samples live in `docs/fixtures/kling/`.
+- `internal/adapter/kling/`: Regional Kling Remote MCP with read-only login by default. Generation requires explicit OAuth consent and verified regional media hosts. Keep the SQLite submit journal with the engine database and use the original account for recovery. Contract samples live in `docs/fixtures/kling/`.
 - `internal/e2e/`: Cross-platform offline deterministic full-stack smoke tests and opt-in `DIFFLO_LIVE_DREAMINA=1` live generation smoke tests.
 - `docs/`: Architecture specification, handoff guide, and sanitized official provider contract fixtures (`docs/fixtures/`).
 

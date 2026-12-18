@@ -8,6 +8,8 @@ import (
 )
 
 var (
+	// ErrSubmitUncertain 表示请求可能已经扣费，客户端不得重新发起生成。
+	ErrSubmitUncertain = errors.New("submission unconfirmed, do not resubmit")
 	// ErrQuotaUnsupported 表示上游官方通道未提供实时余额查询接口（如 LibTV 官方 MCP）。
 	ErrQuotaUnsupported = errors.New("provider does not expose live quota endpoint")
 	// ErrCandidateIneligible 表示当前账号不满足模型灰度权限或最低实时门槛，引擎应零惩罚跳过该候选切换下一账号。
@@ -29,6 +31,7 @@ type UpstreamReceipt struct {
 	Provider      string
 	AccountID     string
 	UpstreamJobID string
+	TaskTraceID   string `json:"task_trace_id,omitempty"`
 	// 提交时已知的上游扣费，零积分也必须明确标记。
 	CreditCost      float64 `json:"credit_cost,omitempty"`
 	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`

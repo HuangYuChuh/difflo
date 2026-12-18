@@ -372,7 +372,9 @@ func (e *Engine) runRecoveredCommittedJob(
 
 			_ = settler.Release()
 			errCode := "reconcile_error"
-			if timedOut {
+			if errors.Is(recErr, adapter.ErrSubmitUncertain) {
+				errCode = "submit_uncertain"
+			} else if timedOut {
 				errCode = "reconcile_timeout"
 			}
 			finishTime := e.now()

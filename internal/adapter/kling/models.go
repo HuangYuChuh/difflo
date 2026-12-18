@@ -43,15 +43,19 @@ type referenceSlot struct {
 	id   string
 }
 
+var generationKinds = map[string]domain.MediaKind{
+	"text_to_image":  domain.MediaImage,
+	"image_to_image": domain.MediaImage,
+	"text_to_video":  domain.MediaVideo,
+	"image_to_video": domain.MediaVideo,
+	"motion_control": domain.MediaVideo,
+	"omni_ref_video": domain.MediaVideo,
+}
+
 // PlanTool 在上传素材前按账号的实时模型参数和素材槽位校验任务。
 func (c ModelCatalog) PlanTool(tool string, spec domain.JobSpec, refs map[string]domain.MediaKind) (ToolPlan, error) {
-	var kind domain.MediaKind
-	switch tool {
-	case "text_to_image", "image_to_image":
-		kind = domain.MediaImage
-	case "text_to_video", "image_to_video", "motion_control", "omni_ref_video":
-		kind = domain.MediaVideo
-	default:
+	kind, ok := generationKinds[tool]
+	if !ok {
 		return ToolPlan{}, errors.New("kling: unsupported generation tool")
 	}
 	if spec.Kind != kind || spec.DurationSec < 0 {

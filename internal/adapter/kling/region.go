@@ -1,9 +1,13 @@
 package kling
 
 import (
+	"context"
 	"errors"
+	"maps"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -14,33 +18,67 @@ import (
 type Region string
 
 const (
-	RegionCN      Region = "cn"
-	RegionGlobal  Region = "global"
-	TokenPrefix          = "kling/oauth/"
-	PendingPrefix        = "kling/oauth_pending/"
-	ReadScopes           = "generation.read account.credit.read"
+	RegionCN         Region = "cn"
+	RegionGlobal     Region = "global"
+	TokenPrefix             = "kling/oauth/"
+	PendingPrefix           = "kling/oauth_pending/"
+	ReadScopes              = "generation.read account.credit.read"
+	GenerationScopes        = ReadScopes + " generation.create"
 )
 
 type Client struct {
-	region Region
-	origin string
-	prefix string
-	store  vault.Vault
-	auth   *mcpclient.OAuthClient
-	mcp    *mcpclient.Client
+	scopes     string
+	region     Region
+	origin     string
+	prefix     string
+	store      vault.Vault
+	auth       *mcpclient.OAuthClient
+	mcp        *mcpclient.Client
+	uploadHTTP *http.Client
 }
 
 // 元数据发现会请求返回的 issuer，在发出请求前也要校验区域。
 type regionalTransport struct {
 	origin string
 	base   http.RoundTripper
+	mu     sync.Mutex
+	next   time.Time
 }
 
-func (t regionalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t *regionalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.User != nil || req.URL.Scheme+"://"+req.URL.Host != t.origin {
 		return nil, errors.New("kling: refused a request outside the selected region")
 	}
+	if req.URL.Path == "/mcp" {
+		if err := t.wait(req.Context()); err != nil {
+			return nil, err
+		}
+	}
 	return t.base.RoundTrip(req)
+}
+
+// 每个账号的请求至少间隔 286 毫秒，握手和重试也计入频率。
+func (t *regionalTransport) wait(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		t.mu.Lock()
+		delay := time.Until(t.next)
+		if delay <= 0 {
+			t.next = time.Now().Add(286 * time.Millisecond)
+			t.mu.Unlock()
+			return nil
+		}
+		t.mu.Unlock()
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (r Region) origin() (string, error) {
@@ -56,6 +94,17 @@ func (r Region) origin() (string, error) {
 
 // 每个区域使用独立凭据和代理设置，禁止把授权请求重定向到其他主机。
 func New(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
+	return newClient(region, store, bypassProxy, ReadScopes)
+}
+
+func NewGenerationClient(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
+	if region != RegionCN {
+		return nil, errors.New("kling: generation is only enabled for cn")
+	}
+	return newClient(region, store, bypassProxy, GenerationScopes)
+}
+
+func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes string) (*Client, error) {
 	origin, err := region.origin()
 	if err != nil {
 		return nil, err
@@ -68,22 +117,35 @@ func New(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
 		direct = *bypassProxy
 	}
 	client := mcpclient.NewHTTPClient(30*time.Second, direct)
-	client.Transport = regionalTransport{origin: origin, base: client.Transport}
+	client.Transport = &regionalTransport{origin: origin, base: client.Transport}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	prefix := TokenPrefix + string(region) + "/"
 	layout := mcpclient.PrefixKeyLayout(prefix, PendingPrefix+string(region)+"/")
-	allowed := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}}
+	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}}
+	allowed := read
+	if scopes == GenerationScopes && region == RegionCN {
+		read["query_tasks"] = struct{}{}
+		allowed = maps.Clone(read)
+		allowed["file_upload"] = struct{}{}
+		for tool := range generationKinds {
+			allowed[tool] = struct{}{}
+		}
+	}
 	return &Client{
+		uploadHTTP: mcpclient.NewSafeMediaHTTPClient(2*time.Minute,
+			func(*url.URL) bool { return direct },
+			func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }),
+		scopes: scopes,
 		region: region,
 		origin: origin,
 		prefix: prefix,
 		store:  store,
 		auth: mcpclient.NewOAuthClient(mcpclient.OAuthConfig{
-			HTTPClient: client, Vault: store, KeyLayout: layout, DefaultScopes: ReadScopes,
+			HTTPClient: client, Vault: store, KeyLayout: layout, DefaultScopes: scopes,
 		}),
 		mcp: mcpclient.NewClient(mcpclient.ClientConfig{
 			Endpoint: origin + "/mcp", HTTPClient: client, HandshakeMode: mcpclient.HandshakeLazyInitialize,
-			AllowedTools: allowed, IdempotentTools: allowed,
+			AllowedTools: allowed, IdempotentTools: read,
 		}),
 	}, nil
 }

@@ -28,6 +28,7 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	browser := fs.Bool("browser", false, "Open browser and receive the callback locally")
 	callback := fs.Bool("callback-stdin", false, "Read the callback URL from stdin")
 	check := fs.Bool("check", false, "Check the saved account and credits")
+	create := fs.Bool("allow-generation", false, "Also request Kling generation permission")
 	if code, ok := parseAuthFlagSet(fs, "kling-login", args, stdout, stderr); !ok {
 		return code
 	}
@@ -59,7 +60,11 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		_, _ = fmt.Fprintln(stderr, scrubSecrets(err.Error()))
 		return 1
 	}
-	client, err := kling.New(site, store, cfg.Providers["kling"].BypassProxy)
+	newClient := kling.New
+	if *create {
+		newClient = kling.NewGenerationClient
+	}
+	client, err := newClient(site, store, cfg.Providers["kling"].BypassProxy)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, scrubSecrets(err.Error()))
 		return 2

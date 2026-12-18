@@ -34,7 +34,7 @@ flowchart TB
     subgraph Adapters["Official Provider Adapters"]
         P1["LibTV (Official Remote MCP, OAuth 2.1)"]
         P2["Dreamina / 即梦 (Official dreamina CLI Sandbox)"]
-        P3["Kling / 可灵 (Official Remote MCP / @klingai/cli)"]
+        P3["Kling / 可灵 (Official Remote MCP)"]
         P4["Vidu (Official vidu-cli, nopeak Queue)"]
         P5["Pay-as-you-go Fallback (KaienAPI / Volcengine Ark / Official API)"]
     end
@@ -136,7 +136,7 @@ Every upstream channel implements a uniform `ProviderAdapter` interface:
 | :--- | :--- | :--- | :--- |
 | P0 | **LibTV** | Remote HTTP MCP (OAuth 2.1 DCR+PKCE) | Per-account encrypted OAuth token bundle |
 | P0 | **Dreamina / 即梦** | Official `dreamina` CLI | Per-account isolated `HOME` / `XDG_CONFIG_HOME` sandbox |
-| P0 | **Kling / 可灵** | Official Remote MCP / `@klingai/cli` | Per-account OAuth token / CLI profile sandbox |
+| P0 | **Kling / 可灵** | [Official Remote MCP](fixtures/kling/README.md) | Encrypted OAuth credentials per region and account, SQLite submission journal |
 | P1 | **Vidu** | Official open-source `vidu-cli` | Per-account `VIDU_TOKEN` + native `nopeak` queue |
 | P0 Fallback | **Pay-as-you-go APIs** | KaienAPI / Volcengine Ark / Official HTTP API | API key pool with rate limits |
 

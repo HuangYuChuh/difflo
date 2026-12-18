@@ -17,6 +17,17 @@ difflo auth kling-login --account studio --region cn --check
 
 `difflo auth list` 只列出凭据名称。用 `difflo auth delete --key kling/oauth/cn/studio` 删除这个账号在本地保存的授权。
 
+## 中国站生成授权
+
+默认登录申请 `generation.read` 和 `account.credit.read`。生成还需要 `generation.create`。可灵授权页会显示应用名称 `Difflo Media`。以下两条命令只登录并核验授权和余额。
+
+```sh
+difflo auth kling-login --account studio --region cn --allow-generation --browser
+difflo auth kling-login --account studio --region cn --allow-generation --check
+```
+
+分步登录时，申请和接收回调的命令都要指定 `--allow-generation`。程序会同时核对首次申请的范围和当前凭据的权限。只读登录和令牌刷新都不能扩大用户同意的范围。`can_generate` 只描述账号授权。网关还会检查区域的媒体域名。
+
 ## 样本内容
 
 | 样本 | 验证范围 |
@@ -33,15 +44,21 @@ difflo auth kling-login --account studio --region cn --check
 
 `query_tasks` 要求字符串 `generationId`，`taskTraceId` 为可选字段。没有验证真实的上传响应、生成回执、终态作品地址和扣费错误。海外站只验证了公开授权元数据。
 
-## 离线验证范围
+## 网关配置和验证范围
 
-可灵客户端只允许查询账号和积分。网关尚未注册可灵生成通道。
+`difflo init` 创建默认关闭的 `kling-example` 账号。账号名要和登录命令一致。中国站使用 `region: cn`，海外站使用 `region: global`。端点按区域固定。启用账号后运行 `difflo quota --sync=true`，把官方返回的可用总积分记入 `monthly_sub`。这个名称是 Difflo 的账本分类，不代表积分的实际有效期。
 
-- `ModelCatalog.PlanTool` 按账号模型清单校验文生图、图生图、文生视频、图生视频、全能参考视频和动作控制的参数名、必填项及素材槽位。参数值的取值范围与实际计费需另行验证。
+网关已注册可灵适配器。两个区域都需要实测媒体域名才能开放生成。目前区域域名清单为空，任务会在申请上传凭据和扣费前结束。默认优先使用有效的无水印作品。账号配置 `prefer_watermark_free: false` 选择普通作品。
+
+文字任务按媒体类型选择工具。有图片时使用图生图或图生视频，有视频参考时选择全能参考视频，指定动作方向时选择动作控制。`extra.kling_tool` 可显式指定下列六种工具之一。素材仅接受已存入 Difflo 的 `reference_ids`。
+
+- `ModelCatalog.PlanTool` 按账号模型清单校验 `text_to_image`、`image_to_image`、`text_to_video`、`image_to_video`、`omni_ref_video` 和 `motion_control` 的参数名、必填项及素材槽位。参数值的取值范围与实际计费需另行验证。
 - `BuildUploadForm` 按 `ticket`、`file` 的顺序组装表单并计算正文长度。它不会申请上传凭据或发送文件。
 - `SubmitJournal` 在 SQLite 中以请求标识的 SHA-256 摘要防止重复提交。同一请求只有一个写入者，收到任务编号后只能由原区域的原账号查回。没有回执时保留记录并阻止重发。只有确认未建单的同步拒绝才能释放正在提交的记录。使用 `:memory:` 时记录仅在当前进程内有效。
 
-本地测试覆盖并发抢占、写入后进程退出、回执迟到和费用未知等情况。线上调用仍需核实实际上传和作品域名、扣费字段以及明确未建单的错误类型。
+当提交结果未知时，事件流和 REST 返回 `submit_uncertain`、`retryable=false`。保留原幂等键，核实原账号的任务和扣费。换键提交会被视作新任务。重启恢复测试覆盖 SQLite 写入后中断、原任务查回和重复请求。
+
+充足余额并不保证单次任务所需积分。只有可灵明确返回 `TASK.PointNotEnough` 且没有受理或扣费信号时，网关才允许尝试下一个账号。该拒绝条件取自官方客户端的错误约定，尚未用真实扣费请求验证。
 
 ## 验证
 

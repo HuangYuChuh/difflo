@@ -215,7 +215,7 @@ Implemented in [`internal/mcp/tools.go`](internal/mcp/tools.go):
 
 - [Architecture Specification (`docs/architecture.md`)](docs/architecture.md) — System topology, unified protocol contracts, two-phase state machine, shadow credit ledger, and provider adapter matrix.
 - [Repository Guardrails (`AGENTS.md`)](AGENTS.md) — Non-negotiable architectural rules (no web scraping, no double credit deduction, secret hygiene, pure deterministic routing).
-- [Official Provider Contract Fixtures (`docs/fixtures/`)](docs/fixtures/) — Verified upstream integration notes for [LibTV Official Remote MCP](docs/fixtures/libtv/README.md) and [Dreamina Official CLI](docs/fixtures/dreamina/README.md).
+- [Official Provider Contract Fixtures (`docs/fixtures/`)](docs/fixtures/) — Integration notes for [Kling Official Remote MCP](docs/fixtures/kling/README.md), [LibTV Official Remote MCP](docs/fixtures/libtv/README.md) and [Dreamina Official CLI](docs/fixtures/dreamina/README.md).
 - [LLM Context Index (`llms.txt`)](llms.txt) — Structured machine-readable overview for AI coding assistants and generative search engines.
 
 ## Contributing & License

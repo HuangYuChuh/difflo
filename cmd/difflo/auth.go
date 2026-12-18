@@ -284,7 +284,7 @@ func firstNonEmptyAuth(vals ...string) string {
 
 func printAuthUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "Usage:")
-	_, _ = fmt.Fprintln(w, "  difflo auth kling-login --account <id> [--region cn|global] [--browser | --callback-stdin | --check] [--config path] [--data-dir dir]")
+	_, _ = fmt.Fprintln(w, "  difflo auth kling-login --account <id> [--region cn|global] [--allow-generation] [--browser | --callback-stdin | --check] [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth set-key --key <vault_key> [--value-env ENV | --stdin] [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth list [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth delete --key <vault_key> [--config path] [--data-dir dir]")

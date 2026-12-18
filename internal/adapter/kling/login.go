@@ -25,7 +25,7 @@ func (c *Client) checkMetadata(m mcpclient.AuthServerMetadata) error {
 		m.Resource != c.mcp.Endpoint() || !slices.Contains(m.CodeChallengeMethodsSupported, "S256") {
 		return errors.New("kling: unexpected OAuth server, resource or PKCE method")
 	}
-	for _, scope := range strings.Fields(ReadScopes) {
+	for _, scope := range strings.Fields(c.scopes) {
 		if !slices.Contains(m.ScopesSupported, scope) {
 			return fmt.Errorf("kling: required scope %s is unavailable", scope)
 		}
@@ -33,7 +33,7 @@ func (c *Client) checkMetadata(m mcpclient.AuthServerMetadata) error {
 	return nil
 }
 
-// BeginLogin 仅申请读取模型和积分所需权限，授权码校验参数只写入加密凭据库。
+// BeginLogin 默认只申请查询权限。生成权限须由登录者显式选择。
 func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (string, error) {
 	if err := validateAccount(account); err != nil {
 		return "", err
@@ -48,8 +48,12 @@ func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (stri
 	if err := c.checkMetadata(meta); err != nil {
 		return "", err
 	}
+	clientName := "Difflo Read Only"
+	if c.scopes == GenerationScopes {
+		clientName = "Difflo Media"
+	}
 	client, err := c.auth.RegisterClient(ctx, meta.RegistrationEndpoint, mcpclient.DCRRequest{
-		ClientName: "Difflo Read Only", RedirectURIs: []string{redirect}, Scope: ReadScopes,
+		ClientName: clientName, RedirectURIs: []string{redirect}, Scope: c.scopes,
 	})
 	if err != nil {
 		return "", err
@@ -59,11 +63,12 @@ func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (stri
 		return "", err
 	}
 	state := rand.Text()
-	link, err := mcpclient.BuildAuthorizeURL(meta, client.ClientID, redirect, state, ReadScopes, pkce)
+	link, err := mcpclient.BuildAuthorizeURL(meta, client.ClientID, redirect, state, c.scopes, pkce)
 	if err != nil {
 		return "", err
 	}
 	pending := mcpclient.PendingSession{
+		Scope:     c.scopes,
 		AccountID: account, Endpoint: c.mcp.Endpoint(), TokenEndpoint: meta.TokenEndpoint,
 		Resource: meta.Resource, RedirectURI: redirect, ClientID: client.ClientID,
 		ClientSecret: client.ClientSecret, State: state, Verifier: pkce.Verifier, CreatedAt: time.Now().UTC(),
@@ -95,6 +100,9 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 		p.TokenEndpoint != c.origin+"/auth/token" || p.Verifier.IsEmpty() || p.ClientID == "" || !validRedirect(p.RedirectURI) {
 		return Report{}, errors.New("kling: invalid pending login")
 	}
+	if p.Scope != c.scopes && !(p.Scope == "" && c.scopes == ReadScopes) {
+		return Report{}, errors.New("kling: login scope mismatch, use the same login flags")
+	}
 	if age := time.Since(p.CreatedAt); age < 0 || age >= LoginTimeout {
 		return Report{}, errors.Join(errors.New("kling: login expired"), c.auth.DeletePendingSession(account))
 	}
@@ -119,15 +127,38 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	if err != nil {
 		return Report{}, errors.New("kling: OAuth code exchange failed, restart login")
 	}
+	// RFC 6749 允许在授予范围与请求一致时省略 scope。
+	if token.Scope == "" {
+		token.Scope = c.scopes
+	}
+	if !hasScopes(token.Scope, c.scopes) {
+		return Report{}, errors.New("kling: required permissions were not granted")
+	}
 	report, subject, err := c.inspect(ctx, account, token.AccessToken)
 	if err != nil {
 		return Report{}, err
 	}
 	token.Subject = vault.NewSecretString(subject)
+	token.RequestedScope = c.scopes
 	if err := c.saveLogin(account, token); err != nil {
 		return Report{}, err
 	}
+	report.CanGenerate = c.canGenerate(token)
 	return report, nil
+}
+
+func (c *Client) canGenerate(token mcpclient.TokenBundle) bool {
+	return c.region == RegionCN && hasScopes(token.RequestedScope, GenerationScopes) && hasScopes(token.Scope, GenerationScopes)
+}
+
+func hasScopes(granted, required string) bool {
+	have := strings.Fields(granted)
+	for _, s := range strings.Fields(required) {
+		if !slices.Contains(have, s) {
+			return false
+		}
+	}
+	return true
 }
 
 // 任务通过本地账号名查回原凭据。重新登录不能将旧任务转交给另一位用户。

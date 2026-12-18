@@ -90,13 +90,13 @@ func TestDiffloInitGeneratesConfigAndMasterKeyWithOverwriteProtection(t *testing
 	if loaded.ListenAddr != "127.0.0.1:3426" || loaded.DataDir != defaultDir || loaded.AssetRetentionHours != 0 || loaded.AssetMaxTotalMB != 0 {
 		t.Fatalf("unexpected loaded defaults: %+v", loaded)
 	}
-	for _, prov := range []string{"dreamina", "libtv", "payg"} {
+	for _, prov := range []string{"dreamina", "kling", "libtv", "payg"} {
 		if _, ok := loaded.Providers[prov]; !ok {
 			t.Fatalf("expected provider %q in generated difflo.json", prov)
 		}
 	}
-	if len(loaded.ResolvedAccounts()) != 3 {
-		t.Fatalf("expected 3 example accounts, got %d", len(loaded.ResolvedAccounts()))
+	if len(loaded.ResolvedAccounts()) != 4 {
+		t.Fatalf("expected 4 example accounts, got %d", len(loaded.ResolvedAccounts()))
 	}
 
 	// Mutate difflo.json slightly and verify second `difflo init` without --force fails without overwriting.
@@ -157,7 +157,7 @@ func TestAutoDiscoverDefaultConfigForDoctorQuotaAndAuth(t *testing.T) {
 
 	defaultDir := filepath.Join(fakeHome, ".difflo")
 
-	// `difflo doctor` without --config or --data-dir auto-discovers ~/.difflo/difflo.json (sqlite + 3 adapters + 3 accounts) and never leaks api_token.
+	// 验证默认配置能自动发现全部示例账号，且不泄漏令牌。
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(context.Background(), []string{"doctor"}, strings.NewReader(""), &stdout, &stderr, serveHooks{}); code != 0 {
@@ -171,10 +171,10 @@ func TestAutoDiscoverDefaultConfigForDoctorQuotaAndAuth(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
 		t.Fatalf("decode doctor JSON: %v\nraw=%s", err, stdout.String())
 	}
-	if !doc.Ready || doc.LedgerBackend != app.LedgerBackendSQLite || doc.DataDir != defaultDir || doc.AccountCount != 3 || doc.AdapterCount != 3 {
-		t.Fatalf("expected auto-discovered sqlite doctor report with 3 adapters & 3 accounts, got %+v", doc)
+	if !doc.Ready || doc.LedgerBackend != app.LedgerBackendSQLite || doc.DataDir != defaultDir || doc.AccountCount != 4 || doc.AdapterCount != 4 {
+		t.Fatalf("expected auto-discovered sqlite doctor report with 4 adapters & 4 accounts, got %+v", doc)
 	}
-	if !slices.Equal(doc.Adapters, []string{"dreamina", "libtv", "payg"}) {
+	if !slices.Equal(doc.Adapters, []string{"dreamina", "kling", "libtv", "payg"}) {
 		t.Fatalf("unexpected adapters in doctor report: %v", doc.Adapters)
 	}
 
@@ -188,8 +188,8 @@ func TestAutoDiscoverDefaultConfigForDoctorQuotaAndAuth(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &quota); err != nil {
 		t.Fatalf("decode quota JSON: %v\nraw=%s", err, stdout.String())
 	}
-	if quota.LedgerBackend != app.LedgerBackendSQLite || len(quota.Accounts) != 3 {
-		t.Fatalf("expected sqlite quota report with 3 accounts, got %+v", quota)
+	if quota.LedgerBackend != app.LedgerBackendSQLite || len(quota.Accounts) != 4 {
+		t.Fatalf("expected sqlite quota report with 4 accounts, got %+v", quota)
 	}
 
 	// `difflo auth list` without --config or --data-dir also resolves via auto-discovered difflo.json.

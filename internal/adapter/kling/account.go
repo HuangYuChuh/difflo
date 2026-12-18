@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 // Report 只向命令行返回账号摘要，不暴露上游用户编号和凭据。
 type Report struct {
+	CanGenerate      bool                  `json:"can_generate"`
 	Region           Region                `json:"region"`
 	Account          string                `json:"account"`
 	MembershipType   string                `json:"membership_type"`
@@ -108,28 +110,54 @@ func (c *Client) duplicateLogins(account, subject string) ([]string, error) {
 	return duplicates, nil
 }
 
-// Check 使用已加密保存的授权，只查询原区域的账号和积分。
-func (c *Client) Check(ctx context.Context, account string) (Report, error) {
+func (c *Client) access(ctx context.Context, account string) (mcpclient.TokenBundle, error) {
+	return c.accessFor(ctx, account, c.scopes)
+}
+
+func (c *Client) accessFor(ctx context.Context, account string, required string) (mcpclient.TokenBundle, error) {
 	if err := validateAccount(account); err != nil {
-		return Report{}, err
+		return mcpclient.TokenBundle{}, err
 	}
 	bundle, err := c.auth.LoadTokenBundle(account)
 	if err != nil {
-		return Report{}, err
+		return mcpclient.TokenBundle{}, err
 	}
 	if bundle.Resource != c.mcp.Endpoint() || bundle.TokenEndpoint != c.origin+"/auth/token" || bundle.Subject.IsEmpty() {
-		return Report{}, errors.New("kling: account does not match the OAuth region")
+		return mcpclient.TokenBundle{}, errors.New("kling: account does not match the OAuth region")
 	}
-	token, err := c.auth.ValidAccessToken(ctx, account)
+	if _, err := c.auth.ValidAccessToken(ctx, account); err != nil {
+		return mcpclient.TokenBundle{}, err
+	}
+	current, err := c.auth.LoadTokenBundle(account)
+	if err != nil {
+		return mcpclient.TokenBundle{}, err
+	}
+	if current.Subject.Expose() != bundle.Subject.Expose() || current.Resource != bundle.Resource ||
+		current.TokenEndpoint != bundle.TokenEndpoint {
+		return mcpclient.TokenBundle{}, errors.New("kling: saved identity or region changed")
+	}
+	if required == GenerationScopes && (c.scopes != GenerationScopes || !c.canGenerate(current)) {
+		return mcpclient.TokenBundle{}, errors.New("kling: log in with --allow-generation")
+	}
+	if current.Scope != "" && !hasScopes(current.Scope, required) {
+		return mcpclient.TokenBundle{}, errors.New("kling: missing required OAuth permissions")
+	}
+	return current, nil
+}
+
+// Check 使用已加密保存的授权，只查询原区域的账号和积分。
+func (c *Client) Check(ctx context.Context, account string) (Report, error) {
+	bundle, err := c.access(ctx, account)
 	if err != nil {
 		return Report{}, err
 	}
-	report, subject, err := c.inspect(ctx, account, token)
+	report, subject, err := c.inspect(ctx, account, bundle.AccessToken)
 	if err != nil {
 		return Report{}, err
 	}
 	if bundle.Subject.Expose() != subject {
 		return Report{}, errors.New("kling: signed-in account changed")
 	}
+	report.CanGenerate = c.canGenerate(bundle)
 	return report, nil
 }

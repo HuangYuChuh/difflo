@@ -42,7 +42,7 @@
    - Capture real command output, auth isolation behavior, and error JSON from:
      - **LibTV** official Remote HTTP MCP (OAuth 2.1 DCR+PKCE; reference MuseFlow's `app/integration/ai_providers/libtv/`).
      - **Dreamina / 即梦** official `dreamina` CLI.
-     - **Kling / 可灵** official Remote MCP / `@klingai/cli` (or **Vidu** `shengshu-ai/vidu-cli`).
+     - **Kling / 可灵** uses [official Remote MCP](fixtures/kling/README.md). Verify upload and result hosts for each region before enabling generation.
 3. **Implement Phase 1 Core Engine**:
    - `internal/engine`: Two-phase async job state machine (`Preparing` retryable across accounts vs `Committed` account-affine polling & timeout reconciliation, preventing double credit deductions).
    - `internal/ledger`: SQLite-backed shadow credit ledger + concurrency slot locks + cooldown circuit breaker.

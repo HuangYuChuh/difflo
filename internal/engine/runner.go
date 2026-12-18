@@ -465,7 +465,9 @@ func (e *Engine) reconcileOnSameAccount(
 		if recErr != nil {
 			_ = settler.Release()
 			errCode := "reconcile_error"
-			if errors.Is(recErr, context.DeadlineExceeded) || errors.Is(reconcileCtx.Err(), context.DeadlineExceeded) {
+			if errors.Is(recErr, adapter.ErrSubmitUncertain) || errors.Is(triggerErr, adapter.ErrSubmitUncertain) {
+				errCode = "submit_uncertain"
+			} else if errors.Is(recErr, context.DeadlineExceeded) || errors.Is(reconcileCtx.Err(), context.DeadlineExceeded) {
 				errCode = "reconcile_timeout"
 			}
 			msg := fmt.Sprintf("reconcile on account %q failed: %v", accountID, recErr)
