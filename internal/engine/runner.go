@@ -238,7 +238,7 @@ func (e *Engine) tryPrepareCandidate(
 func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand preparedCandidate) (rejectedBeforeCommit bool, rejectErr error) {
 	keepReservationForRecovery := false
 	defer func() {
-		if !keepReservationForRecovery {
+		if !keepReservationForRecovery && !entry.retryQuery {
 			_ = cand.settler.Release()
 		}
 	}()
@@ -383,6 +383,10 @@ func (e *Engine) pollLoop(
 		}
 
 		if pollErr != nil {
+			if _, resumable := adp.(adapter.ReceiptRestorer); resumable {
+				e.deferPoll(entry, pollErr)
+				return true
+			}
 			entry.updateAttemptStage(attemptIdx, string(domain.PhaseReconciling), settler.res.ID, e.now())
 			entry.transitionPhase(domain.PhaseReconciling, e.now())
 			_ = e.persistJob(entry)
@@ -393,6 +397,9 @@ func (e *Engine) pollLoop(
 			return false
 		}
 
+		if status.CreditCostKnown {
+			settler.markSubmitted(status.CreditCost, true)
+		}
 		if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseRunning, status.Progress, e.now()) {
 			_ = e.persistJob(entry)
 		}
@@ -414,6 +421,10 @@ func (e *Engine) pollLoop(
 				}
 				_ = settler.Release()
 				return false
+			}
+			if _, resumable := adp.(adapter.ReceiptRestorer); resumable {
+				e.pauseQuery(entry, "query_pending", "upstream task still pending after polling window")
+				return true
 			}
 			entry.updateAttemptStage(attemptIdx, string(domain.PhaseReconciling), settler.res.ID, e.now())
 			entry.transitionPhase(domain.PhaseReconciling, e.now())
@@ -445,6 +456,14 @@ func (e *Engine) reconcileOnSameAccount(
 		}
 		_ = settler.Release()
 		return false
+	}
+
+	if restorer, ok := adp.(adapter.ReceiptRestorer); ok {
+		r, err := e.restoreReceipt(jobCtx, entry, attemptIdx, restorer, settler, nil)
+		if err != nil {
+			return entry.retryQuery
+		}
+		return e.pollLoop(jobCtx, entry, attemptIdx, attemptStartedAt, adp, r, settler)
 	}
 
 	reconcileCtx, reconcileCancel := context.WithTimeout(jobCtx, e.cfg.ReconcileTimeout)
@@ -485,7 +504,7 @@ func (e *Engine) reconcileOnSameAccount(
 			return false
 		}
 
-		if status.Phase == domain.PhaseCommitted || status.Phase == domain.PhaseRunning {
+		if status.Phase == domain.PhaseQueued || status.Phase == domain.PhaseCommitted || status.Phase == domain.PhaseRunning {
 			settler.markSubmitted(status.CreditCost, status.CreditCostKnown)
 		}
 		if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseReconciling, status.Progress, e.now()) {
@@ -536,13 +555,24 @@ func (e *Engine) settleIfTerminal(
 ) bool {
 	switch status.Phase {
 	case domain.PhaseSucceeded:
+		job := entry.snapshot()
+		_, resumable := e.adapters[job.Provider].(adapter.ReceiptRestorer)
+		resumable = resumable && job.Receipt != nil
 		actualCost := settler.res.Estimated
 		if status.CreditCostKnown && isFiniteNonNegative(status.CreditCost) {
 			actualCost = status.CreditCost
 		} else if isFinitePositive(status.CreditCost) {
 			actualCost = status.CreditCost
 		}
-		if err := settler.Commit(actualCost); err != nil {
+		known := !resumable || job.Receipt.CreditCostKnown || status.CreditCostKnown || isFinitePositive(status.CreditCost)
+		if !known {
+			actualCost = 0
+		}
+		if err := settler.commit(actualCost, known); err != nil {
+			if resumable {
+				e.pauseQuery(entry, "settlement_pending", "unable to settle original reservation")
+				return true
+			}
 			entry.finishFailed(attemptIdx, "ledger_commit_error", fmt.Sprintf("commit reservation %q failed: %v", settler.res.ID, err), status.Progress, e.now())
 			_ = e.persistJob(entry)
 			return true
@@ -553,6 +583,10 @@ func (e *Engine) settleIfTerminal(
 			persisted, pErr := e.cfg.MediaPersister(persistCtx, mediaURLs)
 			cancel()
 			if pErr != nil {
+				if resumable {
+					e.pauseQuery(entry, "media_pending", "media download pending, retrying original task")
+					return true
+				}
 				finishTime := e.now()
 				e.recordHealthOutcome(entry.id(), settler.res.AccountID, true, finishTime.Sub(attemptStartedAt))
 				entry.finishFailed(attemptIdx, "media_persist_failed", fmt.Sprintf("persist generated media failed: %v", pErr), status.Progress, finishTime)

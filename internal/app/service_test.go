@@ -36,6 +36,21 @@ func TestKlingReconcileNeverSuggestsResubmission(t *testing.T) {
 	}
 }
 
+func TestRecoveryReasonVisibleWithoutInvitingResubmission(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"authorization_pending", "identity_pending", "query_pending", "media_pending", "receipt_pending", "settlement_pending"} {
+		job := engine.Job{Provider: "kling", Phase: domain.PhaseReconciling, ErrorCode: code}
+		event := engine.Event{Provider: job.Provider, Phase: job.Phase, ErrorCode: code}
+		rest := jobToRecord(job)
+		stream := eventToJobEvent(1, job.Spec, event)
+		for _, issue := range []*gateway.JobError{rest.Error, stream.Error} {
+			if issue == nil || issue.Code != code || issue.Retryable {
+				t.Fatal("等待原任务恢复时应说明原因并禁止重发", code)
+			}
+		}
+	}
+}
+
 func (a memPipeAddr) Network() string { return "pipe" }
 func (a memPipeAddr) String() string  { return string(a) }
 

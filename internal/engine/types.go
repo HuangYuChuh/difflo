@@ -35,6 +35,8 @@ const (
 
 // Config 定义状态机超时、轮询间隔、租约与时钟等运行参数。
 type Config struct {
+	// JournalProviders 即使配置暂时缺失也须保留原任务，等待恢复提交日志。
+	JournalProviders     map[string]bool
 	LeaseTTL             time.Duration
 	PrepareTimeout       time.Duration
 	PollInterval         time.Duration

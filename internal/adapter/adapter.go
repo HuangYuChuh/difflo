@@ -8,6 +8,9 @@ import (
 )
 
 var (
+	ErrOriginalLoginRequired = errors.New("original account authorization required")
+	ErrReceiptIdentity       = errors.New("original receipt identity could not be verified")
+
 	// ErrSubmitUncertain 表示请求可能已经扣费，客户端不得重新发起生成。
 	ErrSubmitUncertain = errors.New("submission unconfirmed, do not resubmit")
 	// ErrQuotaUnsupported 表示上游官方通道未提供实时余额查询接口（如 LibTV 官方 MCP）。
@@ -31,10 +34,16 @@ type UpstreamReceipt struct {
 	Provider      string
 	AccountID     string
 	UpstreamJobID string
+	BindingID     string `json:"binding_id,omitempty"`
 	TaskTraceID   string `json:"task_trace_id,omitempty"`
 	// 提交时已知的上游扣费，零积分也必须明确标记。
 	CreditCost      float64 `json:"credit_cost,omitempty"`
 	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`
+}
+
+// ReceiptRestorer 从本地提交日志核对或补齐回执。恢复过程中禁止重新提交。
+type ReceiptRestorer interface {
+	RestoreReceipt(ctx context.Context, accountID, key string, saved *UpstreamReceipt) (UpstreamReceipt, error)
 }
 
 // UpstreamStatus 描述上游任务状态与产出的媒体地址。

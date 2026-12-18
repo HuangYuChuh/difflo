@@ -20,6 +20,7 @@ const sqliteBusyTimeoutMS = 5000
 const sqliteSchemaDDL = `
 CREATE TABLE IF NOT EXISTS accounts (
 	id TEXT PRIMARY KEY,
+	binding_id TEXT NOT NULL DEFAULT '',
 	provider TEXT NOT NULL,
 	alias TEXT NOT NULL,
 	channel TEXT NOT NULL,
@@ -61,6 +62,8 @@ CREATE TABLE IF NOT EXISTS reservations (
 	pre_deducted REAL NOT NULL,
 	submitted INTEGER NOT NULL DEFAULT 0,
 	upstream_deducted REAL NOT NULL DEFAULT 0,
+	charge_pending INTEGER NOT NULL DEFAULT 0,
+	observed_debit REAL NOT NULL DEFAULT 0,
 	actual_cost REAL,
 	status TEXT NOT NULL,
 	reserved_at_sec INTEGER NOT NULL,
@@ -188,6 +191,11 @@ func (l *SQLiteLedger) ensureIncrementalColumns(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if !accCols["binding_id"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN binding_id TEXT NOT NULL DEFAULT ''"); err != nil {
+				return fmt.Errorf("ledger: migrate accounts.binding_id: %w", err)
+			}
+		}
 		if !accCols["health_samples"] {
 			if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN health_samples INTEGER NOT NULL DEFAULT 0;"); err != nil {
 				return fmt.Errorf("ledger: migrate accounts.health_samples column: %w", err)
@@ -220,6 +228,18 @@ func (l *SQLiteLedger) ensureIncrementalColumns(ctx context.Context) error {
 		if !resCols["upstream_deducted"] {
 			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN upstream_deducted REAL NOT NULL DEFAULT 0;"); err != nil {
 				return fmt.Errorf("ledger: migrate reservations.upstream_deducted column: %w", err)
+			}
+		}
+		if !resCols["charge_pending"] {
+			if _, err := conn.ExecContext(ctx, `
+				ALTER TABLE reservations ADD COLUMN charge_pending INTEGER NOT NULL DEFAULT 0;
+				UPDATE reservations SET pre_deducted = 0 WHERE submitted != 0`); err != nil {
+				return fmt.Errorf("ledger: separate submitted charges: %w", err)
+			}
+		}
+		if !resCols["observed_debit"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN observed_debit REAL NOT NULL DEFAULT 0"); err != nil {
+				return fmt.Errorf("ledger: migrate reservations.observed_debit: %w", err)
 			}
 		}
 		return nil

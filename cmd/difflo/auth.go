@@ -101,7 +101,7 @@ func runAuthSetKey(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		return 2
 	}
 	if strings.HasPrefix(cleanKey, libtvPendingKeyPrefix) || strings.HasPrefix(cleanKey, kling.PendingPrefix) ||
-		strings.HasPrefix(cleanKey, kling.TokenPrefix) {
+		strings.HasPrefix(cleanKey, kling.TokenPrefix) || strings.HasPrefix(cleanKey, kling.BindingPrefix) {
 		_, _ = fmt.Fprintln(stderr, "difflo auth set-key: key prefix is reserved for internal oauth state")
 		return 2
 	}
@@ -179,10 +179,14 @@ func runAuthList(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "difflo auth list error: %s\n", scrubSecrets(err.Error()))
 		return 1
 	}
-	rawKeys := fv.List()
+	rawKeys, err := fv.Keys()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo auth list error: %s\n", scrubSecrets(err.Error()))
+		return 1
+	}
 	keys := make([]string, 0, len(rawKeys))
 	for _, k := range rawKeys {
-		if strings.HasPrefix(k, libtvPendingKeyPrefix) || strings.HasPrefix(k, kling.PendingPrefix) {
+		if strings.HasPrefix(k, libtvPendingKeyPrefix) || strings.HasPrefix(k, kling.PendingPrefix) || strings.HasPrefix(k, kling.BindingPrefix) {
 			continue
 		}
 		keys = append(keys, k)
@@ -209,7 +213,11 @@ func runAuthDelete(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "difflo auth delete error: %s\n", scrubSecrets(err.Error()))
 		return 1
 	}
-	if err := fv.Delete(cleanKey); err != nil {
+	if strings.HasPrefix(cleanKey, kling.BindingPrefix) {
+		_, _ = fmt.Fprintln(stderr, "difflo auth delete: account bindings are preserved for task recovery")
+		return 2
+	}
+	if err := kling.DeleteCredential(fv, cleanKey); err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo auth delete error: %s\n", scrubSecrets(err.Error()))
 		return 1
 	}

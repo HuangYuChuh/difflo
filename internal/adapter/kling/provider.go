@@ -57,6 +57,10 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 		if err != nil {
 			return nil, err
 		}
+		client.binding, err = client.accountBinding(account)
+		if err != nil {
+			return nil, err
+		}
 		p.accounts[account] = accountClient{
 			Client:        client,
 			watermarkFree: a.PreferWatermarkFree == nil || *a.PreferWatermarkFree,
@@ -73,6 +77,15 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 func (p *Provider) Name() string                { return ProviderName }
 func (p *Provider) Channel() domain.ChannelKind { return domain.ChannelOfficialMCP }
 func (p *Provider) Close() error                { return p.journal.Close() }
+
+// BindingID 在同一区域内按真实身份合并账号。无授权的名称不参与身份合并。
+func (p *Provider) BindingID(account string) string {
+	c := p.accounts[account]
+	if c.binding == "" {
+		return string(c.region) + ":unbound:" + account
+	}
+	return string(c.region) + ":" + c.binding
+}
 
 func (p *Provider) Capabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{

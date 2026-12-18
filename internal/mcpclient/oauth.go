@@ -392,7 +392,12 @@ func (c *OAuthClient) ExchangeCodeWithResource(
 
 // SaveTokenBundle 按 KeyLayout.TokenKey 将 TokenBundle 以 AES-256-GCM 加密写入 Vault。
 func (c *OAuthClient) SaveTokenBundle(accountID string, bundle TokenBundle) error {
-	if c.vault == nil {
+	return c.SaveTokenTo(c.vault, accountID, bundle)
+}
+
+// SaveTokenTo 允许账号绑定和凭据在同一个 Vault 事务中写入。
+func (c *OAuthClient) SaveTokenTo(store vault.Vault, accountID string, bundle TokenBundle) error {
+	if store == nil {
 		return ErrMissingVault
 	}
 	key, err := c.resolveTokenKey(accountID)
@@ -417,19 +422,23 @@ func (c *OAuthClient) SaveTokenBundle(accountID string, bundle TokenBundle) erro
 		return fmt.Errorf("mcpclient oauth: encode token bundle: %s", vault.Redact(err.Error()))
 	}
 	defer clear(raw)
-	return c.vault.Set(key, vault.NewSecretString(string(raw)))
+	return store.Set(key, vault.NewSecretString(string(raw)))
 }
 
 // LoadTokenBundle 按 KeyLayout.TokenKey 从 Vault 读取并认证解密账号的 TokenBundle。
 func (c *OAuthClient) LoadTokenBundle(accountID string) (TokenBundle, error) {
-	if c.vault == nil {
+	return c.LoadTokenFrom(c.vault, accountID)
+}
+
+func (c *OAuthClient) LoadTokenFrom(store vault.Vault, accountID string) (TokenBundle, error) {
+	if store == nil {
 		return TokenBundle{}, ErrMissingVault
 	}
 	key, err := c.resolveTokenKey(accountID)
 	if err != nil {
 		return TokenBundle{}, err
 	}
-	secret, err := c.vault.Get(key)
+	secret, err := store.Get(key)
 	if err != nil {
 		if errors.Is(err, vault.ErrSecretNotFound) {
 			return TokenBundle{}, fmt.Errorf("%w: %s", ErrTokenMissing, accountID)
@@ -583,10 +592,24 @@ func (c *OAuthClient) ValidAccessToken(ctx context.Context, accountID string) (v
 	refreshed.Resource = bundle.Resource
 	refreshed.Subject = bundle.Subject
 	refreshed.RequestedScope = bundle.RequestedScope
-	if err := c.SaveTokenBundle(accountID, refreshed); err != nil {
+	if err := c.saveRefresh(accountID, bundle, refreshed); err != nil {
 		return vault.SecretString{}, err
 	}
 	return refreshed.AccessToken, nil
+}
+
+// 网络请求完成时凭据可能已删除或更换，不能用旧授权覆盖新登录。
+func (c *OAuthClient) saveRefresh(accountID string, old, refreshed TokenBundle) error {
+	return c.vault.Update(func(tx vault.Vault) error {
+		current, err := c.LoadTokenFrom(tx, accountID)
+		if err != nil {
+			return err
+		}
+		if current != old {
+			return errors.New("mcpclient oauth: login changed during refresh")
+		}
+		return c.SaveTokenTo(tx, accountID, refreshed)
+	})
 }
 
 func (c *OAuthClient) resolveTokenKey(accountID string) (string, error) {

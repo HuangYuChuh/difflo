@@ -17,6 +17,10 @@ difflo auth kling-login --account studio --region cn --check
 
 `difflo auth list` 只列出凭据名称。用 `difflo auth delete --key kling/oauth/cn/studio` 删除这个账号在本地保存的授权。
 
+删除授权会保留加密的身份绑定。原用户可用原名再次登录，其他用户须使用新名称。提交日志、回执和账本通过由主密钥派生的身份摘要核对原用户。更换主密钥会改变摘要。请将原主密钥、凭据库与任务数据库配套保管。
+
+同一区域的同一用户只启用一个本地账号。首次启动按配置顺序选择，重启优先沿用仍启用的原账号。首次绑定新账号后重启服务以重新核对别名。中国站与海外站分别记账。
+
 ## 中国站生成授权
 
 默认登录申请 `generation.read` 和 `account.credit.read`。生成还需要 `generation.create`。可灵授权页会显示应用名称 `Difflo Media`。以下两条命令只登录并核验授权和余额。
@@ -27,6 +31,22 @@ difflo auth kling-login --account studio --region cn --allow-generation --check
 ```
 
 分步登录时，申请和接收回调的命令都要指定 `--allow-generation`。程序会同时核对首次申请的范围和当前凭据的权限。只读登录和令牌刷新都不能扩大用户同意的范围。`can_generate` 只描述账号授权。网关还会检查区域的媒体域名。
+
+## 查账与恢复
+
+同一份本地 SQLite 任务库由一个 `serve` 或 `mcp` 进程执行。另一个服务须等原服务退出。`doctor` 和 `quota --sync=false` 只读取任务之外的配置与余额。`quota --sync=true` 通过变更序号和账号身份核对后写入余额，遇到过期快照会返回 `skipped_stale`。
+
+预占可以退回。取消或租约过期只释放名额和预占，已确认的扣款保留。提交与查账重叠时，账本用余额下降抵扣当时在途任务的费用，同一笔下降只计算一次。若同时存在站外消费，余额归属无法从总数确定。`known_exact=false` 表示仍需查账。明确的零积分和未知费用分开记录。
+
+服务启动时先在本地恢复原回执。可灵排队中的视频使用正常视频查询时限，默认 15 分钟。查询、结算或下载中断时，任务进入 `reconciling`，每 30 秒尝试恢复原任务。下载失败会重新查询作品地址，账本按同一个预约结算一次。
+
+| 状态码 | 后续动作 |
+| --- | --- |
+| `authorization_pending` | 为原区域和原账号重新授权，服务会重新读取授权 |
+| `identity_pending` | 核实原身份。缺少身份摘要的旧回执仍保留费用，程序不会猜测原用户 |
+| `adapter_pending` | 恢复原渠道配置并重启服务 |
+| `receipt_pending`、`settlement_pending` | 核实提交日志、任务库及账本是否可用 |
+| `query_pending`、`media_pending` | 等待服务重新查询原任务或取回作品 |
 
 ## 样本内容
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 
 // BuildOptions 允许 CLI 覆盖配置文件中的监听地址、数据目录或数据库路径。
 type BuildOptions struct {
+	InspectOnly     bool
 	Addr            string
 	APIToken        string
 	PublicBaseURL   string
@@ -59,8 +61,9 @@ type conditionalAccountUpserter interface {
 	UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error)
 }
 
-type activeHoldInspector interface {
-	ActivePreDeducted(ctx context.Context) (map[string]map[domain.BucketKind]float64, error)
+type accountRegistrar interface {
+	conditionalAccountUpserter
+	ConfigureAccount(ctx context.Context, state domain.AccountState, epoch uint64) (bool, error)
 }
 
 // BuildFromConfig 基于 JSON 配置装配完整运行时，注册已配置的官方适配器，
@@ -154,6 +157,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	}
 
 	rt, err := buildRuntime(ctx, Config{
+		InspectOnly:      opts.InspectOnly,
 		Addr:             addr,
 		APIToken:         apiToken,
 		PublicBaseURL:    publicBaseURL,
@@ -179,37 +183,45 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	rt.VaultSource = vaultSource
 	rt.Vault = v
 
-	if upserter, ok := rt.Ledger.(accountUpserter); ok {
-		existingAccounts, err := rt.Ledger.Snapshot(ctx)
+	states := configuredStates(resolvedAccounts, adapters)
+	if opts.InspectOnly {
+		rt.inspection = states
+		return rt, nil
+	}
+
+	if err := rt.Engine.ClaimExecution(ctx); err != nil {
+		return nil, errors.Join(err, rt.Close(ctx))
+	}
+	if registrar, ok := rt.Ledger.(accountRegistrar); ok {
+		existingAccounts, epochs, err := registrar.QuotaSnapshot(ctx)
 		if err != nil {
 			_ = rt.Close(ctx)
 			return nil, fmt.Errorf("snapshot existing ledger accounts: %w", err)
 		}
-		var activeHolds map[string]map[domain.BucketKind]float64
-		if inspector, ok := rt.Ledger.(activeHoldInspector); ok {
-			activeHolds, err = inspector.ActivePreDeducted(ctx)
-			if err != nil {
-				_ = rt.Close(ctx)
-				return nil, fmt.Errorf("inspect active ledger holds: %w", err)
-			}
-		}
 		existingByID := make(map[string]domain.AccountState, len(existingAccounts))
 		for _, existing := range existingAccounts {
-			if byBucket := activeHolds[existing.ID]; len(byBucket) > 0 {
-				for i := range existing.Buckets {
-					existing.Buckets[i].Remaining += byBucket[existing.Buckets[i].Kind]
-				}
-			}
 			existingByID[existing.ID] = existing
 		}
-		for _, acc := range resolvedAccounts {
-			state := toAccountState(acc, adapters[acc.Provider])
-			if existing, found := existingByID[acc.ID]; found {
-				state = mergePersistedRuntimeState(state, existing)
+		for _, state := range selectOwners(states, existingAccounts) {
+			if existing, found := existingByID[state.ID]; found {
+				delete(existingByID, state.ID)
+				if sameAccount(state, existing) {
+					state.Health = existing.Health
+				} else if existing.ActiveSlots > 0 && existing.BindingID != "" {
+					return nil, errors.Join(fmt.Errorf("account %q has pending tasks under another identity", state.ID), rt.Close(ctx))
+				}
 			}
-			if err := upserter.UpsertAccount(ctx, state); err != nil {
+			if err := registerAccount(ctx, registrar, state, epochs[state.ID]); err != nil {
 				_ = rt.Close(ctx)
-				return nil, fmt.Errorf("register account %q: %w", acc.ID, err)
+				return nil, fmt.Errorf("register account %q: %w", state.ID, err)
+			}
+		}
+		for _, old := range existingByID {
+			if old.Enabled {
+				old.Enabled = false
+				if err := registerAccount(ctx, registrar, old, epochs[old.ID]); err != nil {
+					return nil, errors.Join(err, rt.Close(ctx))
+				}
 			}
 		}
 	}
@@ -354,6 +366,57 @@ func buildConfiguredAdapters(
 	return adapters
 }
 
+func sameAccount(a, b domain.AccountState) bool {
+	return a.Provider == b.Provider && a.BindingID == b.BindingID
+}
+
+func configuredStates(accounts []config.AccountConfig, adapters map[string]adapter.ProviderAdapter) []domain.AccountState {
+	states := make([]domain.AccountState, 0, len(accounts))
+	for _, acc := range accounts {
+		adp := adapters[acc.Provider]
+		state := toAccountState(acc, adp)
+		if p, ok := adp.(*kling.Provider); ok {
+			state.BindingID = p.BindingID(acc.ID)
+			state.Capabilities.QueryOnly = acc.Region != string(kling.RegionCN)
+		}
+		states = append(states, state)
+	}
+	return states
+}
+
+// 已有在途任务的身份保持原账号。配置顺序变化不能让另一个别名获得第二份额度。
+func selectOwners(configured, existing []domain.AccountState) []domain.AccountState {
+	out := slices.Clone(configured)
+	preferred := make(map[string]string)
+	selected := make(map[string]string)
+	for _, prev := range existing {
+		if prev.BindingID == "" {
+			continue
+		}
+		if prev.ActiveSlots > 0 {
+			selected[prev.BindingID] = prev.ID
+		} else if prev.Enabled {
+			preferred[prev.BindingID] = prev.ID
+		}
+	}
+	for _, a := range out {
+		if a.Enabled && a.BindingID != "" && selected[a.BindingID] == "" && preferred[a.BindingID] == a.ID {
+			selected[a.BindingID] = a.ID
+		}
+	}
+	for i, a := range out {
+		if !a.Enabled || a.BindingID == "" {
+			continue
+		}
+		if owner := selected[a.BindingID]; owner == "" {
+			selected[a.BindingID] = a.ID
+		} else if owner != a.ID {
+			out[i].Enabled = false
+		}
+	}
+	return out
+}
+
 func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domain.AccountState {
 	caps := domain.CapabilitySet{}
 	if acc.Capabilities != nil {
@@ -392,56 +455,35 @@ func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domai
 	}
 }
 
-// mergePersistedRuntimeState 保留 SQLite/内存账本中已持久化的健康度与积分运行态，
-// 避免重启服务或查询余额时被静态配置文件中的零值健康度与种子余额覆盖。
-func mergePersistedRuntimeState(configured, existing domain.AccountState) domain.AccountState {
-	merged := configured
-	merged.Health = cloneHealthSnapshot(existing.Health)
-	merged.Buckets = mergeConfiguredBuckets(configured.Buckets, existing.Buckets)
-	return merged
-}
-
-func cloneHealthSnapshot(h domain.HealthSnapshot) domain.HealthSnapshot {
-	cloned := h
-	if h.CooldownUntil != nil {
-		t := *h.CooldownUntil
-		cloned.CooldownUntil = &t
+func registerAccount(ctx context.Context, registrar accountRegistrar, state domain.AccountState, epoch uint64) error {
+	ok, err := registrar.ConfigureAccount(ctx, state, epoch)
+	if err != nil {
+		return err
 	}
-	return cloned
+	if !ok {
+		return fmt.Errorf("account %q changed during registration", state.ID)
+	}
+	return nil
 }
 
-func mergeConfiguredBuckets(configured, existing []domain.CreditBucket) []domain.CreditBucket {
-	if len(configured) == 0 {
-		out := make([]domain.CreditBucket, len(existing))
-		for i, b := range existing {
-			out[i] = cloneCreditBucket(b)
+// 查询命令只在视图中补全新账号，不能通过重新注册账号重算其他进程的预约。
+func (r *Runtime) reportAccounts(persisted []domain.AccountState) []domain.AccountState {
+	if r.inspection == nil {
+		return persisted
+	}
+	byID := make(map[string]domain.AccountState, len(persisted))
+	for _, state := range persisted {
+		byID[state.ID] = state
+	}
+	accounts := make([]domain.AccountState, 0, len(r.inspection))
+	for _, state := range selectOwners(r.inspection, persisted) {
+		if prev, ok := byID[state.ID]; ok && sameAccount(state, prev) {
+			prev.Enabled = state.Enabled
+			state = prev
 		}
-		return out
+		accounts = append(accounts, state)
 	}
-	existingByKind := make(map[domain.BucketKind]domain.CreditBucket, len(existing))
-	for _, b := range existing {
-		existingByKind[b.Kind] = b
-	}
-	out := make([]domain.CreditBucket, 0, len(configured))
-	for _, cfgBucket := range configured {
-		if prev, ok := existingByKind[cfgBucket.Kind]; ok {
-			kept := cloneCreditBucket(prev)
-			kept.DailySoftLimit = cfgBucket.DailySoftLimit
-			out = append(out, kept)
-			continue
-		}
-		out = append(out, cloneCreditBucket(cfgBucket))
-	}
-	return out
-}
-
-func cloneCreditBucket(b domain.CreditBucket) domain.CreditBucket {
-	cloned := b
-	if b.ResetsAt != nil {
-		t := *b.ResetsAt
-		cloned.ResetsAt = &t
-	}
-	return cloned
+	return accounts
 }
 
 // SyncQuotas 对所有已启用且支持实时查余额的账号同步积分并写回账本（带在途防双扣与 TOCTOU 变更序号保护）。
@@ -473,7 +515,7 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 	upserter, canUpsert := r.Ledger.(accountUpserter)
 
 	results := make([]QuotaSyncResult, 0, len(accounts))
-	for _, acc := range accounts {
+	for _, acc := range r.reportAccounts(accounts) {
 		if !acc.Enabled {
 			continue
 		}
@@ -567,7 +609,7 @@ func (r *Runtime) Quota(ctx context.Context, syncLive bool) (QuotaReport, error)
 		Version:       r.Version,
 		LedgerBackend: r.LedgerBackend,
 		SyncResults:   syncResults,
-		Accounts:      accounts,
+		Accounts:      r.reportAccounts(accounts),
 	}, nil
 }
 

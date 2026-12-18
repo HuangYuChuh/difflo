@@ -178,15 +178,10 @@ func cloneSliceOrNil[T any](src []T) []T {
 
 func cloneAccountState(src domain.AccountState) domain.AccountState {
 	out := src
-	out.Capabilities = domain.CapabilitySet{
-		MediaKinds:     cloneSliceOrNil(src.Capabilities.MediaKinds),
-		Models:         cloneSliceOrNil(src.Capabilities.Models),
-		AspectRatios:   cloneSliceOrNil(src.Capabilities.AspectRatios),
-		Resolutions:    cloneSliceOrNil(src.Capabilities.Resolutions),
-		MaxDurationSec: src.Capabilities.MaxDurationSec,
-		MaxReferences:  src.Capabilities.MaxReferences,
-		SupportsRelax:  src.Capabilities.SupportsRelax,
-	}
+	out.Capabilities.MediaKinds = cloneSliceOrNil(src.Capabilities.MediaKinds)
+	out.Capabilities.Models = cloneSliceOrNil(src.Capabilities.Models)
+	out.Capabilities.AspectRatios = cloneSliceOrNil(src.Capabilities.AspectRatios)
+	out.Capabilities.Resolutions = cloneSliceOrNil(src.Capabilities.Resolutions)
 	if len(src.Buckets) > 0 {
 		out.Buckets = make([]domain.CreditBucket, len(src.Buckets))
 		for i, b := range src.Buckets {

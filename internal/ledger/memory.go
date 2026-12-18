@@ -20,13 +20,10 @@ type memoryAccountRecord struct {
 }
 
 type memoryReservationRecord struct {
-	reservation      Reservation
-	preDeducted      float64
-	submitted        bool
-	upstreamDeducted float64
-	status           reservationStatus
-	actualCost       float64
-	settledAt        time.Time
+	reservationHold
+	status     reservationStatus
+	actualCost float64
+	settledAt  time.Time
 }
 
 // MemoryLedger 提供基于内存锁保护的影子积分账本实现。
@@ -56,16 +53,21 @@ func (l *MemoryLedger) Close() error {
 
 // UpsertAccount 注册或更新账号状态（以调用方传入的最新上游额度为基线，还原已提交实扣后自动对齐在途活跃槽位与预扣影子余额）。
 func (l *MemoryLedger) UpsertAccount(ctx context.Context, state domain.AccountState) error {
-	_, err := l.upsertAccountWithGuard(ctx, state, nil)
+	_, err := l.upsertAccountWithGuard(ctx, state, nil, false)
 	return err
 }
 
 // UpsertAccountIfEpoch 仅当账号当前变更序号等于 expectedEpoch 时原子写回状态，防止并发 Quota 拉取旧快照倒灌。
 func (l *MemoryLedger) UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error) {
-	return l.upsertAccountWithGuard(ctx, state, &expectedEpoch)
+	return l.upsertAccountWithGuard(ctx, state, &expectedEpoch, false)
 }
 
-func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.AccountState, expectedEpoch *uint64) (bool, error) {
+// ConfigureAccount 只更新当前版本的配置，保留已冻结的余额和未结算的费用。
+func (l *MemoryLedger) ConfigureAccount(ctx context.Context, state domain.AccountState, epoch uint64) (bool, error) {
+	return l.upsertAccountWithGuard(ctx, state, &epoch, true)
+}
+
+func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.AccountState, expectedEpoch *uint64, configure bool) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -83,7 +85,7 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 
 	existing, hasExisting := l.accounts[cloned.ID]
 	if expectedEpoch != nil {
-		if !hasExisting || existing.mutationEpoch != *expectedEpoch {
+		if (!hasExisting && *expectedEpoch != 0) || (hasExisting && existing.mutationEpoch != *expectedEpoch) {
 			return false, nil
 		}
 	}
@@ -91,23 +93,19 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 	inFlight := l.activeReservationsForAccountLocked(cloned.ID)
 	cloned.ActiveSlots = len(inFlight)
 
-	bucketIdxByKind := make(map[domain.BucketKind]int, len(cloned.Buckets))
-	for i := range cloned.Buckets {
-		bucketIdxByKind[cloned.Buckets[i].Kind] = i
-	}
-	for _, rec := range inFlight {
-		idx, ok := bucketIdxByKind[rec.reservation.BucketKind]
-		if !ok {
-			if expectedEpoch == nil {
-				rec.preDeducted = 0
-			}
-			continue
+	if configure && hasExisting && existing.state.BindingID == cloned.BindingID && existing.state.Provider == cloned.Provider {
+		cloned.Buckets = configuredBuckets(existing.state.Buckets, cloned.Buckets)
+	} else if !configure && expectedEpoch != nil && hasExisting {
+		if existing.state.BindingID != cloned.BindingID || existing.state.Provider != cloned.Provider {
+			return false, nil
 		}
-		rec.preDeducted = applyHold(&cloned.Buckets[idx], rec.submitted, rec.upstreamDeducted, rec.reservation.Estimated)
-	}
-
-	if expectedEpoch != nil {
-		cloned.Buckets = MergeQuotaBuckets(existing.state.Buckets, cloned.Buckets, normalizeTime(l.clock()))
+		now := normalizeTime(l.clock())
+		inFlight.rebase(existing.state.Buckets, cloned.Buckets, true, now)
+		buckets := MergeQuotaBuckets(existing.state.Buckets, cloned.Buckets, now)
+		cloned = cloneAccountState(existing.state)
+		cloned.Buckets = buckets
+	} else {
+		inFlight.rebase(nil, cloned.Buckets, false, time.Time{})
 	}
 
 	reason := ""
@@ -174,8 +172,16 @@ func MergeQuotaBuckets(existing, live []domain.CreditBucket, now time.Time) []do
 	return incoming
 }
 
+func (l *MemoryLedger) MarkReservationPending(ctx context.Context, id string) error {
+	return l.markReservation(ctx, id, 0, false)
+}
+
 // MarkReservationSubmitted 标记活跃预约已在提交期由上游预扣额度，并递增账号变更序号。
 func (l *MemoryLedger) MarkReservationSubmitted(ctx context.Context, reservationID string, upstreamDeducted float64) error {
+	return l.markReservation(ctx, reservationID, upstreamDeducted, true)
+}
+
+func (l *MemoryLedger) markReservation(ctx context.Context, reservationID string, upstreamDeducted float64, known bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -205,18 +211,19 @@ func (l *MemoryLedger) MarkReservationSubmitted(ctx context.Context, reservation
 		return fmt.Errorf("ledger: unknown reservation status %q", rec.status)
 	}
 
-	if rec.submitted {
+	if rec.submitted || (!known && rec.chargePending) {
 		return nil
 	}
-	rec.submitted = true
-	rec.upstreamDeducted = sanitizeBalance(upstreamDeducted)
 	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
 		for i := range accRec.state.Buckets {
 			b := &accRec.state.Buckets[i]
 			if b.Kind == rec.reservation.BucketKind {
-				available := b.Remaining + rec.preDeducted
-				rec.preDeducted = min(available, rec.upstreamDeducted)
-				b.Remaining = sanitizeBalance(available - rec.preDeducted)
+				if known {
+					hs := l.activeReservationsForAccountLocked(accRec.state.ID).forKind(b.Kind)
+					hs.charge(b, &rec.reservationHold, upstreamDeducted)
+				} else {
+					rec.chargePending = true
+				}
 				break
 			}
 		}
@@ -347,9 +354,8 @@ func (l *MemoryLedger) AcquireSlot(
 		ExpiresAt:  now.Add(leaseTTL),
 	}
 	rec := &memoryReservationRecord{
-		reservation: res,
-		preDeducted: preDeducted,
-		status:      statusActive,
+		reservationHold: reservationHold{reservation: res, preDeducted: preDeducted},
+		status:          statusActive,
 	}
 	l.reservations[resID] = rec
 	l.active[resID] = rec
@@ -358,6 +364,15 @@ func (l *MemoryLedger) AcquireSlot(
 
 // Commit 幂等结算预占租约：抵消预估差额（不低于 0）、递增 DailyUsed、释放槽位并在半开探针成功后清除 RequiresProbe。
 func (l *MemoryLedger) Commit(ctx context.Context, reservationID string, actualCost float64) error {
+	return l.commit(ctx, reservationID, actualCost, true)
+}
+
+// CommitPending 在完成时仍无费用凭据的情况下释放名额，保留待查账标记。
+func (l *MemoryLedger) CommitPending(ctx context.Context, reservationID string) error {
+	return l.commit(ctx, reservationID, 0, false)
+}
+
+func (l *MemoryLedger) commit(ctx context.Context, reservationID string, actualCost float64, known bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -394,8 +409,12 @@ func (l *MemoryLedger) Commit(ctx context.Context, reservationID string, actualC
 		}
 		for i := range acc.Buckets {
 			if acc.Buckets[i].Kind == rec.reservation.BucketKind {
-				settled := acc.Buckets[i].Remaining + rec.preDeducted - actualCost
-				acc.Buckets[i].Remaining = sanitizeBalance(math.Max(0, settled))
+				hs := l.activeReservationsForAccountLocked(acc.ID).forKind(rec.reservation.BucketKind)
+				if known || rec.submitted {
+					hs.charge(&acc.Buckets[i], &rec.reservationHold, actualCost)
+				} else {
+					hs.finishPending(&acc.Buckets[i], &rec.reservationHold)
+				}
 				acc.Buckets[i].DailyUsed++
 				break
 			}
@@ -591,7 +610,19 @@ func (l *MemoryLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 		if epochs != nil {
 			epochs[rec.state.ID] = rec.mutationEpoch
 		}
-		out = append(out, cloneAccountState(rec.state))
+		state := cloneAccountState(rec.state)
+		if state.ActiveSlots > 0 {
+			for _, h := range l.activeReservationsForAccountLocked(state.ID) {
+				if h.chargePending {
+					for i := range state.Buckets {
+						if state.Buckets[i].Kind == h.reservation.BucketKind {
+							state.Buckets[i].KnownExact = false
+						}
+					}
+				}
+			}
+		}
+		out = append(out, state)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID < out[j].ID
@@ -599,11 +630,11 @@ func (l *MemoryLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 	return out, nil
 }
 
-func (l *MemoryLedger) activeReservationsForAccountLocked(accountID string) []*memoryReservationRecord {
-	var list []*memoryReservationRecord
+func (l *MemoryLedger) activeReservationsForAccountLocked(accountID string) accountHolds {
+	var list accountHolds
 	for _, rec := range l.active {
 		if rec.reservation.AccountID == accountID {
-			list = append(list, rec)
+			list = append(list, &rec.reservationHold)
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {

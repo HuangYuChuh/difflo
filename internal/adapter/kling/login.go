@@ -166,14 +166,32 @@ func (c *Client) saveLogin(account string, token mcpclient.TokenBundle) error {
 	if token.Subject.IsEmpty() {
 		return errors.New("kling: missing account identity")
 	}
-	old, err := c.auth.LoadTokenBundle(account)
+	return c.store.Update(func(tx vault.Vault) error {
+		return c.bindLogin(tx, account, token)
+	})
+}
+
+func (c *Client) bindLogin(tx vault.Vault, account string, token mcpclient.TokenBundle) error {
+	old, err := c.auth.LoadTokenFrom(tx, account)
 	if err != nil && !errors.Is(err, mcpclient.ErrTokenMissing) {
 		return err
 	}
 	if err == nil && old.Subject.Expose() != token.Subject.Expose() {
 		return errors.New("kling: this local name is bound to a different user, choose a new account name")
 	}
-	return c.auth.SaveTokenBundle(account, token)
+	id := tx.BindingID(c.prefix, token.Subject)
+	key := BindingPrefix + string(c.region) + "/" + account
+	bound, err := tx.Get(key)
+	if err != nil && !errors.Is(err, vault.ErrSecretNotFound) {
+		return err
+	}
+	if err == nil && bound.Expose() != id {
+		return errors.New("kling: account name already bound, choose a new name")
+	}
+	if err := tx.Set(key, vault.NewSecretString(id)); err != nil {
+		return err
+	}
+	return c.auth.SaveTokenTo(tx, account, token)
 }
 
 // CancelLogin 仅删除未完成的登录，保留先前验证成功的凭据。

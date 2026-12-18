@@ -562,7 +562,7 @@ func TestVaultConcurrencyAndAtomicPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "concurrent-vault.json" {
+	if len(entries) != 2 || entries[0].Name() != "concurrent-vault.json" || entries[1].Name() != "concurrent-vault.json.lock" {
 		t.Fatalf("unexpected files left in vault dir: %v", entries)
 	}
 

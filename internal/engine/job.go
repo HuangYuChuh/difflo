@@ -24,6 +24,7 @@ type jobEntry struct {
 	nextSubID         uint64
 	subBufSize        int
 	cancelRequested   bool
+	retryQuery        bool
 	shutdownPreserved bool
 	cancelFn          context.CancelFunc
 	done              chan struct{}
@@ -259,6 +260,9 @@ func (e *jobEntry) markCommitted(attemptIdx int, receipt adapter.UpstreamReceipt
 	e.job.AccountID = receipt.AccountID
 	e.job.SubmitAttempted = true
 	e.job.Receipt = &receiptCopy
+	if receipt.CreditCostKnown {
+		e.job.CreditCost = receipt.CreditCost
+	}
 	e.job.UpdatedAt = now
 	if attemptIdx >= 0 && attemptIdx < len(e.job.Attempts) {
 		e.job.Attempts[attemptIdx].Stage = string(domain.PhaseCommitted)
@@ -277,6 +281,10 @@ func (e *jobEntry) updateNonTerminalProgress(attemptIdx int, phase domain.JobPha
 		clamped = e.job.Progress
 	}
 	changed := e.job.Phase != phase || e.job.Progress != clamped
+	if e.job.ErrorCode != "" {
+		e.job.ErrorCode, e.job.ErrorText = "", ""
+		changed = true
+	}
 	e.job.Phase = phase
 	e.job.Progress = clamped
 	e.job.UpdatedAt = now
@@ -312,8 +320,12 @@ func (e *jobEntry) prepareForCommittedRecovery(
 	}
 	e.job.SubmitAttempted = true
 	if e.job.Receipt != nil {
-		e.job.Receipt.Provider = provider
-		e.job.Receipt.AccountID = accountID
+		if e.job.Receipt.Provider == "" {
+			e.job.Receipt.Provider = provider
+		}
+		if e.job.Receipt.AccountID == "" {
+			e.job.Receipt.AccountID = accountID
+		}
 	}
 
 	attemptIdx := -1
@@ -552,15 +564,21 @@ func (s *reservationSettler) markSubmitted(cost float64, known bool) {
 	if s.submitted || s.settled {
 		return
 	}
-	if known && isFiniteNonNegative(cost) {
-		s.res.Estimated = cost
+	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	defer cancel()
+	if !known || !isFiniteNonNegative(cost) {
+		if marker, ok := s.ledger.(ledger.PendingChargeMarker); ok {
+			if err := marker.MarkReservationPending(ctx, s.res.ID); err != nil {
+				log.Printf("difflo engine: ledger pending mark failed for reservation %s: %s", s.res.ID, sanitizeErrorText(err.Error()))
+			}
+		}
+		return
 	}
+	s.res.Estimated = cost
 	marker, ok := s.ledger.(ledger.SubmittedHoldMarker)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
-	defer cancel()
 	if err := marker.MarkReservationSubmitted(ctx, s.res.ID, s.res.Estimated); err != nil {
 		log.Printf("difflo engine: ledger submit mark failed for reservation %s: %s", s.res.ID, sanitizeErrorText(err.Error()))
 		return
@@ -569,6 +587,10 @@ func (s *reservationSettler) markSubmitted(cost float64, known bool) {
 }
 
 func (s *reservationSettler) Commit(actualCost float64) error {
+	return s.commit(actualCost, true)
+}
+
+func (s *reservationSettler) commit(actualCost float64, known bool) error {
 	if s == nil {
 		return nil
 	}
@@ -585,7 +607,14 @@ func (s *reservationSettler) Commit(actualCost float64) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
-	err := s.ledger.Commit(ctx, s.res.ID, actualCost)
+	var err error
+	if known {
+		err = s.ledger.Commit(ctx, s.res.ID, actualCost)
+	} else if marker, ok := s.ledger.(ledger.PendingChargeMarker); ok {
+		err = marker.CommitPending(ctx, s.res.ID)
+	} else {
+		return errors.New("ledger cannot settle an unconfirmed charge")
+	}
 	if err == nil {
 		s.settled = true
 		return nil

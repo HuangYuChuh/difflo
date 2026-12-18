@@ -94,7 +94,11 @@ func (c *Client) inspect(ctx context.Context, account string, token vault.Secret
 
 func (c *Client) duplicateLogins(account, subject string) ([]string, error) {
 	var duplicates []string
-	for _, key := range c.store.List() {
+	keys, err := c.store.Keys()
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
 		other, ok := strings.CutPrefix(key, c.prefix)
 		if !ok || other == account {
 			continue
@@ -124,6 +128,9 @@ func (c *Client) accessFor(ctx context.Context, account string, required string)
 	}
 	if bundle.Resource != c.mcp.Endpoint() || bundle.TokenEndpoint != c.origin+"/auth/token" || bundle.Subject.IsEmpty() {
 		return mcpclient.TokenBundle{}, errors.New("kling: account does not match the OAuth region")
+	}
+	if c.binding != "" && c.binding != c.store.BindingID(c.prefix, bundle.Subject) {
+		return mcpclient.TokenBundle{}, ErrJournalAffinity
 	}
 	if _, err := c.auth.ValidAccessToken(ctx, account); err != nil {
 		return mcpclient.TokenBundle{}, err

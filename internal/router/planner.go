@@ -40,7 +40,7 @@ func Plan(now time.Time, spec domain.JobSpec, accounts []domain.AccountState, pr
 }
 
 func isAccountUsable(now time.Time, spec domain.JobSpec, acc domain.AccountState, probe bool) bool {
-	if !acc.Enabled {
+	if !acc.Enabled || acc.Capabilities.QueryOnly {
 		return false
 	}
 	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {

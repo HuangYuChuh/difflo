@@ -63,3 +63,44 @@ func TestRejectionCannotOverrideReceipt(t *testing.T) {
 		t.Fatal("原始回执未持久化", err)
 	}
 }
+
+func TestConflictingToolEvidencePreservesReceipt(t *testing.T) {
+	j := openTestJournal(t, ":memory:")
+	key := rand.Text()
+	s := beginImage(t, j, key)
+	id := s.TaskTraceID().String()
+	raw, err := json.Marshal(submitResponse{GenerationID: id, Cost: json.RawMessage("24")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejection := &mcpclient.RPCError{IsTool: true, Message: insufficientCredits, StructuredContent: raw}
+	r, err := s.Finish(t.Context(), nil, rejection)
+	if err != nil || r.UpstreamJobID != "cn:"+id || !r.CreditCostKnown || r.CreditCost != 24 {
+		t.Fatal("结构化回执必须优先于文本拒绝", err)
+	}
+	if _, err := j.RecordInFlight(t.Context(), RegionCN, "other", key, "text_to_image", "kling-image-v4_0"); !errors.Is(err, ErrAlreadyRecorded) {
+		t.Fatal("冲突不得释放提交权", err)
+	}
+}
+
+func TestChargeOrConflictingIDsPreventFailover(t *testing.T) {
+	j := openTestJournal(t, ":memory:")
+	for _, evidence := range []submitResponse{
+		{Cost: json.RawMessage("24")},
+		{Status: "QUEUING"},
+		{GenerationID: rand.Text(), LegacyID: rand.Text()},
+	} {
+		key := rand.Text()
+		s := beginImage(t, j, key)
+		raw, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Finish(t.Context(), nil, &mcpclient.RPCError{
+			Message: insufficientCredits, IsTool: true, StructuredContent: raw,
+		})
+		if !errors.Is(err, ErrSubmitUncertain) || errors.Is(err, adapter.ErrSubmitRejectedBeforeCommit) {
+			t.Fatal("扣费、排队或冲突编号必须阻止换号", err)
+		}
+	}
+}

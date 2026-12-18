@@ -21,6 +21,7 @@ const (
 	RegionCN         Region = "cn"
 	RegionGlobal     Region = "global"
 	TokenPrefix             = "kling/oauth/"
+	BindingPrefix           = "kling/binding/"
 	PendingPrefix           = "kling/oauth_pending/"
 	ReadScopes              = "generation.read account.credit.read"
 	GenerationScopes        = ReadScopes + " generation.create"
@@ -31,6 +32,7 @@ type Client struct {
 	region     Region
 	origin     string
 	prefix     string
+	binding    string
 	store      vault.Vault
 	auth       *mcpclient.OAuthClient
 	mcp        *mcpclient.Client

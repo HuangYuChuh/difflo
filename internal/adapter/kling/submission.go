@@ -29,11 +29,18 @@ func (p *Provider) Submit(ctx context.Context, prepared adapter.PreparedPayload)
 	if err != nil {
 		return empty, err
 	}
-	s, err := p.journal.claim(ctx, c.region, task.account, task.key, task.tool, task.model, task.trace)
+	if task.binding == "" || task.binding != c.binding || task.binding != c.store.BindingID(c.prefix, b.Subject) {
+		return empty, ErrJournalAffinity
+	}
+	s, err := p.journal.claim(ctx, c.region, task.account, task.key, task.tool, task.model, task.trace, task.binding)
 	if err != nil {
 		return empty, err
 	}
-	raw, callErr := c.mcp.CallTool(ctx, task.account, b.AccessToken, task.tool, task.payload)
+	raw, text, callErr := c.mcp.CallSubmission(ctx, task.account, b.AccessToken, task.tool, task.payload)
+	if len(text) != 0 {
+		response, err := combineSubmit(text, raw)
+		return s.finish(ctx, response, err)
+	}
 	return s.Finish(ctx, raw, callErr)
 }
 
@@ -51,19 +58,21 @@ type submitResponse struct {
 }
 
 func (r submitResponse) cost() (*float64, error) {
-	if len(r.Cost) == 0 {
-		r.Cost = r.LegacyCost
-	} else if len(r.LegacyCost) != 0 && !bytes.Equal(r.Cost, r.LegacyCost) {
-		return nil, errors.New("kling: inconsistent creditsConsumed")
+	var cost *float64
+	for _, raw := range []json.RawMessage{r.Cost, r.LegacyCost} {
+		if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		var n float64
+		if err := json.Unmarshal(raw, &n); err != nil || math.IsInf(n, 0) || n < 0 {
+			return nil, errors.New("kling: invalid creditsConsumed")
+		}
+		if cost != nil && *cost != n {
+			return nil, errors.New("kling: inconsistent creditsConsumed")
+		}
+		cost = &n
 	}
-	if len(r.Cost) == 0 || bytes.Equal(r.Cost, []byte("null")) {
-		return nil, nil
-	}
-	var n float64
-	if err := json.Unmarshal(r.Cost, &n); err != nil || math.IsInf(n, 0) || n < 0 {
-		return nil, errors.New("kling: invalid creditsConsumed")
-	}
-	return &n, nil
+	return cost, nil
 }
 
 func (r submitResponse) rejectedForCredits() bool {
@@ -89,18 +98,70 @@ func decodeSubmit(raw []byte, callErr error) (submitResponse, error) {
 			return r, callErr
 		}
 		raw = []byte(strings.TrimSpace(rpc.Message))
-		if string(raw) == insufficientCredits {
-			r.Message = insufficientCredits
-			return r, nil
+		if len(rpc.StructuredContent) > 0 {
+			return combineSubmit(raw, rpc.StructuredContent)
 		}
+		return decodeToolMessage(raw)
 	}
 	err := json.Unmarshal(raw, &r)
 	return r, err
 }
 
+func decodeToolMessage(text []byte) (submitResponse, error) {
+	if string(text) == insufficientCredits {
+		return submitResponse{Message: insufficientCredits}, nil
+	}
+	return decodeSubmit(text, nil)
+}
+
+// 两份证据必须一致才能允许换号。任一份返回任务编号时优先保留查询能力。
+func combineSubmit(text, structured []byte) (submitResponse, error) {
+	a, aErr := decodeToolMessage(text)
+	b, bErr := decodeSubmit(structured, nil)
+	var id string
+	for _, v := range []string{a.GenerationID, a.LegacyID, b.GenerationID, b.LegacyID} {
+		if v == "" {
+			continue
+		}
+		if id != "" && id != v {
+			return submitResponse{}, ErrSubmitUncertain
+		}
+		id = v
+	}
+	if id == "" {
+		if aErr == nil && bErr == nil && a.rejectedForCredits() && b.rejectedForCredits() {
+			return b, nil
+		}
+		return submitResponse{}, ErrSubmitUncertain
+	}
+	return mergeReceipt(id, a, b)
+}
+
+func mergeReceipt(id string, a, b submitResponse) (submitResponse, error) {
+	out := submitResponse{GenerationID: id}
+	x, xErr := a.cost()
+	y, yErr := b.cost()
+	if xErr != nil || yErr != nil || (x != nil && y != nil && *x != *y) {
+		return out, errors.New("kling: conflicting charge evidence")
+	}
+	if x == nil {
+		x = y
+	}
+	if x == nil {
+		return out, nil
+	}
+	var err error
+	out.Cost, err = json.Marshal(*x)
+	return out, err
+}
+
 // Finish 持久化回执后才向引擎确认成功。查询和写入都只能使用原账号。
 func (s *Submission) Finish(ctx context.Context, raw []byte, callErr error) (adapter.UpstreamReceipt, error) {
 	r, parseErr := decodeSubmit(raw, callErr)
+	return s.finish(ctx, r, parseErr)
+}
+
+func (s *Submission) finish(ctx context.Context, r submitResponse, parseErr error) (adapter.UpstreamReceipt, error) {
 	id := strings.TrimSpace(r.GenerationID)
 	if id == "" {
 		id = strings.TrimSpace(r.LegacyID)
@@ -119,7 +180,7 @@ func (s *Submission) Finish(ctx context.Context, raw []byte, callErr error) (ada
 	cost, costErr := r.cost()
 	receipt := adapter.UpstreamReceipt{
 		Provider: ProviderName, AccountID: s.account, TaskTraceID: s.trace.String(),
-		UpstreamJobID: string(s.region) + ":" + id,
+		UpstreamJobID: string(s.region) + ":" + id, BindingID: s.binding,
 	}
 	if cost != nil {
 		receipt.CreditCost = *cost

@@ -107,7 +107,7 @@ func runServe(
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath, false)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -211,7 +211,7 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, false)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo mcp init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -252,7 +252,7 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 
 	trimmedDB := strings.TrimSpace(*dbPath)
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, trimmedDB)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, trimmedDB, true)
 	if err != nil {
 		backend := app.LedgerBackendMemory
 		if trimmedDB != "" {
@@ -326,7 +326,7 @@ func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, true)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo quota init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -355,15 +355,16 @@ func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 	return 0
 }
 
-func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string) (*app.Runtime, error) {
+func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool) (*app.Runtime, error) {
 	resolvedCfg, autoDiscovered := discoverConfigPath(cfgPath, dataDir)
 	trimmedDataDir := strings.TrimSpace(dataDir)
 	if resolvedCfg == "" && trimmedDataDir == "" {
 		return app.Build(app.Config{
-			Addr:     addr,
-			APIToken: config.ResolveAPIToken(config.Config{}),
-			Version:  version,
-			DBPath:   dbPath,
+			InspectOnly: inspectOnly,
+			Addr:        addr,
+			APIToken:    config.ResolveAPIToken(config.Config{}),
+			Version:     version,
+			DBPath:      dbPath,
 		})
 	}
 
@@ -380,10 +381,11 @@ func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath s
 		effectiveDataDir = filepath.Dir(resolvedCfg)
 	}
 	return app.BuildFromConfig(ctx, cfg, app.BuildOptions{
-		Addr:    addr,
-		Version: version,
-		DataDir: effectiveDataDir,
-		DBPath:  dbPath,
+		InspectOnly: inspectOnly,
+		Addr:        addr,
+		Version:     version,
+		DataDir:     effectiveDataDir,
+		DBPath:      dbPath,
 	})
 }
 

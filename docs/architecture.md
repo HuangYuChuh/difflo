@@ -86,6 +86,8 @@ stateDiagram-v2
     Running --> Running: Affinity Poll on Same Account
     Committed --> Reconciling: Network/CLI Timeout (Never Resubmit)
     Running --> Reconciling: Poll Timeout
+    Reconciling --> Running: Poll original receipt
+    Reconciling --> Reconciling: Await original login or media download
     Reconciling --> Succeeded: Found Completed Output
     Reconciling --> Failed: Confirmed Terminal Error
     Running --> Succeeded: Media Downloaded & Persisted
@@ -99,6 +101,12 @@ stateDiagram-v2
 
 ---
 
+### 4.1 Execution and Recovery
+
+Only one local executor can advance jobs in a file-backed SQLite database. The lock follows the database path reported by SQLite and lasts until all job runners have stopped. The `doctor` and `quota` commands never acquire it. Explicit quota updates require a matching account identity and mutation epoch.
+
+Kling stores the original region, account, keyed identity digest, trace ID, generation ID and any confirmed charge in its submit journal. Recovery reads that journal before contacting the provider. A queued video with a receipt uses the normal video polling window. Missing authorization and interrupted downloads leave a durable `reconciling` job. Resuming the job queries the original receipt and settles the original reservation idempotently.
+
 ## 5. Shadow Credit Ledger & Smart Routing
 
 ### 5.1 Multi-Bucket Credit Model
@@ -109,6 +117,8 @@ Each account maintains one or more credit buckets:
 4. **`payg_cash`**: Pay-as-you-go API balance (fallback safety net).
 
 For providers exposing real-time balance APIs (Kling, Vidu, Dreamina), the ledger periodically reconciles against upstream truth. For providers without a balance query endpoint (LibTV official MCP), the ledger tracks optimistic local deductions combined with `daily_soft_limit` and upstream insufficient-credit error circuit breaking.
+
+Only outstanding holds are refundable. An accepted job with an unknown cost stays separate from a confirmed zero charge. When quota changes before a receipt arrives, the ledger tracks the observed decrease across the reservations already active at that point. Each portion can offset at most one charge. The balance stays approximate until a subsequent quota check resolves concurrent spending.
 
 ### 5.2 Routing Modes
 - **`smart_burn` (Default for subscriptions)**:

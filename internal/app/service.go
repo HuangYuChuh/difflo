@@ -212,7 +212,7 @@ func eventToJobEvent(seq int64, spec domain.JobSpec, ev engine.Event) gateway.Jo
 }
 
 func buildStatusMessage(phase domain.JobPhase, errText string) string {
-	if (phase == domain.PhaseFailed || phase == domain.PhaseCanceled) && strings.TrimSpace(errText) != "" {
+	if (phase == domain.PhaseFailed || phase == domain.PhaseCanceled || phase == domain.PhaseReconciling) && strings.TrimSpace(errText) != "" {
 		return gateway.SanitizeMessage(strings.TrimSpace(errText))
 	}
 	return string(phase)
@@ -298,7 +298,7 @@ func inferMimeType(rawURL string) string {
 }
 
 func buildJobError(phase domain.JobPhase, provider, code, text string) *gateway.JobError {
-	if phase != domain.PhaseFailed && phase != domain.PhaseCanceled {
+	if phase != domain.PhaseFailed && phase != domain.PhaseCanceled && !(phase == domain.PhaseReconciling && code != "") {
 		return nil
 	}
 	cleanCode := strings.TrimSpace(code)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
@@ -37,6 +40,7 @@ const (
 var ErrNonLoopbackRequiresAPIToken = errors.New("non-loopback listen address requires api_token or DIFFLO_API_TOKEN")
 
 type Config struct {
+	InspectOnly       bool
 	Addr              string
 	APIToken          string
 	PublicBaseURL     string
@@ -80,6 +84,7 @@ type Runtime struct {
 	Adapters      []string
 
 	addrMu           sync.RWMutex
+	inspection       []domain.AccountState
 	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
 	AssetStore       staging.AssetStore
@@ -107,7 +112,7 @@ func DefaultAdapters() map[string]adapter.ProviderAdapter {
 }
 
 func Build(cfg Config) (*Runtime, error) {
-	return buildRuntime(context.Background(), cfg, true)
+	return buildRuntime(context.Background(), cfg, !cfg.InspectOnly)
 }
 
 func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, error) {
@@ -170,8 +175,13 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 
 	engineCfg := cfg.EngineConfig
+	engineCfg.JournalProviders = maps.Clone(engineCfg.JournalProviders)
+	if engineCfg.JournalProviders == nil {
+		engineCfg.JournalProviders = make(map[string]bool)
+	}
+	engineCfg.JournalProviders[kling.ProviderName] = true
 	var jobStoreCloser io.Closer
-	if cleanDBPath != "" && engineCfg.Store == nil {
+	if !cfg.InspectOnly && cleanDBPath != "" && engineCfg.Store == nil {
 		sqlJobStore, err := engine.NewSQLiteJobStore(cleanDBPath)
 		if err != nil {
 			if ownLedger && closer != nil {
@@ -383,7 +393,7 @@ func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
 		VaultSource:   r.VaultSource,
 		LedgerBackend: r.LedgerBackend,
 		DBPath:        r.DBPath,
-		AccountCount:  len(accounts),
+		AccountCount:  len(r.reportAccounts(accounts)),
 		AdapterCount:  len(adapters),
 		Adapters:      adapters,
 	}, nil

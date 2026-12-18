@@ -26,7 +26,7 @@ const (
 
 var (
 	ErrAlreadyRecorded = errors.New("kling: submission already recorded, reconcile on original account")
-	ErrJournalAffinity = errors.New("kling: submission belongs to another region or account")
+	ErrJournalAffinity = fmt.Errorf("kling: submission belongs to another region or account: %w", adapter.ErrReceiptIdentity)
 	ErrJournalConflict = errors.New("kling: invalid or stale submission transition")
 	ErrSubmitUncertain = fmt.Errorf("kling_submit_uncertain_no_receipt: %w", adapter.ErrSubmitUncertain)
 )
@@ -36,6 +36,7 @@ type SubmitJournal struct {
 }
 
 type JournalRecord struct {
+	BindingID    string
 	State        JournalState
 	TaskTraceID  uuid.UUID
 	ToolName     string
@@ -51,6 +52,7 @@ type Submission struct {
 	journal *SubmitJournal
 	region  Region
 	account string
+	binding string
 	hash    [sha256.Size]byte
 	trace   uuid.UUID
 }
@@ -62,6 +64,7 @@ CREATE TABLE IF NOT EXISTS kling_submit_journal (
 	idem_hash BLOB PRIMARY KEY CHECK(length(idem_hash) = 32),
 	region TEXT NOT NULL CHECK(region IN ('cn','global')),
 	account_id TEXT NOT NULL,
+	binding_id TEXT NOT NULL DEFAULT '',
 	trace_id TEXT NOT NULL UNIQUE,
 	tool TEXT NOT NULL,
 	model TEXT NOT NULL,
@@ -90,10 +93,32 @@ func OpenSubmitJournal(ctx context.Context, path string) (*SubmitJournal, error)
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, journalSchema); err != nil {
+	if err := migrateJournal(ctx, db); err != nil {
 		return nil, errors.Join(fmt.Errorf("kling: open submit journal: %w", err), db.Close())
 	}
 	return &SubmitJournal{db: db}, nil
+}
+
+func migrateJournal(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, journalSchema); err != nil {
+		return err
+	}
+	var bound bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM pragma_table_info('kling_submit_journal') WHERE name='binding_id')`).Scan(&bound); err != nil {
+		return err
+	}
+	if !bound {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE kling_submit_journal ADD COLUMN binding_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (j *SubmitJournal) Close() error { return j.db.Close() }
@@ -115,10 +140,10 @@ func (j *SubmitJournal) RecordInFlight(ctx context.Context, region Region, accou
 	if err != nil {
 		return nil, err
 	}
-	return j.claim(ctx, region, account, key, tool, model, trace)
+	return j.claim(ctx, region, account, key, tool, model, trace, "")
 }
 
-func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, tool, model string, trace uuid.UUID) (*Submission, error) {
+func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, tool, model string, trace uuid.UUID, binding string) (*Submission, error) {
 	hash, err := journalKey(region, account, key)
 	if err != nil {
 		return nil, err
@@ -132,10 +157,10 @@ func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, 
 	now := time.Now().UnixMilli()
 	res, err := j.db.ExecContext(ctx, `
 		INSERT INTO kling_submit_journal
-			(idem_hash, region, account_id, trace_id, tool, model, state, created_ms, updated_ms)
-		VALUES (?, ?, ?, ?, ?, ?, 'in_flight', ?, ?)
+			(idem_hash, region, account_id, binding_id, trace_id, tool, model, state, created_ms, updated_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?)
 		ON CONFLICT(idem_hash) DO NOTHING`,
-		hash[:], region, account, trace.String(), tool, model, now, now)
+		hash[:], region, account, binding, trace.String(), tool, model, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +171,7 @@ func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, 
 	if n != 1 {
 		return nil, ErrAlreadyRecorded
 	}
-	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account}, nil
+	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account, binding: binding}, nil
 }
 
 func (s *Submission) transition(ctx context.Context, query string, args ...any) error {
@@ -206,9 +231,9 @@ func (j *SubmitJournal) Lookup(ctx context.Context, region Region, account, key 
 	var site Region
 	var created, updated int64
 	err = j.db.QueryRowContext(ctx, `
-		SELECT region, account_id, trace_id, tool, model, state, generation_id, credits, created_ms, updated_ms
+		SELECT region, account_id, binding_id, trace_id, tool, model, state, generation_id, credits, created_ms, updated_ms
 		FROM kling_submit_journal WHERE idem_hash=?`, hash[:]).Scan(
-		&site, &owner, &record.TaskTraceID, &record.ToolName, &record.Model,
+		&site, &owner, &record.BindingID, &record.TaskTraceID, &record.ToolName, &record.Model,
 		&record.State, &record.GenerationID, &record.Credits, &created, &updated)
 	if err != nil {
 		return JournalRecord{}, err

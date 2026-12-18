@@ -14,16 +14,21 @@ import (
 
 // UpsertAccount 注册或更新持久化账号状态（还原在途已提交实扣后自动对齐活跃槽位计数与预扣影子余额）。
 func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountState) error {
-	_, err := l.upsertAccountWithGuard(ctx, state, nil)
+	_, err := l.upsertAccountWithGuard(ctx, state, nil, false)
 	return err
 }
 
 // UpsertAccountIfEpoch 仅当账号当前变更序号等于 expectedEpoch 时在同一写事务中更新状态，防止并发 Quota 旧快照倒灌。
 func (l *SQLiteLedger) UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error) {
-	return l.upsertAccountWithGuard(ctx, state, &expectedEpoch)
+	return l.upsertAccountWithGuard(ctx, state, &expectedEpoch, false)
 }
 
-func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.AccountState, expectedEpoch *uint64) (bool, error) {
+// ConfigureAccount 只更新当前版本的配置，保留已冻结的余额和未结算的费用。
+func (l *SQLiteLedger) ConfigureAccount(ctx context.Context, state domain.AccountState, epoch uint64) (bool, error) {
+	return l.upsertAccountWithGuard(ctx, state, &epoch, true)
+}
+
+func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.AccountState, expectedEpoch *uint64, configure bool) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -43,18 +48,20 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 	applied := false
 	err = l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		var (
-			existingSR      float64
-			existingEWMANS  int64
-			existingSamples int64
-			existingReason  string
-			existingEpoch   int64
-			hasExisting     bool
+			existingBinding  string
+			existingProvider string
+			existingSR       float64
+			existingEWMANS   int64
+			existingSamples  int64
+			existingReason   string
+			existingEpoch    int64
+			hasExisting      bool
 		)
 		qErr := conn.QueryRowContext(
 			ctx,
-			`SELECT success_rate, ewma_latency_ns, health_samples, cooldown_reason, mutation_epoch FROM accounts WHERE id = ?`,
+			`SELECT binding_id, provider, success_rate, ewma_latency_ns, health_samples, cooldown_reason, mutation_epoch FROM accounts WHERE id = ?`,
 			cloned.ID,
-		).Scan(&existingSR, &existingEWMANS, &existingSamples, &existingReason, &existingEpoch)
+		).Scan(&existingBinding, &existingProvider, &existingSR, &existingEWMANS, &existingSamples, &existingReason, &existingEpoch)
 		if qErr == nil {
 			hasExisting = true
 		} else if !errors.Is(qErr, sql.ErrNoRows) {
@@ -62,83 +69,44 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		}
 
 		curEpoch := uint64(max(int64(0), existingEpoch))
+		sameIdentity := hasExisting && existingBinding == cloned.BindingID && existingProvider == cloned.Provider
 		if expectedEpoch != nil {
-			if !hasExisting || curEpoch != *expectedEpoch {
+			if curEpoch != *expectedEpoch || (!configure && hasExisting && !sameIdentity) {
 				return nil
 			}
 		}
 
-		type activeHold struct {
-			id               string
-			bucketKind       domain.BucketKind
-			estimated        float64
-			submitted        bool
-			upstreamDeducted float64
-		}
-
-		rows, err := conn.QueryContext(
-			ctx,
-			`SELECT id, bucket_kind, estimated, submitted, upstream_deducted
-			 FROM reservations
-			 WHERE account_id = ? AND status = ?
-			 ORDER BY reserved_at_sec ASC, reserved_at_nsec ASC, id ASC`,
-			cloned.ID,
-			string(statusActive),
-		)
+		holds, err := activeHoldsTx(ctx, conn, cloned.ID)
 		if err != nil {
-			return fmt.Errorf("ledger: query active reservations on upsert: %w", err)
+			return err
 		}
-
-		var holds []activeHold
-		for rows.Next() {
-			var h activeHold
-			var kindStr string
-			var submittedInt int
-			if err := rows.Scan(&h.id, &kindStr, &h.estimated, &submittedInt, &h.upstreamDeducted); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("ledger: scan active reservation on upsert: %w", err)
-			}
-			h.bucketKind = domain.BucketKind(kindStr)
-			h.submitted = submittedInt != 0
-			holds = append(holds, h)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("ledger: iterate active reservations on upsert: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("ledger: close active reservations cursor: %w", err)
-		}
-
 		cloned.ActiveSlots = len(holds)
 
-		bucketIdxByKind := make(map[domain.BucketKind]int, len(cloned.Buckets))
-		for i := range cloned.Buckets {
-			bucketIdxByKind[cloned.Buckets[i].Kind] = i
-		}
-
-		for _, h := range holds {
-			idx, ok := bucketIdxByKind[h.bucketKind]
-			if !ok && expectedEpoch != nil {
-				continue
-			}
-			hold := 0.0
-			if ok {
-				hold = applyHold(&cloned.Buckets[idx], h.submitted, h.upstreamDeducted, h.estimated)
-			}
-			if _, err := conn.ExecContext(ctx,
-				`UPDATE reservations SET pre_deducted = ? WHERE id = ?`, hold, h.id,
-			); err != nil {
-				return fmt.Errorf("ledger: sync reservation %q pre_deducted: %w", h.id, err)
-			}
-		}
-
-		if expectedEpoch != nil {
+		if expectedEpoch != nil && (!configure || sameIdentity) {
 			existingBuckets, bErr := queryAccountBucketsTx(ctx, conn, cloned.ID)
 			if bErr != nil {
 				return bErr
 			}
-			cloned.Buckets = MergeQuotaBuckets(existingBuckets, cloned.Buckets, normalizeTime(l.clock()))
+			if configure {
+				cloned.Buckets = configuredBuckets(existingBuckets, cloned.Buckets)
+			} else {
+				now := normalizeTime(l.clock())
+				holds.rebase(existingBuckets, cloned.Buckets, true, now)
+				cloned.Buckets = MergeQuotaBuckets(existingBuckets, cloned.Buckets, now)
+			}
+		} else {
+			holds.rebase(nil, cloned.Buckets, false, time.Time{})
+		}
+		if err := saveHoldsTx(ctx, conn, holds); err != nil {
+			return err
+		}
+
+		if !configure && expectedEpoch != nil && hasExisting {
+			if _, err := conn.ExecContext(ctx, "UPDATE accounts SET mutation_epoch = mutation_epoch + 1 WHERE id = ?", cloned.ID); err != nil {
+				return fmt.Errorf("ledger: advance quota epoch: %w", err)
+			}
+			applied = true
+			return replaceBucketsTx(ctx, conn, cloned)
 		}
 
 		reason := ""
@@ -164,12 +132,13 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		if _, err := conn.ExecContext(
 			ctx,
 			`INSERT INTO accounts (
-				id, provider, alias, channel, enabled, priority,
+				id, binding_id, provider, alias, channel, enabled, priority,
 				active_slots, max_concurrency, capabilities_json,
 				success_rate, ewma_latency_ns, queue_depth,
 				cooldown_until_sec, cooldown_until_nsec, requires_probe, cooldown_reason, health_samples, mutation_epoch
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				binding_id = excluded.binding_id,
 				provider = excluded.provider,
 				alias = excluded.alias,
 				channel = excluded.channel,
@@ -188,6 +157,7 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 				health_samples = excluded.health_samples,
 				mutation_epoch = excluded.mutation_epoch`,
 			cloned.ID,
+			cloned.BindingID,
 			cloned.Provider,
 			cloned.Alias,
 			string(cloned.Channel),
@@ -209,42 +179,46 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 			return fmt.Errorf("ledger: upsert account row: %w", err)
 		}
 
-		if _, err := conn.ExecContext(ctx, `DELETE FROM account_buckets WHERE account_id = ?`, cloned.ID); err != nil {
-			return fmt.Errorf("ledger: replace account buckets: %w", err)
-		}
-
-		for idx, b := range cloned.Buckets {
-			var resetsSec, resetsNsec sql.NullInt64
-			if b.ResetsAt != nil {
-				resetsSec = sql.NullInt64{Int64: b.ResetsAt.Unix(), Valid: true}
-				resetsNsec = sql.NullInt64{Int64: int64(b.ResetsAt.Nanosecond()), Valid: true}
-			}
-			if _, err := conn.ExecContext(
-				ctx,
-				`INSERT INTO account_buckets (
-					account_id, position, kind, remaining, known_exact,
-					daily_soft_limit, daily_used, resets_at_sec, resets_at_nsec
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				cloned.ID,
-				idx,
-				string(b.Kind),
-				b.Remaining,
-				boolToInt(b.KnownExact),
-				b.DailySoftLimit,
-				b.DailyUsed,
-				resetsSec,
-				resetsNsec,
-			); err != nil {
-				return fmt.Errorf("ledger: insert bucket %q: %w", b.Kind, err)
-			}
-		}
 		applied = true
-		return nil
+		return replaceBucketsTx(ctx, conn, cloned)
 	})
 	if err != nil {
 		return false, err
 	}
 	return applied, nil
+}
+
+func replaceBucketsTx(ctx context.Context, conn *sql.Conn, cloned domain.AccountState) error {
+	if _, err := conn.ExecContext(ctx, `DELETE FROM account_buckets WHERE account_id = ?`, cloned.ID); err != nil {
+		return fmt.Errorf("ledger: replace account buckets: %w", err)
+	}
+
+	for idx, b := range cloned.Buckets {
+		var resetsSec, resetsNsec sql.NullInt64
+		if b.ResetsAt != nil {
+			resetsSec = sql.NullInt64{Int64: b.ResetsAt.Unix(), Valid: true}
+			resetsNsec = sql.NullInt64{Int64: int64(b.ResetsAt.Nanosecond()), Valid: true}
+		}
+		if _, err := conn.ExecContext(
+			ctx,
+			`INSERT INTO account_buckets (
+				account_id, position, kind, remaining, known_exact,
+				daily_soft_limit, daily_used, resets_at_sec, resets_at_nsec
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			cloned.ID,
+			idx,
+			string(b.Kind),
+			b.Remaining,
+			boolToInt(b.KnownExact),
+			b.DailySoftLimit,
+			b.DailyUsed,
+			resetsSec,
+			resetsNsec,
+		); err != nil {
+			return fmt.Errorf("ledger: insert bucket %q: %w", b.Kind, err)
+		}
+	}
+	return nil
 }
 
 func queryAccountBucketsTx(ctx context.Context, conn *sql.Conn, accountID string) ([]domain.CreditBucket, error) {
@@ -290,8 +264,16 @@ func queryAccountBucketsTx(ctx context.Context, conn *sql.Conn, accountID string
 	return buckets, nil
 }
 
+func (l *SQLiteLedger) MarkReservationPending(ctx context.Context, id string) error {
+	return l.markReservation(ctx, id, 0, false)
+}
+
 // MarkReservationSubmitted 标记持久化活跃预约已由上游预扣额度，并递增账号变更序号。
 func (l *SQLiteLedger) MarkReservationSubmitted(ctx context.Context, reservationID string, upstreamDeducted float64) error {
+	return l.markReservation(ctx, reservationID, upstreamDeducted, true)
+}
+
+func (l *SQLiteLedger) markReservation(ctx context.Context, reservationID string, upstreamDeducted float64, known bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -304,17 +286,17 @@ func (l *SQLiteLedger) MarkReservationSubmitted(ctx context.Context, reservation
 
 	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		var (
-			accountID   string
-			bucketKind  string
-			statusStr   string
-			preDeducted float64
-			submitted   bool
+			accountID  string
+			bucketKind string
+			statusStr  string
+			pending    bool
+			submitted  bool
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT account_id, bucket_kind, status, pre_deducted, submitted FROM reservations WHERE id = ?`,
+			`SELECT account_id, bucket_kind, status, charge_pending, submitted FROM reservations WHERE id = ?`,
 			reservationID,
-		).Scan(&accountID, &bucketKind, &statusStr, &preDeducted, &submitted)
+		).Scan(&accountID, &bucketKind, &statusStr, &pending, &submitted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
 		}
@@ -330,37 +312,20 @@ func (l *SQLiteLedger) MarkReservationSubmitted(ctx context.Context, reservation
 		case statusExpired:
 			return fmt.Errorf("%w: %q", ErrReservationExpired, reservationID)
 		case statusActive:
-			if submitted {
+			if submitted || (!known && pending) {
 				return nil
 			}
 		default:
 			return fmt.Errorf("ledger: unknown reservation status %q", statusStr)
 		}
 
-		var remaining float64
-		err = conn.QueryRowContext(ctx,
-			`SELECT remaining FROM account_buckets WHERE account_id = ? AND kind = ?`,
-			accountID, bucketKind,
-		).Scan(&remaining)
+		if known {
+			err = chargeTx(ctx, conn, accountID, bucketKind, reservationID, &upstreamDeducted, false)
+		} else {
+			err = markPendingTx(ctx, conn, reservationID)
+		}
 		if err != nil {
-			return fmt.Errorf("ledger: read balance on submit: %w", err)
-		}
-		available := remaining + preDeducted
-		paid := sanitizeBalance(upstreamDeducted)
-		hold := min(available, paid)
-		if _, err := conn.ExecContext(ctx,
-			`UPDATE account_buckets SET remaining = ? WHERE account_id = ? AND kind = ?`,
-			sanitizeBalance(available-hold), accountID, bucketKind,
-		); err != nil {
-			return fmt.Errorf("ledger: update balance on submit: %w", err)
-		}
-		if _, err := conn.ExecContext(
-			ctx,
-			`UPDATE reservations SET submitted = 1, upstream_deducted = ?, pre_deducted = ? WHERE id = ?`,
-			paid, hold,
-			reservationID,
-		); err != nil {
-			return fmt.Errorf("ledger: update reservation submitted mark: %w", err)
+			return err
 		}
 		if _, err := conn.ExecContext(
 			ctx,
@@ -577,7 +542,7 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 	err := l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		rows, err := conn.QueryContext(
 			ctx,
-			`SELECT id, provider, alias, channel, enabled, priority,
+			`SELECT id, binding_id, provider, alias, channel, enabled, priority,
 			        active_slots, max_concurrency, capabilities_json,
 			        success_rate, ewma_latency_ns, queue_depth,
 			        cooldown_until_sec, cooldown_until_nsec, requires_probe, mutation_epoch
@@ -604,6 +569,7 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 			)
 			if err := rows.Scan(
 				&acc.ID,
+				&acc.BindingID,
 				&acc.Provider,
 				&acc.Alias,
 				&channelStr,
@@ -651,7 +617,10 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 
 		bRows, err := conn.QueryContext(
 			ctx,
-			`SELECT account_id, kind, remaining, known_exact, daily_soft_limit, daily_used,
+			`SELECT account_id, kind, remaining, known_exact AND NOT EXISTS (
+				SELECT 1 FROM reservations r WHERE r.account_id = account_buckets.account_id
+					AND r.bucket_kind = account_buckets.kind AND r.status = 'active' AND r.charge_pending = 1
+				), daily_soft_limit, daily_used,
 			        resets_at_sec, resets_at_nsec
 			 FROM account_buckets
 			 ORDER BY account_id ASC, position ASC`,

@@ -18,6 +18,7 @@ import (
 
 // 仅在内存中保存准备结果，调用方无法替换素材地址或更改任务的账号。
 type preparedTask struct {
+	binding string
 	account string
 	key     string
 	tool    string
@@ -105,6 +106,9 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if err != nil {
 		return empty, err
 	}
+	if c.binding == "" || c.binding != c.store.BindingID(c.prefix, b.Subject) {
+		return empty, fmt.Errorf("%w: reload newly linked account before generation", adapter.ErrCandidateIneligible)
+	}
 	raw, err := c.mcp.CallTool(ctx, account, b.AccessToken, "who_am_i",
 		map[string]any{"tools": []string{tool}, "taskTraceId": trace.String()})
 	if err != nil {
@@ -145,6 +149,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		return empty, err
 	}
 	task := preparedTask{
+		binding: c.binding,
 		account: account, key: spec.IdempotencyKey, tool: plan.Tool,
 		model: plan.Model, trace: trace, payload: payload,
 	}

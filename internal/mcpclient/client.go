@@ -43,6 +43,8 @@ type RPCError struct {
 	Code    int
 	Message string
 	IsTool  bool
+	// 同时出现文本和结构化结果时，保留另一份证据供提交方核对，不写入错误消息。
+	StructuredContent json.RawMessage `json:"-"`
 }
 
 func (e *RPCError) Error() string {
@@ -187,6 +189,15 @@ func (c *Client) CallTool(
 	toolName string,
 	args map[string]any,
 ) (json.RawMessage, error) {
+	result, err := c.callTool(ctx, accountID, accessToken, toolName, args)
+	if err != nil {
+		return nil, err
+	}
+	return unwrapToolResult(result)
+}
+
+func (c *Client) callTool(ctx context.Context, accountID string, accessToken vault.SecretString, toolName string,
+	args map[string]any) (json.RawMessage, error) {
 	cleanTool := strings.TrimSpace(toolName)
 	if !c.IsAllowedTool(cleanTool) {
 		return nil, fmt.Errorf("%w: %q", ErrToolNotAllowed, cleanTool)
@@ -202,11 +213,17 @@ func (c *Client) CallTool(
 		"arguments": args,
 	}
 	_, isIdempotent := c.idempotentTools[cleanTool]
-	result, err := c.callRPCWithSessionRecovery(ctx, accountID, accessToken, "tools/call", cleanTool, params, isIdempotent)
+	return c.callRPCWithSessionRecovery(ctx, accountID, accessToken, "tools/call", cleanTool, params, isIdempotent)
+}
+
+// CallSubmission 保留成功响应中并列的文本和结构化内容，避免丢失任一部分的受理证据。
+func (c *Client) CallSubmission(ctx context.Context, accountID string, accessToken vault.SecretString, toolName string,
+	args map[string]any) (json.RawMessage, []byte, error) {
+	result, err := c.callTool(ctx, accountID, accessToken, toolName, args)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return unwrapToolResult(result)
+	return submissionParts(result)
 }
 
 // ListTools 调用 tools/list 获取上游暴露的全部工具定义（自动遍历 nextCursor 分页，只读幂等支持 404 单次重握手）。
@@ -525,15 +542,26 @@ func (c *Client) postJSONRPC(
 	return resp, nil
 }
 
+func submissionParts(raw json.RawMessage) (json.RawMessage, []byte, error) {
+	var envelope mcpToolCallResult
+	if json.Unmarshal(raw, &envelope) == nil && !envelope.IsError && len(envelope.StructuredContent) > 0 {
+		text := strings.TrimSpace(collectTextContent(envelope.Content))
+		return envelope.StructuredContent, []byte(text), nil
+	}
+	result, err := unwrapToolResult(raw)
+	return result, nil, err
+}
+
 func unwrapToolResult(raw json.RawMessage) (json.RawMessage, error) {
 	var envelope mcpToolCallResult
 	if err := json.Unmarshal(raw, &envelope); err == nil && (len(envelope.Content) > 0 || len(envelope.StructuredContent) > 0 || envelope.IsError) {
 		if envelope.IsError {
 			msg := collectTextContent(envelope.Content)
-			if msg == "" && len(envelope.StructuredContent) > 0 {
-				msg = string(envelope.StructuredContent)
+			structured := bytes.TrimSpace(envelope.StructuredContent)
+			if msg == "" {
+				msg, structured = string(structured), nil
 			}
-			return nil, &RPCError{IsTool: true, Message: msg}
+			return nil, &RPCError{IsTool: true, Message: msg, StructuredContent: structured}
 		}
 		if len(bytes.TrimSpace(envelope.StructuredContent)) > 0 {
 			return bytes.TrimSpace(envelope.StructuredContent), nil

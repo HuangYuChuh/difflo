@@ -3,6 +3,7 @@ module github.com/HuangYuChuh/difflo
 go 1.26.3
 
 require (
+	github.com/gofrs/flock v0.13.2
 	github.com/google/uuid v1.6.0
 	modernc.org/sqlite v1.64.0
 )
