@@ -8,17 +8,9 @@
 > This translation is maintained by the community. If you find errors, PRs are welcome!
 > Synced with [`README.md`](README.md) (`v0.1.0`).
 
-<!--
-  Social Preview / Theme-Aware Banner Slot:
-  Once light/dark SVG banners are added under .github/assets/, uncomment below:
-  <div align="center">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
-      <img alt="Difflo — AI Image & Video Smart Routing Gateway" src=".github/assets/banner-light.svg" width="100%">
-    </picture>
-  </div>
--->
+<div align="center">
+  <img src=".github/assets/difflo-banner.gif" alt="Difflo — AI Image & Video Smart Routing Gateway" width="100%" />
+</div>
 
 <div align="center">
 
