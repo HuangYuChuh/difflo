@@ -34,7 +34,7 @@ flowchart TB
     subgraph Adapters["Official Provider Adapters"]
         P1["LibTV (Official Remote MCP, OAuth 2.1)"]
         P2["Dreamina / 即梦 (Official dreamina CLI Sandbox)"]
-        P3["Kling / 可灵 (Official Remote MCP / @klingai/cli)"]
+        P3["Kling / 可灵 (Official Remote MCP)"]
         P4["Vidu (Official vidu-cli, nopeak Queue)"]
         P5["Pay-as-you-go Fallback (KaienAPI / Volcengine Ark / Official API)"]
     end
@@ -86,6 +86,8 @@ stateDiagram-v2
     Running --> Running: Affinity Poll on Same Account
     Committed --> Reconciling: Network/CLI Timeout (Never Resubmit)
     Running --> Reconciling: Poll Timeout
+    Reconciling --> Running: Poll original receipt
+    Reconciling --> Reconciling: Await original login or media download
     Reconciling --> Succeeded: Found Completed Output
     Reconciling --> Failed: Confirmed Terminal Error
     Running --> Succeeded: Media Downloaded & Persisted
@@ -99,6 +101,12 @@ stateDiagram-v2
 
 ---
 
+### 4.1 Execution and Recovery
+
+Only one local executor can advance jobs in a file-backed SQLite database. The lock follows the database path reported by SQLite and lasts until all job runners have stopped. The `doctor` and `quota` commands never acquire it. Explicit quota updates require a matching account identity and mutation epoch.
+
+Kling stores the original region, account, keyed identity digest, trace ID, generation ID and any confirmed charge in its submit journal. Recovery reads that journal before contacting the provider. A queued video with a receipt uses the normal video polling window. Missing authorization and interrupted downloads leave a durable `reconciling` job. Resuming the job queries the original receipt and settles the original reservation idempotently.
+
 ## 5. Shadow Credit Ledger & Smart Routing
 
 ### 5.1 Multi-Bucket Credit Model
@@ -109,6 +117,8 @@ Each account maintains one or more credit buckets:
 4. **`payg_cash`**: Pay-as-you-go API balance (fallback safety net).
 
 For providers exposing real-time balance APIs (Kling, Vidu, Dreamina), the ledger periodically reconciles against upstream truth. For providers without a balance query endpoint (LibTV official MCP), the ledger tracks optimistic local deductions combined with `daily_soft_limit` and upstream insufficient-credit error circuit breaking.
+
+Only outstanding holds are refundable. An accepted job with an unknown cost stays separate from a confirmed zero charge. When quota changes before a receipt arrives, the ledger tracks the observed decrease across the reservations already active at that point. Each portion can offset at most one charge. The balance stays approximate until a subsequent quota check resolves concurrent spending.
 
 ### 5.2 Routing Modes
 - **`smart_burn` (Default for subscriptions)**:
@@ -136,7 +146,7 @@ Every upstream channel implements a uniform `ProviderAdapter` interface:
 | :--- | :--- | :--- | :--- |
 | P0 | **LibTV** | Remote HTTP MCP (OAuth 2.1 DCR+PKCE) | Per-account encrypted OAuth token bundle |
 | P0 | **Dreamina / 即梦** | Official `dreamina` CLI | Per-account isolated `HOME` / `XDG_CONFIG_HOME` sandbox |
-| P0 | **Kling / 可灵** | Official Remote MCP / `@klingai/cli` | Per-account OAuth token / CLI profile sandbox |
+| P0 | **Kling / 可灵** | [Official Remote MCP](fixtures/kling/README.md) | Encrypted OAuth credentials per region and account, SQLite submission journal |
 | P1 | **Vidu** | Official open-source `vidu-cli` | Per-account `VIDU_TOKEN` + native `nopeak` queue |
 | P0 Fallback | **Pay-as-you-go APIs** | KaienAPI / Volcengine Ark / Official HTTP API | API key pool with rate limits |
 

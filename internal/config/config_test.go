@@ -14,6 +14,33 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
+func TestKlingRegionAndFixedEndpoint(t *testing.T) {
+	t.Parallel()
+	base := AccountConfig{ID: "studio", Provider: "kling"}
+	cfg := Config{Accounts: []AccountConfig{base}}
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	account := cfg.ResolvedAccounts()[0]
+	if account.Channel != domain.ChannelOfficialMCP || account.Region != "cn" || account.PreferWatermarkFree != nil {
+		t.Fatal("可灵默认配置不一致")
+	}
+	cfg.Accounts[0].Region = "global"
+	if err := cfg.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []AccountConfig{
+		{ID: base.ID, Provider: base.Provider, Region: "other"},
+		{ID: base.ID, Provider: base.Provider, Channel: domain.ChannelOfficialCLI},
+		{ID: base.ID, Provider: base.Provider, BaseURL: "https://kling.ai/mcp"},
+	} {
+		cfg.Accounts[0] = invalid
+		if !errors.Is(cfg.validate(), ErrInvalidConfig) {
+			t.Fatal("不允许覆盖可灵官方区域或协议")
+		}
+	}
+}
+
 func TestLoadValidConfigAndDefaults(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "difflo.json")

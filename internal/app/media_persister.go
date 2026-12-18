@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
+	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -25,8 +27,9 @@ const (
 
 // MediaPersistOptions configures transient retry behavior when downloading upstream media.
 type MediaPersistOptions struct {
-	MaxAttempts int
-	Backoff     func(attempt int) time.Duration
+	KlingBypassProxy *bool
+	MaxAttempts      int
+	Backoff          func(attempt int) time.Duration
 }
 
 func defaultMediaPersistOptions() MediaPersistOptions {
@@ -71,6 +74,7 @@ func NewStagingPersisterWithOptions(
 	if client == nil {
 		client = newMediaDownloadHTTPClient()
 	}
+	klingClient := newKlingMediaClient(opts.KlingBypassProxy)
 
 	return func(ctx context.Context, mediaURLs []string) ([]string, error) {
 		if ctx == nil {
@@ -90,8 +94,15 @@ func NewStagingPersisterWithOptions(
 				continue
 			}
 
-			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, client, trimmed, idx, opts)
+			download := client
+			if kling.RegionCN.ValidResultURL(trimmed) {
+				download = klingClient
+			}
+			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, download, trimmed, idx, opts)
 			if err != nil {
+				if download == klingClient {
+					return nil, fmt.Errorf("media[%d]: failed to download Kling work", idx)
+				}
 				return nil, fmt.Errorf("media[%d]: %s", idx, vault.Redact(err.Error()))
 			}
 			meta, err := store.Save(ctx, filename, declaredCT, data)
@@ -288,6 +299,19 @@ func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
 		return "", "", nil, fmt.Errorf("decode data URI base64: %w", err)
 	}
 	return fmt.Sprintf("output_%d", idx), mimeType, decoded, nil
+}
+
+func newKlingMediaClient(bypass *bool) *http.Client {
+	direct := bypass == nil || *bypass
+	return mcpclient.NewSafeMediaHTTPClient(defaultMediaDownloadTimeout,
+		func(*url.URL) bool { return direct },
+		func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || !kling.RegionCN.ValidResultURL(req.URL.String()) {
+				return errors.New("kling: refused media redirect")
+			}
+			req.Header.Del("Referer")
+			return nil
+		})
 }
 
 func newMediaDownloadHTTPClient() *http.Client {

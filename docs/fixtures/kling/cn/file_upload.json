@@ -1,0 +1,7 @@
+{
+  "expireAt": "float64",
+  "expire_at": "float64",
+  "ticket": "string",
+  "uploadUrl": "https://klingai.com",
+  "upload_url": "https://klingai.com"
+}

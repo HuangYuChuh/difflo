@@ -26,6 +26,19 @@ var nonSensitiveTokenMetricKeys = map[string]struct{}{
 	"reasoningtokens":  {},
 }
 
+var sensitiveExactNormalizedKeys = map[string]struct{}{
+	"ticket":         {},
+	"uploadticket":   {},
+	"accesskeyid":    {},
+	"ossaccesskeyid": {},
+	"awsaccesskeyid": {},
+	"ks3accesskeyid": {},
+	"codeverifier":   {},
+	"mcpsessionid":   {},
+	"kssig":          {},
+	"authkey":        {},
+}
+
 var (
 	authSchemePattern = regexp.MustCompile(`(?i)\b(Bearer|Basic|Digest|Token)\s+([A-Za-z0-9._~+/=-]{4,})`)
 
@@ -35,9 +48,17 @@ var (
 
 	jsonStringFieldPattern = regexp.MustCompile(`"((?:\\.|[^"\\])+)"(\s*:\s*)"(?:\\.|[^"\\])*"`)
 
+	escapedJSONStringFieldPattern = regexp.MustCompile(`\\"([A-Za-z0-9_.-]+)\\"(\s*:\s*)\\"(?:\\\\\\\\|\\\\\\"|\\\\[^\\"]|\\[^\\"]|[^\\"])*\\"`)
+
+	multipartFieldPattern = regexp.MustCompile(`(?i)(Content-Disposition\s*:\s*form-data\s*;[^\r\n]*?\bname\s*=\s*"([^"]+)"[^\r\n]*(?:\r?\n[A-Za-z0-9-]+:\s*[^\r\n]+)*\r?\n\r?\n)([\s\S]*?)(\r?\n--[^\r\n]+|\z)`)
+
+	escapedMultipartFieldPattern = regexp.MustCompile(`(?i)(Content-Disposition\s*:\s*form-data\s*;[^\\\r\n]*?\bname\s*=\s*\\"([^"\\]+)\\"(?:\\r\\n|\\n)(?:[A-Za-z0-9-]+:\s*[^\\\r\n]+(?:\\r\\n|\\n))*(?:\\r\\n|\\n))([\s\S]*?)((?:\\r\\n|\\n)--[^"\\\r\n]+|\\"|\z)`)
+
+	inlineMultipartNameValuePattern = regexp.MustCompile(`(?i)(\bname\s*=\s*"([A-Za-z0-9_.-]+)"\s*(?:,\s*|\s+)(?:value\s*[:=]\s*|[:=]\s*))("[^"]*"|'[^']*'|[^\s,;&)]+)`)
+
 	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
 
-	urlQueryPairPattern = regexp.MustCompile(`([?&])([A-Za-z0-9_.-]+)(=)([^&\s"']+)`)
+	urlQueryPairPattern = regexp.MustCompile(`(?i)(^|[?&]|\\u0026)([A-Za-z0-9_.-]+)(=)((?:\\/|[^&\s"'\\])+)`)
 
 	cliFlagPattern = regexp.MustCompile(`(--[A-Za-z0-9][A-Za-z0-9_-]*)(\s*=\s*|\s+)("[^"]*"|'[^']*'|[^\s,;&]+)`)
 
@@ -69,6 +90,13 @@ func IsSensitiveKey(key string) bool {
 	}
 	if _, ok := nonSensitiveTokenMetricKeys[norm]; ok {
 		return false
+	}
+	if _, ok := sensitiveExactNormalizedKeys[norm]; ok {
+		return true
+	}
+	lowerTrimmed := strings.ToLower(trimmed)
+	if strings.HasPrefix(lowerTrimmed, "x-amz-") || strings.HasPrefix(lowerTrimmed, "x_amz_") || strings.HasPrefix(norm, "xamz") {
+		return true
 	}
 
 	sensitiveSubstrings := []string{
@@ -112,6 +140,10 @@ func IsSensitiveKey(key string) bool {
 
 // Redact 对任意文本（错误消息、日志行、URL、Header、CLI 参数、环境变量、JSON 文本）中的敏感凭据执行安全脱敏。
 func Redact(text string) string {
+	return redactText(text, 0)
+}
+
+func redactText(text string, depth int) string {
 	if text == "" {
 		return ""
 	}
@@ -120,10 +152,63 @@ func Redact(text string) string {
 
 	out = jsonStringFieldPattern.ReplaceAllStringFunc(out, func(match string) string {
 		parts := jsonStringFieldPattern.FindStringSubmatch(match)
+		if len(parts) < 3 {
+			return match
+		}
+		prefix := `"` + parts[1] + `"` + parts[2]
+		if IsSensitiveKey(parts[1]) {
+			return prefix + `"` + RedactedPlaceholder + `"`
+		}
+		// MCP 的 text 字段可以多次封装 JSON，先逐层解码再识别票据和签名边界。
+		quoted := match[len(prefix):]
+		if !strings.Contains(quoted, `\`) {
+			return match
+		}
+		var inner string
+		if depth >= 8 || json.Unmarshal([]byte(quoted), &inner) != nil {
+			return prefix + `"` + RedactedPlaceholder + `"`
+		}
+		clean := redactText(inner, depth+1)
+		if clean == inner {
+			return match
+		}
+		encoded, err := json.Marshal(clean)
+		if err != nil {
+			return prefix + `"` + RedactedPlaceholder + `"`
+		}
+		return prefix + string(encoded)
+	})
+
+	out = escapedJSONStringFieldPattern.ReplaceAllStringFunc(out, func(match string) string {
+		parts := escapedJSONStringFieldPattern.FindStringSubmatch(match)
 		if len(parts) < 3 || !IsSensitiveKey(parts[1]) {
 			return match
 		}
-		return `"` + parts[1] + `"` + parts[2] + `"` + RedactedPlaceholder + `"`
+		return `\"` + parts[1] + `\"` + parts[2] + `\"` + RedactedPlaceholder + `\"`
+	})
+
+	out = multipartFieldPattern.ReplaceAllStringFunc(out, func(match string) string {
+		parts := multipartFieldPattern.FindStringSubmatch(match)
+		if len(parts) < 5 || !IsSensitiveKey(parts[2]) {
+			return match
+		}
+		return parts[1] + RedactedPlaceholder + parts[4]
+	})
+
+	out = escapedMultipartFieldPattern.ReplaceAllStringFunc(out, func(match string) string {
+		parts := escapedMultipartFieldPattern.FindStringSubmatch(match)
+		if len(parts) < 5 || !IsSensitiveKey(parts[2]) {
+			return match
+		}
+		return parts[1] + RedactedPlaceholder + parts[4]
+	})
+
+	out = inlineMultipartNameValuePattern.ReplaceAllStringFunc(out, func(match string) string {
+		parts := inlineMultipartNameValuePattern.FindStringSubmatch(match)
+		if len(parts) < 4 || !IsSensitiveKey(parts[2]) {
+			return match
+		}
+		return parts[1] + RedactedPlaceholder
 	})
 
 	out = urlQueryPairPattern.ReplaceAllStringFunc(out, func(match string) string {

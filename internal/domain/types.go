@@ -74,6 +74,7 @@ type HealthSnapshot struct {
 
 // CapabilitySet 描述适配器对媒体参数的支持边界。
 type CapabilitySet struct {
+	QueryOnly      bool        `json:"query_only,omitempty"`
 	MediaKinds     []MediaKind `json:"media_kinds"`
 	Models         []string    `json:"models"`
 	AspectRatios   []string    `json:"aspect_ratios,omitempty"`
@@ -85,6 +86,7 @@ type CapabilitySet struct {
 
 // AccountState 描述路由决策所需的单个账号快照。
 type AccountState struct {
+	BindingID      string         `json:"-"`
 	ID             string         `json:"id"`
 	Provider       string         `json:"provider"`
 	Alias          string         `json:"alias"`

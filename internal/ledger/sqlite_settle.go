@@ -5,13 +5,21 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 )
 
 // Commit 幂等结算预占租约，更新最终影子余额与日消耗计数，并在半开探针成功后清除探针标记。
 func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualCost float64) error {
+	return l.commit(ctx, reservationID, actualCost, true)
+}
+
+// CommitPending 在完成时仍无费用凭据的情况下释放名额，保留待查账标记。
+func (l *SQLiteLedger) CommitPending(ctx context.Context, reservationID string) error {
+	return l.commit(ctx, reservationID, 0, false)
+}
+
+func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualCost float64, known bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -21,16 +29,15 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 
 	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		var (
-			accountID   string
-			bucketKind  string
-			preDeducted float64
-			statusStr   string
+			accountID  string
+			bucketKind string
+			statusStr  string
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT account_id, bucket_kind, pre_deducted, status FROM reservations WHERE id = ?`,
+			`SELECT account_id, bucket_kind, status FROM reservations WHERE id = ?`,
 			reservationID,
-		).Scan(&accountID, &bucketKind, &preDeducted, &statusStr)
+		).Scan(&accountID, &bucketKind, &statusStr)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
 		}
@@ -50,6 +57,10 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 			return fmt.Errorf("ledger: unknown reservation status %q", statusStr)
 		}
 
+		var cost *float64
+		if known {
+			cost = &actualCost
+		}
 		now := normalizeTime(l.clock())
 
 		var (
@@ -76,7 +87,8 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 					ctx,
 					`UPDATE accounts
 					 SET active_slots = ?, requires_probe = 0,
-					     cooldown_until_sec = NULL, cooldown_until_nsec = NULL, cooldown_reason = ''
+					     cooldown_until_sec = NULL, cooldown_until_nsec = NULL, cooldown_reason = '',
+					     mutation_epoch = mutation_epoch + 1
 					 WHERE id = ?`,
 					nextSlots,
 					accountID,
@@ -86,7 +98,7 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 			} else {
 				if _, err := conn.ExecContext(
 					ctx,
-					`UPDATE accounts SET active_slots = ? WHERE id = ?`,
+					`UPDATE accounts SET active_slots = ?, mutation_epoch = mutation_epoch + 1 WHERE id = ?`,
 					nextSlots,
 					accountID,
 				); err != nil {
@@ -94,28 +106,8 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 				}
 			}
 
-			var remaining float64
-			bErr := conn.QueryRowContext(
-				ctx,
-				`SELECT remaining FROM account_buckets WHERE account_id = ? AND kind = ?`,
-				accountID,
-				bucketKind,
-			).Scan(&remaining)
-			if bErr == nil {
-				settled := sanitizeBalance(math.Max(0, remaining+preDeducted-actualCost))
-				if _, err := conn.ExecContext(
-					ctx,
-					`UPDATE account_buckets
-					 SET remaining = ?, daily_used = daily_used + 1
-					 WHERE account_id = ? AND kind = ?`,
-					settled,
-					accountID,
-					bucketKind,
-				); err != nil {
-					return fmt.Errorf("ledger: settle bucket on commit: %w", err)
-				}
-			} else if !errors.Is(bErr, sql.ErrNoRows) {
-				return fmt.Errorf("ledger: query bucket on commit: %w", bErr)
+			if err := chargeTx(ctx, conn, accountID, bucketKind, reservationID, cost, true); err != nil {
+				return err
 			}
 		} else if !errors.Is(accErr, sql.ErrNoRows) {
 			return fmt.Errorf("ledger: query account on commit: %w", accErr)
@@ -127,7 +119,7 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 			 SET status = ?, actual_cost = ?, settled_at_sec = ?, settled_at_nsec = ?
 			 WHERE id = ?`,
 			string(statusCommitted),
-			actualCost,
+			cost,
 			now.Unix(),
 			int64(now.Nanosecond()),
 			reservationID,
@@ -181,7 +173,8 @@ func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error 
 		if _, err := conn.ExecContext(
 			ctx,
 			`UPDATE accounts
-			 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END
+			 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END,
+			     mutation_epoch = mutation_epoch + 1
 			 WHERE id = ?`,
 			accountID,
 		); err != nil {
@@ -284,7 +277,8 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 			if _, err := conn.ExecContext(
 				ctx,
 				`UPDATE accounts
-				 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END
+				 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END,
+				     mutation_epoch = mutation_epoch + 1
 				 WHERE id = ?`,
 				item.accountID,
 			); err != nil {

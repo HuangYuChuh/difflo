@@ -111,7 +111,7 @@ func (l *SQLiteLedger) AcquireSlot(
 
 		if _, err := conn.ExecContext(
 			ctx,
-			`UPDATE accounts SET active_slots = active_slots + 1 WHERE id = ?`,
+			`UPDATE accounts SET active_slots = active_slots + 1, mutation_epoch = mutation_epoch + 1 WHERE id = ?`,
 			accountID,
 		); err != nil {
 			return fmt.Errorf("ledger: increment active_slots: %w", err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"slices"
@@ -30,10 +31,13 @@ type Engine struct {
 	closed     bool
 	jobsByID   map[string]*jobEntry
 	jobsByIdem map[string]*jobEntry
+	pending    map[*jobEntry]*pendingQuery
 
 	wg         sync.WaitGroup
 	closeOnce  sync.Once
 	allStopped chan struct{}
+	execution  io.Closer
+	closeErr   error
 }
 
 // New 初始化两阶段异步任务状态机。
@@ -47,6 +51,7 @@ func New(l ledger.Ledger, adapters map[string]adapter.ProviderAdapter, cfg Confi
 		bgCancel:   bgCancel,
 		jobsByID:   make(map[string]*jobEntry),
 		jobsByIdem: make(map[string]*jobEntry),
+		pending:    make(map[*jobEntry]*pendingQuery),
 		allStopped: make(chan struct{}),
 	}
 }
@@ -69,9 +74,9 @@ func (e *Engine) Submit(ctx context.Context, spec domain.JobSpec) (Job, error) {
 	}
 
 	e.submitMu.Lock()
-	if e.isClosed() {
+	if err := e.claimLocked(ctx); err != nil {
 		e.submitMu.Unlock()
-		return Job{}, ErrEngineClosed
+		return Job{}, err
 	}
 
 	idemKey := strings.TrimSpace(cleanSpec.IdempotencyKey)
@@ -181,6 +186,7 @@ func (e *Engine) Cancel(ctx context.Context, jobID string) error {
 		return ErrJobAlreadyTerminal
 	}
 
+	e.wakeQuery(entry)
 	select {
 	case <-entry.done:
 		finalSnap := entry.snapshot()
@@ -206,6 +212,7 @@ func (e *Engine) cancelPersistedUnhydrated(ctx context.Context, jobID string) er
 			}
 			return ErrJobAlreadyTerminal
 		}
+		e.wakeQuery(entry)
 		select {
 		case <-entry.done:
 			if entry.snapshot().Phase != domain.PhaseCanceled {
@@ -218,8 +225,8 @@ func (e *Engine) cancelPersistedUnhydrated(ctx context.Context, jobID string) er
 	}
 	defer e.submitMu.Unlock()
 
-	if e.isClosed() {
-		return ErrEngineClosed
+	if err := e.claimLocked(ctx); err != nil {
+		return err
 	}
 
 	persisted, err := e.cfg.Store.Get(ctx, jobID)
@@ -230,7 +237,25 @@ func (e *Engine) cancelPersistedUnhydrated(ctx context.Context, jobID string) er
 		return ErrJobAlreadyTerminal
 	}
 
-	_, _, _, resID := resolveRecoveryAffinity(persisted)
+	provider, account, _, resID := resolveRecoveryAffinity(persisted)
+	if restorer, ok := e.adapters[provider].(adapter.ReceiptRestorer); ok && isSubmitCommittedOrUncertain(persisted) {
+		r, err := restorer.RestoreReceipt(ctx, account, persisted.Spec.IdempotencyKey, persisted.Receipt)
+		if err != nil && !errors.Is(err, adapter.ErrSubmitUncertain) {
+			return err
+		}
+		if err == nil {
+			persisted.Receipt = &r
+			if r.CreditCostKnown {
+				persisted.CreditCost = r.CreditCost
+				if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && resID != "" {
+					err := marker.MarkReservationSubmitted(ctx, resID, r.CreditCost)
+					if err != nil && !isStaleReservationError(err) {
+						return err
+					}
+				}
+			}
+		}
+	}
 	e.releaseStaleReservation(resID)
 	for _, att := range persisted.Attempts {
 		if att.FinishedAt.IsZero() && att.ReservationID != "" && att.ReservationID != resID {
@@ -309,19 +334,25 @@ func (e *Engine) Close(ctx context.Context) error {
 		e.submitMu.Lock()
 		e.mu.Lock()
 		e.closed = true
+		e.bgCancel()
+		for entry := range e.pending {
+			e.resumeQueryLocked(entry)
+		}
 		e.mu.Unlock()
 		e.submitMu.Unlock()
 
-		e.bgCancel()
 		go func() {
 			e.wg.Wait()
+			if e.execution != nil {
+				e.closeErr = e.execution.Close()
+			}
 			close(e.allStopped)
 		}()
 	})
 
 	select {
 	case <-e.allStopped:
-		return nil
+		return e.closeErr
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -383,9 +414,16 @@ func (e *Engine) finalizeRunner(jobCtx context.Context, entry *jobEntry) {
 		entry.finishFailed(-1, "internal_panic", fmt.Sprintf("job execution panicked: %v", r), 0, e.now())
 		_ = e.persistJob(entry)
 	} else if !entry.isTerminal() {
+		if e.scheduleQuery(jobCtx, entry) {
+			e.wg.Done()
+			return
+		}
 		if entry.isShutdownPreserved() || (e.cfg.Store != nil && jobCtx.Err() != nil && entry.tryPreserveForShutdown()) {
 			entry.closeSubscribers()
 		} else if e.shouldAbortRun(jobCtx, entry) {
+			if entry.retryQuery {
+				e.releaseStaleReservation(entry.snapshot().ReservationID)
+			}
 			entry.finishCanceled(-1, "job_canceled", "job canceled", e.now())
 			_ = e.persistJob(entry)
 		} else {

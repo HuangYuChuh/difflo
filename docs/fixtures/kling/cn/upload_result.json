@@ -1,0 +1,12 @@
+{
+  "cost": "float64",
+  "data": {
+    "fileSize": "float64",
+    "fileType": "string",
+    "url": "https://p2-fdl.klingai.com"
+  },
+  "message": "string",
+  "result": "float64",
+  "status": "float64",
+  "timestamp": "float64"
+}

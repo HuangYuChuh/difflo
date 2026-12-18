@@ -97,7 +97,7 @@ flowchart LR
 
     subgraph Channels["Official Upstream Channels"]
         C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
-        C2["Official CLI Sandboxes (Dreamina, Kling, Vidu)"]
+        C2["Official CLI Sandboxes (Dreamina, Vidu)"]
         C3["Pay-as-you-go Fallback APIs"]
     end
 
@@ -195,7 +195,7 @@ curl -X POST 127.0.0.1:3426/v1/media/jobs \
   -H "Idempotency-Key: shot-001-v1" \
   -d '{
     "kind": "video",
-    "model": "kling-v2",
+    "model": "kling-video-v3_0_turbo",
     "prompt": "Aerial tracking shot over neon-lit wet streets at dusk, 35mm cinema lens",
     "aspect_ratio": "16:9",
     "resolution": "1080p",
@@ -232,7 +232,7 @@ Implemented in [`internal/mcp/tools.go`](internal/mcp/tools.go):
 
 - [Architecture Specification (`docs/architecture.md`)](docs/architecture.md) — System topology, unified protocol contracts, two-phase state machine, shadow credit ledger, and provider adapter matrix.
 - [Repository Guardrails (`AGENTS.md`)](AGENTS.md) — Non-negotiable architectural rules (no web scraping, no double credit deduction, secret hygiene, pure deterministic routing).
-- [Official Provider Contract Fixtures (`docs/fixtures/`)](docs/fixtures/) — Verified upstream integration notes for [LibTV Official Remote MCP](docs/fixtures/libtv/README.md) and [Dreamina Official CLI](docs/fixtures/dreamina/README.md).
+- [Official Provider Contract Fixtures (`docs/fixtures/`)](docs/fixtures/) — Integration notes for [Kling Official Remote MCP](docs/fixtures/kling/README.md), [LibTV Official Remote MCP](docs/fixtures/libtv/README.md) and [Dreamina Official CLI](docs/fixtures/dreamina/README.md).
 - [LLM Context Index (`llms.txt`)](llms.txt) — Structured machine-readable overview for AI coding assistants and generative search engines.
 
 ## Contributing & License

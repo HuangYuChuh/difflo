@@ -32,8 +32,8 @@ func (e *Engine) Recover(ctx context.Context) error {
 	e.submitMu.Lock()
 	defer e.submitMu.Unlock()
 
-	if e.isClosed() {
-		return ErrEngineClosed
+	if err := e.claimLocked(ctx); err != nil {
+		return err
 	}
 
 	nonTerminal, err := e.cfg.Store.ListNonTerminal(ctx)
@@ -103,7 +103,8 @@ func (e *Engine) Recover(ctx context.Context) error {
 			rollbackScheduled()
 			return ErrEngineClosed
 		}
-		if _, exists := e.jobsByID[cloned.ID]; exists {
+		if active, exists := e.jobsByID[cloned.ID]; exists {
+			e.resumeQueryLocked(active)
 			e.mu.Unlock()
 			continue
 		}
@@ -151,8 +152,8 @@ func (e *Engine) Recover(ctx context.Context) error {
 				continue
 			}
 
-			adp, hasAdapter := e.adapters[provider]
-			if !hasAdapter || adp == nil {
+			adp := e.adapters[provider]
+			if adp == nil && !e.cfg.JournalProviders[provider] {
 				_ = settler.Release()
 				entry.finishFailed(attemptIdx, "adapter_not_found", fmt.Sprintf("provider adapter %q is not registered for recovery", provider), cloned.Progress, e.now())
 				_ = e.persistJob(entry)
@@ -165,8 +166,6 @@ func (e *Engine) Recover(ctx context.Context) error {
 			var receiptCopy *adapter.UpstreamReceipt
 			if cloned.Receipt != nil {
 				rc := *cloned.Receipt
-				rc.Provider = provider
-				rc.AccountID = accountID
 				receiptCopy = &rc
 			}
 
@@ -300,10 +299,26 @@ func (e *Engine) runRecoveredCommittedJob(
 
 	keepReservationForRecovery := false
 	defer func() {
-		if !keepReservationForRecovery {
+		if !keepReservationForRecovery && !entry.retryQuery {
 			_ = settler.Release()
 		}
 	}()
+
+	if adp == nil {
+		if receipt != nil && receipt.AccountID == accountID && receipt.Provider == provider {
+			settler.markSubmitted(receipt.CreditCost, receipt.CreditCostKnown)
+		}
+		e.pauseQuery(entry, "adapter_pending", "restore the original provider configuration to resume this task")
+		return
+	}
+	if restorer, ok := adp.(adapter.ReceiptRestorer); ok {
+		r, err := e.restoreReceipt(jobCtx, entry, attemptIdx, restorer, settler, receipt)
+		if err != nil {
+			return
+		}
+		keepReservationForRecovery = e.pollLoop(jobCtx, entry, attemptIdx, attemptStartedAt, adp, r, settler)
+		return
+	}
 
 	if e.shouldAbortRun(jobCtx, entry) {
 		if e.abortOrCancel(jobCtx, entry, attemptIdx, "job canceled before recovery reconciliation") {
@@ -320,6 +335,7 @@ func (e *Engine) runRecoveredCommittedJob(
 		pinnedReceipt = *receipt
 		pinnedReceipt.Provider = provider
 		pinnedReceipt.AccountID = accountID
+		settler.markSubmitted(pinnedReceipt.CreditCost, pinnedReceipt.CreditCostKnown)
 	}
 
 	idemKey := strings.TrimSpace(entry.specSnapshot().IdempotencyKey)
@@ -371,7 +387,9 @@ func (e *Engine) runRecoveredCommittedJob(
 
 			_ = settler.Release()
 			errCode := "reconcile_error"
-			if timedOut {
+			if errors.Is(recErr, adapter.ErrSubmitUncertain) {
+				errCode = "submit_uncertain"
+			} else if timedOut {
 				errCode = "reconcile_timeout"
 			}
 			finishTime := e.now()
@@ -403,6 +421,9 @@ func (e *Engine) runRecoveredCommittedJob(
 			return
 		}
 
+		if status.Phase == domain.PhaseQueued || status.Phase == domain.PhaseCommitted || status.Phase == domain.PhaseRunning {
+			settler.markSubmitted(status.CreditCost, status.CreditCostKnown)
+		}
 		if entry.updateNonTerminalProgress(attemptIdx, domain.PhaseReconciling, status.Progress, e.now()) {
 			_ = e.persistJob(entry)
 		}

@@ -86,6 +86,9 @@ type BucketConfig struct {
 
 // AccountConfig configures a single provider account in the Difflo pool.
 type AccountConfig struct {
+	Region              string `json:"region,omitempty"`
+	PreferWatermarkFree *bool  `json:"prefer_watermark_free,omitempty"`
+
 	ID             string                `json:"id"`
 	Provider       string                `json:"provider,omitempty"`
 	Alias          string                `json:"alias,omitempty"`
@@ -202,6 +205,10 @@ func resolveAccount(acc AccountConfig, defaultProvider string, defaultChannel do
 		out.Provider = strings.TrimSpace(defaultProvider)
 	}
 	out.Alias = strings.TrimSpace(out.Alias)
+	out.Region = strings.TrimSpace(out.Region)
+	if out.Provider == "kling" && out.Region == "" {
+		out.Region = "cn"
+	}
 	if out.Alias == "" {
 		out.Alias = out.ID
 	}
@@ -242,7 +249,7 @@ func DefaultChannelForProvider(provider string) domain.ChannelKind {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "dreamina":
 		return domain.ChannelOfficialCLI
-	case "libtv":
+	case "libtv", "kling":
 		return domain.ChannelOfficialMCP
 	default:
 		return domain.ChannelOfficialAPI
@@ -290,6 +297,14 @@ func (c Config) validate() error {
 
 		if acc.Provider == "" {
 			return fmt.Errorf("%w: account %q missing provider", ErrInvalidConfig, acc.ID)
+		}
+		if acc.Provider == "kling" {
+			if acc.Channel != domain.ChannelOfficialMCP || (acc.Region != "cn" && acc.Region != "global") {
+				return fmt.Errorf("%w: kling requires official_mcp and cn or global", ErrInvalidConfig)
+			}
+			if acc.BaseURL != "" || c.Providers["kling"].Endpoint != "" {
+				return fmt.Errorf("%w: kling endpoints are fixed by region", ErrInvalidConfig)
+			}
 		}
 		if !isValidChannel(acc.Channel) {
 			return fmt.Errorf("%w: account %q has unsupported channel %q", ErrInvalidConfig, acc.ID, acc.Channel)

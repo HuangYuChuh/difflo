@@ -1,0 +1,20 @@
+{
+  "createTime": "float64",
+  "create_time": "float64",
+  "finishTime": "float64",
+  "finish_time": "float64",
+  "generationId": "string",
+  "generation_id": "string",
+  "status": "COMPLETED",
+  "works": [
+    {
+      "contentType": "video",
+      "content_type": "video",
+      "coverUrl": "https://p2-fdl.klingai.com",
+      "cover_url": "https://p2-fdl.klingai.com",
+      "status": "COMPLETED",
+      "url": "https://v4-fdl.kechuangai.com",
+      "workRef": "string"
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
@@ -184,7 +185,7 @@ func jobToRecord(j engine.Job) *gateway.JobRecord {
 		Message:        buildStatusMessage(j.Phase, j.ErrorText),
 		MediaURLs:      urls,
 		Assets:         buildMediaAssets(j.Spec, urls),
-		Error:          buildJobError(j.Phase, j.ErrorCode, j.ErrorText),
+		Error:          buildJobError(j.Phase, j.Provider, j.ErrorCode, j.ErrorText),
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
 	}
@@ -205,13 +206,13 @@ func eventToJobEvent(seq int64, spec domain.JobSpec, ev engine.Event) gateway.Jo
 		Message:   buildStatusMessage(ev.Phase, ev.ErrorText),
 		MediaURLs: urls,
 		Assets:    buildMediaAssets(spec, urls),
-		Error:     buildJobError(ev.Phase, ev.ErrorCode, ev.ErrorText),
+		Error:     buildJobError(ev.Phase, ev.Provider, ev.ErrorCode, ev.ErrorText),
 		Timestamp: ev.Timestamp,
 	})
 }
 
 func buildStatusMessage(phase domain.JobPhase, errText string) string {
-	if (phase == domain.PhaseFailed || phase == domain.PhaseCanceled) && strings.TrimSpace(errText) != "" {
+	if (phase == domain.PhaseFailed || phase == domain.PhaseCanceled || phase == domain.PhaseReconciling) && strings.TrimSpace(errText) != "" {
 		return gateway.SanitizeMessage(strings.TrimSpace(errText))
 	}
 	return string(phase)
@@ -296,8 +297,8 @@ func inferMimeType(rawURL string) string {
 	}
 }
 
-func buildJobError(phase domain.JobPhase, code, text string) *gateway.JobError {
-	if phase != domain.PhaseFailed && phase != domain.PhaseCanceled {
+func buildJobError(phase domain.JobPhase, provider, code, text string) *gateway.JobError {
+	if phase != domain.PhaseFailed && phase != domain.PhaseCanceled && !(phase == domain.PhaseReconciling && code != "") {
 		return nil
 	}
 	cleanCode := strings.TrimSpace(code)
@@ -319,13 +320,16 @@ func buildJobError(phase domain.JobPhase, code, text string) *gateway.JobError {
 	return &gateway.JobError{
 		Code:      cleanCode,
 		Message:   cleanText,
-		Retryable: isRetryableErrorCode(cleanCode),
+		Retryable: isRetryableErrorCode(provider, cleanCode),
 	}
 }
 
-func isRetryableErrorCode(code string) bool {
+func isRetryableErrorCode(provider, code string) bool {
 	switch code {
-	case "reconcile_timeout", "reconcile_error", "slot_acquire_failed", "ledger_snapshot_error", "all_candidates_failed", "no_eligible_account":
+	case "reconcile_timeout", "reconcile_error":
+		// 可灵对账异常时，原任务仍可能在运行或已扣费。
+		return provider != kling.ProviderName
+	case "slot_acquire_failed", "ledger_snapshot_error", "all_candidates_failed", "no_eligible_account":
 		return true
 	default:
 		return false

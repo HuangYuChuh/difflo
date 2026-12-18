@@ -15,7 +15,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/app/`: Runtime wiring (`Build`, `BuildFromConfig`, `Runtime`, `StartBackground`, `DoctorReport`, `QuotaReport`) and `EngineJobService` bridge between `internal/engine` and `internal/gateway`, plus end-to-end integration tests.
 - `internal/config/`: JSON configuration loader, account resolution, and `master.key` / `DIFFLO_MASTER_KEY` resolution.
 - `internal/domain/`: Core types for jobs, media assets, accounts, credit buckets, capabilities, and route modes.
-- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`dreamina/`, `libtv/`, `payg/`).
+- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`dreamina/`, `kling/`, `libtv/`, `payg/`).
 - `internal/staging/`: Content-addressed local/memory reference media store with magic-byte validation and size guards.
 - `internal/router/`: Deterministic route planner (`smart_burn`, `smart_value`, `smart_fast`, `order`).
 - `internal/ledger/`: Memory and pure-Go SQLite shadow credit ledger, concurrency slot locks, lease reclamation, EWMA health writeback, and cooldown tracking.
@@ -23,7 +23,9 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/engine/`: Two-phase async job state machine (`Preparing` failover vs `Committed` account-affine poll & `Reconcile`).
 - `internal/gateway/`: Asynchronous HTTP REST API (`/v1/media/assets`, `/v1/media/quote`, `/v1/media/jobs`, SSE), and OpenAI image compatibility endpoint.
 - `internal/mcp/`: Dual-mode MCP server (stdio and Streamable HTTP) for `generate_image`, `submit_video_job`, and `get_media_job`.
-- `internal/e2e/`: Cross-platform offline deterministic full-stack smoke tests and opt-in `DIFFLO_LIVE_DREAMINA=1` live generation smoke tests.
+- `internal/mcpclient/`: Shared Remote MCP transport, JSON-RPC and SSE decoding, session negotiation, OAuth discovery and encrypted token storage.
+- `internal/adapter/kling/`: Regional Kling Remote MCP with read-only login by default. Generation requires explicit OAuth consent and verified regional media hosts. Keep the SQLite submit journal with the engine database and use the original account for recovery. Contract samples live in `docs/fixtures/kling/`.
+- `internal/e2e/`: Offline smoke tests and Kling SQLite recovery. The `klinglive` build tag enables verification of an existing Kling task without new generation. `DIFFLO_LIVE_DREAMINA=1` enables live Dreamina generation.
 - `docs/`: Architecture specification, handoff guide, and sanitized official provider contract fixtures (`docs/fixtures/`).
 
 ## Local Verification

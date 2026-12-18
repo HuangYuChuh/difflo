@@ -7,8 +7,19 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
-// ErrQuotaUnsupported 表示上游官方通道未提供实时余额查询接口（如 LibTV 官方 MCP）。
-var ErrQuotaUnsupported = errors.New("provider does not expose live quota endpoint")
+var (
+	ErrOriginalLoginRequired = errors.New("original account authorization required")
+	ErrReceiptIdentity       = errors.New("original receipt identity could not be verified")
+
+	// ErrSubmitUncertain 表示请求可能已经扣费，客户端不得重新发起生成。
+	ErrSubmitUncertain = errors.New("submission unconfirmed, do not resubmit")
+	// ErrQuotaUnsupported 表示上游官方通道未提供实时余额查询接口（如 LibTV 官方 MCP）。
+	ErrQuotaUnsupported = errors.New("provider does not expose live quota endpoint")
+	// ErrCandidateIneligible 表示当前账号不满足模型灰度权限或最低实时门槛，引擎应零惩罚跳过该候选切换下一账号。
+	ErrCandidateIneligible = errors.New("candidate account is ineligible for job")
+	// ErrSubmitRejectedBeforeCommit 表示上游在 Submit 期同步明确拒绝且未建单未扣费，允许释放槽位并安全换号故障转移。
+	ErrSubmitRejectedBeforeCommit = errors.New("upstream rejected submit before commit without deduction")
+)
 
 // PreparedPayload 保存准备阶段（素材转存与参数标准化）产出的可执行载荷。
 type PreparedPayload struct {
@@ -23,16 +34,27 @@ type UpstreamReceipt struct {
 	Provider      string
 	AccountID     string
 	UpstreamJobID string
+	BindingID     string `json:"binding_id,omitempty"`
+	TaskTraceID   string `json:"task_trace_id,omitempty"`
+	// 提交时已知的上游扣费，零积分也必须明确标记。
+	CreditCost      float64 `json:"credit_cost,omitempty"`
+	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`
+}
+
+// ReceiptRestorer 从本地提交日志核对或补齐回执。恢复过程中禁止重新提交。
+type ReceiptRestorer interface {
+	RestoreReceipt(ctx context.Context, accountID, key string, saved *UpstreamReceipt) (UpstreamReceipt, error)
 }
 
 // UpstreamStatus 描述上游任务状态与产出的媒体地址。
 type UpstreamStatus struct {
-	Phase      domain.JobPhase
-	Progress   int
-	MediaURLs  []string
-	ErrorCode  string
-	ErrorText  string
-	CreditCost float64
+	Phase           domain.JobPhase
+	Progress        int
+	MediaURLs       []string
+	ErrorCode       string
+	ErrorText       string
+	CreditCost      float64
+	CreditCostKnown bool
 }
 
 // QuotaSnapshot 描述从上游实时读取的账号积分状态。

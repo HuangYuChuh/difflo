@@ -39,6 +39,7 @@ type initProviderTemplate struct {
 }
 
 type initAccountTemplate struct {
+	Region         string               `json:"region,omitempty"`
 	ID             string               `json:"id"`
 	Alias          string               `json:"alias"`
 	Enabled        bool                 `json:"enabled"`
@@ -163,6 +164,14 @@ func defaultInitConfigTemplate(resolvedDir string) initConfigTemplate {
 						},
 					},
 				},
+			},
+			"kling": {
+				Channel: domain.ChannelOfficialMCP,
+				Accounts: []initAccountTemplate{{
+					ID: "kling-example", Alias: "Kling Official Remote MCP Example",
+					Region: "cn", Enabled: false, Priority: 3, MaxConcurrency: 1,
+					Buckets: []initBucketTemplate{{Kind: domain.BucketMonthlySub}},
+				}},
 			},
 			"libtv": {
 				Channel:  domain.ChannelOfficialMCP,

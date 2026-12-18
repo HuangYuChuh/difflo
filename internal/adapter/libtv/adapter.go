@@ -67,6 +67,7 @@ type submittedTaskMeta struct {
 type Adapter struct {
 	oauth      *OAuthClient
 	mcp        *MCPClient
+	vault      vault.Vault
 	httpClient *http.Client
 	accounts   map[string]AccountConfig
 	refLoader  ReferenceLoader
@@ -103,6 +104,7 @@ func New(cfg Config) *Adapter {
 	return &Adapter{
 		oauth:          NewOAuthClient(cfg.Vault, httpClient, clock),
 		mcp:            NewMCPClient(mcpEndpoint, httpClient),
+		vault:          cfg.Vault,
 		httpClient:     httpClient,
 		accounts:       accounts,
 		refLoader:      cfg.ReferenceLoader,
@@ -222,13 +224,13 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	}
 
 	var resp struct {
-		TaskID          string `json:"taskId"`
-		TaskIDSnake     string `json:"task_id"`
-		NodeID          string `json:"nodeId"`
-		NodeIDSnake     string `json:"node_id"`
-		ProjectID       string `json:"projectId"`
-		ProjectUUID     string `json:"projectUuid"`
-		Plan            *struct {
+		TaskID      string `json:"taskId"`
+		TaskIDSnake string `json:"task_id"`
+		NodeID      string `json:"nodeId"`
+		NodeIDSnake string `json:"node_id"`
+		ProjectID   string `json:"projectId"`
+		ProjectUUID string `json:"projectUuid"`
+		Plan        *struct {
 			NodeID string `json:"nodeId"`
 		} `json:"plan"`
 		OperationResult *struct {
@@ -331,9 +333,9 @@ func (a *Adapter) saveSubmittedTask(accountID, idemKey string, meta submittedTas
 	a.submittedByKey[mapKey] = meta
 	a.mu.Unlock()
 
-	if a.oauth != nil && a.oauth.vault != nil {
+	if a.vault != nil {
 		if raw, err := json.Marshal(meta); err == nil {
-			_ = a.oauth.vault.Set("libtv/reconcile/"+accountID+"/"+idemKey, vault.NewSecretString(string(raw)))
+			_ = a.vault.Set("libtv/reconcile/"+accountID+"/"+idemKey, vault.NewSecretString(string(raw)))
 		}
 	}
 }
@@ -346,8 +348,8 @@ func (a *Adapter) loadSubmittedTask(accountID, idemKey string) (submittedTaskMet
 	if ok {
 		return meta, true
 	}
-	if a.oauth != nil && a.oauth.vault != nil {
-		if secret, err := a.oauth.vault.Get("libtv/reconcile/" + accountID + "/" + idemKey); err == nil {
+	if a.vault != nil {
+		if secret, err := a.vault.Get("libtv/reconcile/" + accountID + "/" + idemKey); err == nil {
 			var stored submittedTaskMeta
 			if json.Unmarshal([]byte(secret.Expose()), &stored) == nil {
 				a.mu.Lock()
@@ -375,8 +377,6 @@ func (a *Adapter) accountConfig(accountID string) (AccountConfig, error) {
 	}
 	return acc, nil
 }
-
-
 
 func resolveIdempotencyKey(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)

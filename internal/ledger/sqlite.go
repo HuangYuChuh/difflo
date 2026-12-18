@@ -20,6 +20,7 @@ const sqliteBusyTimeoutMS = 5000
 const sqliteSchemaDDL = `
 CREATE TABLE IF NOT EXISTS accounts (
 	id TEXT PRIMARY KEY,
+	binding_id TEXT NOT NULL DEFAULT '',
 	provider TEXT NOT NULL,
 	alias TEXT NOT NULL,
 	channel TEXT NOT NULL,
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS accounts (
 	cooldown_until_nsec INTEGER,
 	requires_probe INTEGER NOT NULL,
 	cooldown_reason TEXT NOT NULL DEFAULT '',
-	health_samples INTEGER NOT NULL DEFAULT 0
+	health_samples INTEGER NOT NULL DEFAULT 0,
+	mutation_epoch INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS account_buckets (
@@ -58,6 +60,10 @@ CREATE TABLE IF NOT EXISTS reservations (
 	bucket_kind TEXT NOT NULL,
 	estimated REAL NOT NULL,
 	pre_deducted REAL NOT NULL,
+	submitted INTEGER NOT NULL DEFAULT 0,
+	upstream_deducted REAL NOT NULL DEFAULT 0,
+	charge_pending INTEGER NOT NULL DEFAULT 0,
+	observed_debit REAL NOT NULL DEFAULT 0,
 	actual_cost REAL,
 	status TEXT NOT NULL,
 	reserved_at_sec INTEGER NOT NULL,
@@ -173,57 +179,102 @@ func (l *SQLiteLedger) initialize(ctx context.Context) error {
 	if _, err := l.db.ExecContext(ctx, sqliteSchemaDDL); err != nil {
 		return fmt.Errorf("ledger: migrate sqlite schema: %w", err)
 	}
-	if err := l.ensureAccountsHealthSamplesColumn(ctx); err != nil {
+	if err := l.ensureIncrementalColumns(ctx); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (l *SQLiteLedger) ensureAccountsHealthSamplesColumn(ctx context.Context) error {
+func (l *SQLiteLedger) ensureIncrementalColumns(ctx context.Context) error {
 	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
-		rows, err := conn.QueryContext(ctx, "PRAGMA table_info(accounts);")
+		accCols, err := inspectTableColumns(ctx, conn, "accounts")
 		if err != nil {
-			return fmt.Errorf("ledger: inspect accounts table columns: %w", err)
+			return err
 		}
-		hasHealthSamples := false
-		for rows.Next() {
-			var (
-				cid       int
-				name      string
-				colType   string
-				notNull   int
-				dfltValue sql.NullString
-				pk        int
-			)
-			if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("ledger: scan accounts table_info: %w", err)
-			}
-			if name == "health_samples" {
-				hasHealthSamples = true
+		if !accCols["binding_id"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN binding_id TEXT NOT NULL DEFAULT ''"); err != nil {
+				return fmt.Errorf("ledger: migrate accounts.binding_id: %w", err)
 			}
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("ledger: iterate accounts table_info: %w", err)
+		if !accCols["health_samples"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN health_samples INTEGER NOT NULL DEFAULT 0;"); err != nil {
+				return fmt.Errorf("ledger: migrate accounts.health_samples column: %w", err)
+			}
+			if _, err := conn.ExecContext(
+				ctx,
+				"UPDATE accounts SET health_samples = 1 WHERE health_samples = 0 AND (success_rate > 0 OR ewma_latency_ns > 0);",
+			); err != nil {
+				return fmt.Errorf("ledger: backfill accounts.health_samples: %w", err)
+			}
 		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("ledger: close accounts table_info cursor: %w", err)
+		if !accCols["mutation_epoch"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN mutation_epoch INTEGER NOT NULL DEFAULT 0;"); err != nil {
+				return fmt.Errorf("ledger: migrate accounts.mutation_epoch column: %w", err)
+			}
+			if _, err := conn.ExecContext(ctx, "UPDATE accounts SET mutation_epoch = 1 WHERE mutation_epoch = 0;"); err != nil {
+				return fmt.Errorf("ledger: backfill accounts.mutation_epoch: %w", err)
+			}
 		}
-		if hasHealthSamples {
-			return nil
+
+		resCols, err := inspectTableColumns(ctx, conn, "reservations")
+		if err != nil {
+			return err
 		}
-		if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN health_samples INTEGER NOT NULL DEFAULT 0;"); err != nil {
-			return fmt.Errorf("ledger: migrate accounts.health_samples column: %w", err)
+		if !resCols["submitted"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0;"); err != nil {
+				return fmt.Errorf("ledger: migrate reservations.submitted column: %w", err)
+			}
 		}
-		if _, err := conn.ExecContext(
-			ctx,
-			"UPDATE accounts SET health_samples = 1 WHERE health_samples = 0 AND (success_rate > 0 OR ewma_latency_ns > 0);",
-		); err != nil {
-			return fmt.Errorf("ledger: backfill accounts.health_samples: %w", err)
+		if !resCols["upstream_deducted"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN upstream_deducted REAL NOT NULL DEFAULT 0;"); err != nil {
+				return fmt.Errorf("ledger: migrate reservations.upstream_deducted column: %w", err)
+			}
+		}
+		if !resCols["charge_pending"] {
+			if _, err := conn.ExecContext(ctx, `
+				ALTER TABLE reservations ADD COLUMN charge_pending INTEGER NOT NULL DEFAULT 0;
+				UPDATE reservations SET pre_deducted = 0 WHERE submitted != 0`); err != nil {
+				return fmt.Errorf("ledger: separate submitted charges: %w", err)
+			}
+		}
+		if !resCols["observed_debit"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN observed_debit REAL NOT NULL DEFAULT 0"); err != nil {
+				return fmt.Errorf("ledger: migrate reservations.observed_debit: %w", err)
+			}
 		}
 		return nil
 	})
+}
+
+func inspectTableColumns(ctx context.Context, conn *sql.Conn, table string) (map[string]bool, error) {
+	rows, err := conn.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s);", table))
+	if err != nil {
+		return nil, fmt.Errorf("ledger: inspect %s table columns: %w", table, err)
+	}
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("ledger: scan %s table_info: %w", table, err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("ledger: iterate %s table_info: %w", table, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("ledger: close %s table_info cursor: %w", table, err)
+	}
+	return cols, nil
 }
 
 // Close 关闭底层 SQLite 数据库连接池。
@@ -322,6 +373,7 @@ func boolToInt(v bool) int {
 }
 
 var (
-	_ Ledger         = (*SQLiteLedger)(nil)
-	_ HealthRecorder = (*SQLiteLedger)(nil)
+	_ Ledger              = (*SQLiteLedger)(nil)
+	_ HealthRecorder      = (*SQLiteLedger)(nil)
+	_ SubmittedHoldMarker = (*SQLiteLedger)(nil)
 )

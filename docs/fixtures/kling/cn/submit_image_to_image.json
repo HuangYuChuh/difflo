@@ -1,0 +1,9 @@
+{
+  "creditsConsumed": "float64",
+  "credits_consumed": "float64",
+  "generationId": "string",
+  "generation_id": "string",
+  "message": "string",
+  "model": "string",
+  "status": "string"
+}

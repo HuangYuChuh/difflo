@@ -4,16 +4,22 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/gofrs/flock"
 )
 
 const (
@@ -46,6 +52,9 @@ type Vault interface {
 	Get(key string) (SecretString, error)
 	Delete(key string) error
 	List() []string
+	Keys() ([]string, error)
+	Update(func(Vault) error) error
+	BindingID(string, SecretString) string
 }
 
 type storedEntry struct {
@@ -59,7 +68,8 @@ type vaultDiskEnvelope struct {
 }
 
 type cipherEngine struct {
-	aead cipher.AEAD
+	aead       cipher.AEAD
+	bindingKey []byte
 }
 
 func newCipherEngine(key []byte) (*cipherEngine, error) {
@@ -77,7 +87,24 @@ func newCipherEngine(key []byte) (*cipherEngine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vault: initialize GCM: %w", err)
 	}
-	return &cipherEngine{aead: aead}, nil
+	derive := hmac.New(sha256.New, clonedKey)
+	derive.Write([]byte("difflo/vault/binding-key/v1"))
+	return &cipherEngine{aead: aead, bindingKey: derive.Sum(nil)}, nil
+}
+
+// 账本只保存本凭据库内稳定的标识，不保存服务商用户编号。
+func (c *cipherEngine) bindingID(scope string, subject SecretString) string {
+	mac := hmac.New(sha256.New, c.bindingKey)
+	mac.Write([]byte(scope + "\x00" + subject.Expose()))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (v *MemoryVault) BindingID(scope string, subject SecretString) string {
+	return v.engine.bindingID(scope, subject)
+}
+
+func (v *FileVault) BindingID(scope string, subject SecretString) string {
+	return v.engine.bindingID(scope, subject)
 }
 
 func (c *cipherEngine) seal(entryKey string, plaintext string) (storedEntry, error) {
@@ -197,6 +224,20 @@ func (v *MemoryVault) List() []string {
 	return sortedKeys(v.entries)
 }
 
+func (v *MemoryVault) Keys() ([]string, error) { return v.List(), nil }
+
+// Update 在一份隔离的密文副本上更新多个条目，回调失败不写入。
+func (v *MemoryVault) Update(fn func(Vault) error) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	tx := &MemoryVault{engine: v.engine, entries: maps.Clone(v.entries)}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	v.entries = maps.Clone(tx.entries)
+	return nil
+}
+
 // FileVault 将 AES-256-GCM 密文以 0600 权限原子落盘，支持跨进程重启加载。
 type FileVault struct {
 	mu      sync.RWMutex
@@ -230,22 +271,29 @@ func NewFileVault(path string, key []byte) (*FileVault, error) {
 		entries: make(map[string]storedEntry),
 	}
 
-	raw, err := os.ReadFile(absPath)
+	if err := fv.withLock(true, nil); err != nil {
+		return nil, err
+	}
+	return fv, nil
+}
+
+func (fv *FileVault) load(create bool) (map[string]storedEntry, error) {
+	raw, err := os.ReadFile(fv.path)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
+		if !create || !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("vault: read file: %w", err)
 		}
 		if err := fv.persistEntries(fv.entries); err != nil {
 			return nil, err
 		}
-		return fv, nil
+		return fv.entries, nil
 	}
 
 	var env vaultDiskEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, fmt.Errorf("%w: invalid JSON envelope", ErrCorruptVaultFile)
 	}
-	if env.Version != vaultFileVersion {
+	if env.Version != vaultFileVersion || env.Entries == nil {
 		return nil, fmt.Errorf("%w: unsupported version %d", ErrCorruptVaultFile, env.Version)
 	}
 
@@ -253,47 +301,60 @@ func NewFileVault(path string, key []byte) (*FileVault, error) {
 		if err := validateEntryKey(entryKey); err != nil {
 			return nil, fmt.Errorf("%w: empty entry key", ErrCorruptVaultFile)
 		}
-		if _, err := engine.open(entryKey, entry); err != nil {
+		if _, err := fv.engine.open(entryKey, entry); err != nil {
 			return nil, err
 		}
-		fv.entries[entryKey] = cloneEntry(entry)
 	}
 
-	if err := os.Chmod(absPath, 0o600); err != nil {
-		return nil, fmt.Errorf("vault: enforce 0600 file mode: %w", err)
+	if create {
+		if err := os.Chmod(fv.path, 0o600); err != nil {
+			return nil, fmt.Errorf("vault: enforce 0600 file mode: %w", err)
+		}
 	}
-	return fv, nil
+	return env.Entries, nil
 }
 
-// Set 加密凭据并以临时文件 + 原子重命名方式持久化到磁盘。
-func (v *FileVault) Set(key string, secret SecretString) error {
-	if err := validateEntryKey(key); err != nil {
-		return err
+// 原子替换会改变文件本身，锁始终指向同一个独立文件。
+func (v *FileVault) withLock(create bool, fn func(Vault) error) (err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	lock := flock.New(v.path + ".lock")
+	if err = lock.Lock(); err != nil {
+		return fmt.Errorf("vault: lock: %w", err)
 	}
-	sealed, err := v.engine.seal(key, secret.Expose())
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	entries, err := v.load(create)
 	if err != nil {
 		return err
 	}
-
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	next := make(map[string]storedEntry, len(v.entries)+1)
-	for k, entry := range v.entries {
-		next[k] = entry
+	if fn != nil {
+		tx := &MemoryVault{engine: v.engine, entries: entries}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if err := v.persistEntries(tx.entries); err != nil {
+			return err
+		}
+		entries = maps.Clone(tx.entries)
 	}
-	next[key] = sealed
-
-	if err := v.persistEntries(next); err != nil {
-		return err
-	}
-	v.entries = next
+	v.entries = entries
 	return nil
+}
+
+func (v *FileVault) Update(fn func(Vault) error) error {
+	return v.withLock(false, fn)
+}
+
+func (v *FileVault) Set(key string, secret SecretString) error {
+	return v.Update(func(tx Vault) error { return tx.Set(key, secret) })
 }
 
 // Get 读取并认证解密指定 key 的凭据。
 func (v *FileVault) Get(key string) (SecretString, error) {
 	if err := validateEntryKey(key); err != nil {
+		return SecretString{}, err
+	}
+	if err := v.withLock(false, nil); err != nil {
 		return SecretString{}, err
 	}
 	v.mu.RLock()
@@ -308,34 +369,18 @@ func (v *FileVault) Get(key string) (SecretString, error) {
 	return v.engine.open(key, entry)
 }
 
-// Delete 从内存与磁盘原子移除指定 key 的凭据条目；若目标已不存在则幂等成功。
 func (v *FileVault) Delete(key string) error {
-	if err := validateEntryKey(key); err != nil {
-		return err
-	}
-
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
-	if _, exists := v.entries[key]; !exists {
-		return nil
-	}
-
-	next := make(map[string]storedEntry, len(v.entries)-1)
-	for k, entry := range v.entries {
-		if k != key {
-			next[k] = entry
-		}
-	}
-
-	if err := v.persistEntries(next); err != nil {
-		return err
-	}
-	v.entries = next
-	return nil
+	return v.Update(func(tx Vault) error { return tx.Delete(key) })
 }
 
-// List 返回按字典序排列的凭据 key 列表，绝不包含任何凭据明文。
+func (v *FileVault) Keys() ([]string, error) {
+	if err := v.withLock(false, nil); err != nil {
+		return nil, err
+	}
+	return v.List(), nil
+}
+
+// List 返回最近一次读取的名称快照。需要检查跨进程变化时调用 Keys。
 func (v *FileVault) List() []string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()

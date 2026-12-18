@@ -6,108 +6,107 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
-// UpsertAccount 注册或更新持久化账号状态（自动对齐在途活跃槽位计数与预扣影子余额）。
+// UpsertAccount 注册或更新持久化账号状态（还原在途已提交实扣后自动对齐活跃槽位计数与预扣影子余额）。
 func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountState) error {
+	_, err := l.upsertAccountWithGuard(ctx, state, nil, false)
+	return err
+}
+
+// UpsertAccountIfEpoch 仅当账号当前变更序号等于 expectedEpoch 时在同一写事务中更新状态，防止并发 Quota 旧快照倒灌。
+func (l *SQLiteLedger) UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error) {
+	return l.upsertAccountWithGuard(ctx, state, &expectedEpoch, false)
+}
+
+// ConfigureAccount 只更新当前版本的配置，保留已冻结的余额和未结算的费用。
+func (l *SQLiteLedger) ConfigureAccount(ctx context.Context, state domain.AccountState, epoch uint64) (bool, error) {
+	return l.upsertAccountWithGuard(ctx, state, &epoch, true)
+}
+
+func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.AccountState, expectedEpoch *uint64, configure bool) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if err := validateAccountState(state); err != nil {
-		return err
+		return false, err
 	}
 
 	cloned := cloneAccountState(state)
 	capJSON, err := json.Marshal(cloned.Capabilities)
 	if err != nil {
-		return fmt.Errorf("ledger: marshal capabilities: %w", err)
+		return false, fmt.Errorf("ledger: marshal capabilities: %w", err)
 	}
 
-	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
-		type activeHold struct {
-			id         string
-			bucketKind domain.BucketKind
-			estimated  float64
-		}
-
-		rows, err := conn.QueryContext(
-			ctx,
-			`SELECT id, bucket_kind, estimated
-			 FROM reservations
-			 WHERE account_id = ? AND status = ?
-			 ORDER BY reserved_at_sec ASC, reserved_at_nsec ASC, id ASC`,
-			cloned.ID,
-			string(statusActive),
+	applied := false
+	err = l.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		var (
+			existingBinding  string
+			existingProvider string
+			existingSR       float64
+			existingEWMANS   int64
+			existingSamples  int64
+			existingReason   string
+			existingEpoch    int64
+			hasExisting      bool
 		)
-		if err != nil {
-			return fmt.Errorf("ledger: query active reservations on upsert: %w", err)
+		qErr := conn.QueryRowContext(
+			ctx,
+			`SELECT binding_id, provider, success_rate, ewma_latency_ns, health_samples, cooldown_reason, mutation_epoch FROM accounts WHERE id = ?`,
+			cloned.ID,
+		).Scan(&existingBinding, &existingProvider, &existingSR, &existingEWMANS, &existingSamples, &existingReason, &existingEpoch)
+		if qErr == nil {
+			hasExisting = true
+		} else if !errors.Is(qErr, sql.ErrNoRows) {
+			return fmt.Errorf("ledger: query existing account metadata: %w", qErr)
 		}
 
-		var holds []activeHold
-		for rows.Next() {
-			var h activeHold
-			var kindStr string
-			if err := rows.Scan(&h.id, &kindStr, &h.estimated); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("ledger: scan active reservation on upsert: %w", err)
+		curEpoch := uint64(max(int64(0), existingEpoch))
+		sameIdentity := hasExisting && existingBinding == cloned.BindingID && existingProvider == cloned.Provider
+		if expectedEpoch != nil {
+			if curEpoch != *expectedEpoch || (!configure && hasExisting && !sameIdentity) {
+				return nil
 			}
-			h.bucketKind = domain.BucketKind(kindStr)
-			holds = append(holds, h)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("ledger: iterate active reservations on upsert: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("ledger: close active reservations cursor: %w", err)
 		}
 
+		holds, err := activeHoldsTx(ctx, conn, cloned.ID)
+		if err != nil {
+			return err
+		}
 		cloned.ActiveSlots = len(holds)
 
-		bucketIdxByKind := make(map[domain.BucketKind]int, len(cloned.Buckets))
-		for i := range cloned.Buckets {
-			bucketIdxByKind[cloned.Buckets[i].Kind] = i
+		if expectedEpoch != nil && (!configure || sameIdentity) {
+			existingBuckets, bErr := queryAccountBucketsTx(ctx, conn, cloned.ID)
+			if bErr != nil {
+				return bErr
+			}
+			if configure {
+				cloned.Buckets = configuredBuckets(existingBuckets, cloned.Buckets)
+			} else {
+				now := normalizeTime(l.clock())
+				holds.rebase(existingBuckets, cloned.Buckets, true, now)
+				cloned.Buckets = MergeQuotaBuckets(existingBuckets, cloned.Buckets, now)
+			}
+		} else {
+			holds.rebase(nil, cloned.Buckets, false, time.Time{})
+		}
+		if err := saveHoldsTx(ctx, conn, holds); err != nil {
+			return err
 		}
 
-		for _, h := range holds {
-			idx, ok := bucketIdxByKind[h.bucketKind]
-			newPreDeducted := 0.0
-			if ok {
-				avail := cloned.Buckets[idx].Remaining
-				newPreDeducted = math.Min(h.estimated, avail)
-				cloned.Buckets[idx].Remaining = sanitizeBalance(avail - newPreDeducted)
+		if !configure && expectedEpoch != nil && hasExisting {
+			if _, err := conn.ExecContext(ctx, "UPDATE accounts SET mutation_epoch = mutation_epoch + 1 WHERE id = ?", cloned.ID); err != nil {
+				return fmt.Errorf("ledger: advance quota epoch: %w", err)
 			}
-			if _, err := conn.ExecContext(
-				ctx,
-				`UPDATE reservations SET pre_deducted = ? WHERE id = ?`,
-				newPreDeducted,
-				h.id,
-			); err != nil {
-				return fmt.Errorf("ledger: sync reservation %q pre_deducted: %w", h.id, err)
-			}
-		}
-
-		var (
-			existingSR      float64
-			existingEWMANS  int64
-			existingSamples int64
-			existingReason  string
-			hasExisting     bool
-		)
-		err = conn.QueryRowContext(
-			ctx,
-			`SELECT success_rate, ewma_latency_ns, health_samples, cooldown_reason FROM accounts WHERE id = ?`,
-			cloned.ID,
-		).Scan(&existingSR, &existingEWMANS, &existingSamples, &existingReason)
-		if err == nil {
-			hasExisting = true
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("ledger: query existing account health metadata: %w", err)
+			applied = true
+			return replaceBucketsTx(ctx, conn, cloned)
 		}
 
 		reason := ""
@@ -119,6 +118,10 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 			EWMALatency: time.Duration(existingEWMANS),
 		}
 		healthSamples := resolveUpsertHealthSamples(cloned.Health, hasExisting, existingHealth, existingSamples)
+		nextEpoch := int64(1)
+		if hasExisting {
+			nextEpoch = int64(curEpoch + 1)
+		}
 
 		var cooldownSec, cooldownNsec sql.NullInt64
 		if cloned.Health.CooldownUntil != nil {
@@ -129,12 +132,13 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 		if _, err := conn.ExecContext(
 			ctx,
 			`INSERT INTO accounts (
-				id, provider, alias, channel, enabled, priority,
+				id, binding_id, provider, alias, channel, enabled, priority,
 				active_slots, max_concurrency, capabilities_json,
 				success_rate, ewma_latency_ns, queue_depth,
-				cooldown_until_sec, cooldown_until_nsec, requires_probe, cooldown_reason, health_samples
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				cooldown_until_sec, cooldown_until_nsec, requires_probe, cooldown_reason, health_samples, mutation_epoch
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				binding_id = excluded.binding_id,
 				provider = excluded.provider,
 				alias = excluded.alias,
 				channel = excluded.channel,
@@ -150,8 +154,10 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 				cooldown_until_nsec = excluded.cooldown_until_nsec,
 				requires_probe = excluded.requires_probe,
 				cooldown_reason = excluded.cooldown_reason,
-				health_samples = excluded.health_samples`,
+				health_samples = excluded.health_samples,
+				mutation_epoch = excluded.mutation_epoch`,
 			cloned.ID,
+			cloned.BindingID,
 			cloned.Provider,
 			cloned.Alias,
 			string(cloned.Channel),
@@ -168,41 +174,199 @@ func (l *SQLiteLedger) UpsertAccount(ctx context.Context, state domain.AccountSt
 			boolToInt(cloned.Health.RequiresProbe),
 			reason,
 			healthSamples,
+			nextEpoch,
 		); err != nil {
 			return fmt.Errorf("ledger: upsert account row: %w", err)
 		}
 
-		if _, err := conn.ExecContext(ctx, `DELETE FROM account_buckets WHERE account_id = ?`, cloned.ID); err != nil {
-			return fmt.Errorf("ledger: replace account buckets: %w", err)
+		applied = true
+		return replaceBucketsTx(ctx, conn, cloned)
+	})
+	if err != nil {
+		return false, err
+	}
+	return applied, nil
+}
+
+func replaceBucketsTx(ctx context.Context, conn *sql.Conn, cloned domain.AccountState) error {
+	if _, err := conn.ExecContext(ctx, `DELETE FROM account_buckets WHERE account_id = ?`, cloned.ID); err != nil {
+		return fmt.Errorf("ledger: replace account buckets: %w", err)
+	}
+
+	for idx, b := range cloned.Buckets {
+		var resetsSec, resetsNsec sql.NullInt64
+		if b.ResetsAt != nil {
+			resetsSec = sql.NullInt64{Int64: b.ResetsAt.Unix(), Valid: true}
+			resetsNsec = sql.NullInt64{Int64: int64(b.ResetsAt.Nanosecond()), Valid: true}
+		}
+		if _, err := conn.ExecContext(
+			ctx,
+			`INSERT INTO account_buckets (
+				account_id, position, kind, remaining, known_exact,
+				daily_soft_limit, daily_used, resets_at_sec, resets_at_nsec
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			cloned.ID,
+			idx,
+			string(b.Kind),
+			b.Remaining,
+			boolToInt(b.KnownExact),
+			b.DailySoftLimit,
+			b.DailyUsed,
+			resetsSec,
+			resetsNsec,
+		); err != nil {
+			return fmt.Errorf("ledger: insert bucket %q: %w", b.Kind, err)
+		}
+	}
+	return nil
+}
+
+func queryAccountBucketsTx(ctx context.Context, conn *sql.Conn, accountID string) ([]domain.CreditBucket, error) {
+	rows, err := conn.QueryContext(
+		ctx,
+		`SELECT kind, remaining, known_exact, daily_soft_limit, daily_used, resets_at_sec, resets_at_nsec
+		 FROM account_buckets
+		 WHERE account_id = ?
+		 ORDER BY position ASC`,
+		accountID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: query existing account buckets: %w", err)
+	}
+	var buckets []domain.CreditBucket
+	for rows.Next() {
+		var (
+			kindStr    string
+			b          domain.CreditBucket
+			knownExact int
+			resetsSec  sql.NullInt64
+			resetsNsec sql.NullInt64
+		)
+		if err := rows.Scan(&kindStr, &b.Remaining, &knownExact, &b.DailySoftLimit, &b.DailyUsed, &resetsSec, &resetsNsec); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("ledger: scan existing bucket: %w", err)
+		}
+		b.Kind = domain.BucketKind(kindStr)
+		b.KnownExact = knownExact != 0
+		if resetsSec.Valid {
+			rt := time.Unix(resetsSec.Int64, resetsNsec.Int64).UTC()
+			b.ResetsAt = &rt
+		}
+		buckets = append(buckets, b)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("ledger: iterate existing buckets: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("ledger: close existing buckets cursor: %w", err)
+	}
+	return buckets, nil
+}
+
+func (l *SQLiteLedger) MarkReservationPending(ctx context.Context, id string) error {
+	return l.markReservation(ctx, id, 0, false)
+}
+
+// MarkReservationSubmitted 标记持久化活跃预约已由上游预扣额度，并递增账号变更序号。
+func (l *SQLiteLedger) MarkReservationSubmitted(ctx context.Context, reservationID string, upstreamDeducted float64) error {
+	return l.markReservation(ctx, reservationID, upstreamDeducted, true)
+}
+
+func (l *SQLiteLedger) markReservation(ctx context.Context, reservationID string, upstreamDeducted float64, known bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateActualCost(reservationID, upstreamDeducted); err != nil {
+		return err
+	}
+
+	return l.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		var (
+			accountID  string
+			bucketKind string
+			statusStr  string
+			pending    bool
+			submitted  bool
+		)
+		err := conn.QueryRowContext(
+			ctx,
+			`SELECT account_id, bucket_kind, status, charge_pending, submitted FROM reservations WHERE id = ?`,
+			reservationID,
+		).Scan(&accountID, &bucketKind, &statusStr, &pending, &submitted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
+		}
+		if err != nil {
+			return fmt.Errorf("ledger: select reservation for submit mark: %w", err)
 		}
 
-		for idx, b := range cloned.Buckets {
-			var resetsSec, resetsNsec sql.NullInt64
-			if b.ResetsAt != nil {
-				resetsSec = sql.NullInt64{Int64: b.ResetsAt.Unix(), Valid: true}
-				resetsNsec = sql.NullInt64{Int64: int64(b.ResetsAt.Nanosecond()), Valid: true}
+		switch reservationStatus(statusStr) {
+		case statusCommitted:
+			return nil
+		case statusReleased:
+			return fmt.Errorf("%w: %q", ErrReservationAlreadyReleased, reservationID)
+		case statusExpired:
+			return fmt.Errorf("%w: %q", ErrReservationExpired, reservationID)
+		case statusActive:
+			if submitted || (!known && pending) {
+				return nil
 			}
-			if _, err := conn.ExecContext(
-				ctx,
-				`INSERT INTO account_buckets (
-					account_id, position, kind, remaining, known_exact,
-					daily_soft_limit, daily_used, resets_at_sec, resets_at_nsec
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				cloned.ID,
-				idx,
-				string(b.Kind),
-				b.Remaining,
-				boolToInt(b.KnownExact),
-				b.DailySoftLimit,
-				b.DailyUsed,
-				resetsSec,
-				resetsNsec,
-			); err != nil {
-				return fmt.Errorf("ledger: insert bucket %q: %w", b.Kind, err)
-			}
+		default:
+			return fmt.Errorf("ledger: unknown reservation status %q", statusStr)
+		}
+
+		if known {
+			err = chargeTx(ctx, conn, accountID, bucketKind, reservationID, &upstreamDeducted, false)
+		} else {
+			err = markPendingTx(ctx, conn, reservationID)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(
+			ctx,
+			`UPDATE accounts SET mutation_epoch = mutation_epoch + 1 WHERE id = ?`,
+			accountID,
+		); err != nil {
+			return fmt.Errorf("ledger: increment account mutation_epoch on submit mark: %w", err)
 		}
 		return nil
 	})
+}
+
+// AccountMutationEpoch 查询指定持久化账号当前的单调递增状态变更序号。
+func (l *SQLiteLedger) AccountMutationEpoch(ctx context.Context, accountID string) (uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(accountID) == "" {
+		return 0, fmt.Errorf("%w: accountID must not be empty", ErrInvalidArgument)
+	}
+
+	var epoch uint64
+	err := l.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		var rawEpoch int64
+		qErr := conn.QueryRowContext(ctx, `SELECT mutation_epoch FROM accounts WHERE id = ?`, accountID).Scan(&rawEpoch)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
+		}
+		if qErr != nil {
+			return fmt.Errorf("ledger: query account mutation_epoch: %w", qErr)
+		}
+		epoch = uint64(max(int64(0), rawEpoch))
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return epoch, nil
 }
 
 // CooldownReason 查询指定账号当前保存的冷却原因元数据。
@@ -244,7 +408,8 @@ func (l *SQLiteLedger) MarkCooldown(ctx context.Context, accountID string, durat
 		res, err := conn.ExecContext(
 			ctx,
 			`UPDATE accounts
-			 SET cooldown_until_sec = ?, cooldown_until_nsec = ?, requires_probe = 1, cooldown_reason = ?
+			 SET cooldown_until_sec = ?, cooldown_until_nsec = ?, requires_probe = 1, cooldown_reason = ?,
+			     mutation_epoch = mutation_epoch + 1
 			 WHERE id = ?`,
 			until.Unix(),
 			int64(until.Nanosecond()),
@@ -339,7 +504,7 @@ func (l *SQLiteLedger) RecordOutcome(ctx context.Context, accountID string, succ
 			`UPDATE accounts
 			 SET success_rate = ?, ewma_latency_ns = ?,
 			     cooldown_until_sec = ?, cooldown_until_nsec = ?,
-			     requires_probe = ?, cooldown_reason = ?, health_samples = ?
+			     requires_probe = ?, cooldown_reason = ?, health_samples = ?, mutation_epoch = mutation_epoch + 1
 			 WHERE id = ?`,
 			nextHealth.SuccessRate,
 			int64(nextHealth.EWMALatency),
@@ -358,6 +523,17 @@ func (l *SQLiteLedger) RecordOutcome(ctx context.Context, accountID string, succ
 
 // Snapshot 返回按账号 ID 排序的全部账号深拷贝快照。
 func (l *SQLiteLedger) Snapshot(ctx context.Context) ([]domain.AccountState, error) {
+	return l.snapshot(ctx, nil)
+}
+
+// QuotaSnapshot 在同一个事务内读取账号和版本，保护多账号同步期间的并发变更。
+func (l *SQLiteLedger) QuotaSnapshot(ctx context.Context) ([]domain.AccountState, map[string]uint64, error) {
+	epochs := make(map[string]uint64)
+	accounts, err := l.snapshot(ctx, epochs)
+	return accounts, epochs, err
+}
+
+func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) ([]domain.AccountState, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -366,10 +542,10 @@ func (l *SQLiteLedger) Snapshot(ctx context.Context) ([]domain.AccountState, err
 	err := l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		rows, err := conn.QueryContext(
 			ctx,
-			`SELECT id, provider, alias, channel, enabled, priority,
+			`SELECT id, binding_id, provider, alias, channel, enabled, priority,
 			        active_slots, max_concurrency, capabilities_json,
 			        success_rate, ewma_latency_ns, queue_depth,
-			        cooldown_until_sec, cooldown_until_nsec, requires_probe
+			        cooldown_until_sec, cooldown_until_nsec, requires_probe, mutation_epoch
 			 FROM accounts
 			 ORDER BY id ASC`,
 		)
@@ -389,9 +565,11 @@ func (l *SQLiteLedger) Snapshot(ctx context.Context) ([]domain.AccountState, err
 				cooldownSec   sql.NullInt64
 				cooldownNsec  sql.NullInt64
 				requiresProbe int
+				epoch         uint64
 			)
 			if err := rows.Scan(
 				&acc.ID,
+				&acc.BindingID,
 				&acc.Provider,
 				&acc.Alias,
 				&channelStr,
@@ -406,11 +584,15 @@ func (l *SQLiteLedger) Snapshot(ctx context.Context) ([]domain.AccountState, err
 				&cooldownSec,
 				&cooldownNsec,
 				&requiresProbe,
+				&epoch,
 			); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("ledger: scan account snapshot: %w", err)
 			}
 			acc.Channel = domain.ChannelKind(channelStr)
+			if epochs != nil {
+				epochs[acc.ID] = epoch
+			}
 			acc.Enabled = enabledInt != 0
 			acc.Health.EWMALatency = time.Duration(ewmaNS)
 			acc.Health.RequiresProbe = requiresProbe != 0
@@ -435,7 +617,10 @@ func (l *SQLiteLedger) Snapshot(ctx context.Context) ([]domain.AccountState, err
 
 		bRows, err := conn.QueryContext(
 			ctx,
-			`SELECT account_id, kind, remaining, known_exact, daily_soft_limit, daily_used,
+			`SELECT account_id, kind, remaining, known_exact AND NOT EXISTS (
+				SELECT 1 FROM reservations r WHERE r.account_id = account_buckets.account_id
+					AND r.bucket_kind = account_buckets.kind AND r.status = 'active' AND r.charge_pending = 1
+				), daily_soft_limit, daily_used,
 			        resets_at_sec, resets_at_nsec
 			 FROM account_buckets
 			 ORDER BY account_id ASC, position ASC`,

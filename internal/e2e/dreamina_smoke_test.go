@@ -224,7 +224,7 @@ func TestDreaminaFullStackSmoke(t *testing.T) {
 	if err != nil || len(quotaFinal.SyncResults) != 1 || quotaFinal.SyncResults[0].Status != "synced" {
 		t.Fatalf("final rt.Quota(syncLive=true) failed: err=%v results=%+v", err, quotaFinal.SyncResults)
 	}
-	assertSQLiteBalance(ctx, t, rt, accountID, initialCredit-2*costPerJob, 0)
+	assertSQLiteBalance(ctx, t, rt, accountID, initialCredit-2*costPerJob, 2)
 }
 
 func assertSQLiteBalance(ctx context.Context, t *testing.T, rt *app.Runtime, accountID string, wantRemaining float64, wantDailyUsed int) {
