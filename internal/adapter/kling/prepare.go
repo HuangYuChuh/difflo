@@ -66,7 +66,7 @@ func (p *Provider) references(ctx context.Context, ids []string) (map[string]dom
 			return nil, err
 		}
 		switch meta.MimeType {
-		case staging.MimeJPEG, staging.MimePNG, staging.MimeWebP:
+		case staging.MimeJPEG, staging.MimePNG:
 			refs[id] = domain.MediaImage
 		case staging.MimeMP4:
 			refs[id] = domain.MediaVideo

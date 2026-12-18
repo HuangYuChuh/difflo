@@ -89,7 +89,7 @@ flowchart LR
 
     subgraph Channels["Official Upstream Channels"]
         C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
-        C2["Official CLI Sandboxes (Dreamina, Kling, Vidu)"]
+        C2["Official CLI Sandboxes (Dreamina, Vidu)"]
         C3["Pay-as-you-go Fallback APIs"]
     end
 
@@ -178,7 +178,7 @@ curl -X POST 127.0.0.1:3426/v1/media/jobs \
   -H "Idempotency-Key: shot-001-v1" \
   -d '{
     "kind": "video",
-    "model": "kling-v2",
+    "model": "kling-video-v3_0_turbo",
     "prompt": "Aerial tracking shot over neon-lit wet streets at dusk, 35mm cinema lens",
     "aspect_ratio": "16:9",
     "resolution": "1080p",

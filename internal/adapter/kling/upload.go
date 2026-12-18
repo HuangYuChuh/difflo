@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -13,6 +16,7 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -29,11 +33,38 @@ type UploadForm struct {
 }
 
 type uploadTicket struct {
-	Ticket string `json:"ticket"`
-	URL    string `json:"uploadUrl"`
+	Ticket   string `json:"ticket"`
+	URL      string `json:"uploadUrl"`
+	ExpireAt int64  `json:"expireAt"`
+}
+
+func (ticket uploadTicket) validUntil() time.Time {
+	if ticket.ExpireAt > 1e12 {
+		return time.UnixMilli(ticket.ExpireAt)
+	}
+	return time.Unix(ticket.ExpireAt, 0)
+}
+
+func validateReference(asset staging.AssetData) error {
+	switch asset.Meta.MimeType {
+	case staging.MimeMP4:
+		return nil
+	case staging.MimePNG, staging.MimeJPEG:
+		size, _, err := image.DecodeConfig(bytes.NewReader(asset.Data))
+		if err != nil || min(size.Width, size.Height) <= 0 ||
+			max(size.Width, size.Height) > 2*min(size.Width, size.Height) || max(size.Width, size.Height) >= 4096 {
+			return errors.New("kling: expected a PNG or JPEG below 4K with aspect ratio between 1:2 and 2:1")
+		}
+		return nil
+	default:
+		return staging.ErrUnsupportedFormat
+	}
 }
 
 func (c accountClient) upload(ctx context.Context, account string, token vault.SecretString, trace uuid.UUID, asset staging.AssetData) (string, error) {
+	if err := validateReference(asset); err != nil {
+		return "", err
+	}
 	raw, err := c.mcp.CallTool(ctx, account, token, "file_upload", map[string]any{
 		"filename": asset.Meta.Filename, "contentType": asset.Meta.MimeType,
 		"size": asset.Meta.SizeBytes, "taskTraceId": trace.String(),
@@ -49,6 +80,9 @@ func (c accountClient) upload(ctx context.Context, account string, token vault.S
 }
 
 func (c accountClient) sendAsset(ctx context.Context, ticket uploadTicket, asset staging.AssetData) (string, error) {
+	if time.Until(ticket.validUntil()) <= 15*time.Second {
+		return "", errors.New("kling: upload ticket expired or expiring")
+	}
 	if !trustedMediaURL(ticket.URL, verifiedHosts[c.region].upload) {
 		return "", errors.New("kling: untrusted upload host")
 	}
@@ -78,17 +112,25 @@ func (c accountClient) sendAsset(ctx context.Context, ticket uploadTicket, asset
 	if err != nil || len(body) > maxResult {
 		return "", errors.New("kling: invalid upload response")
 	}
-	return c.region.referenceURL(body)
+	return c.region.referenceURL(body, asset.Meta)
 }
 
-func (r Region) referenceURL(body []byte) (string, error) {
+func (r Region) referenceURL(body []byte, meta staging.AssetMeta) (string, error) {
 	var ref struct {
-		URL string `json:"url"`
+		Status int `json:"status"`
+		Result int `json:"result"`
+		Data   struct {
+			URL  string `json:"url"`
+			Size int64  `json:"fileSize"`
+			Kind string `json:"fileType"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &ref); err != nil || !trustedMediaURL(ref.URL, verifiedHosts[r].reference) {
+	kind, _, _ := strings.Cut(meta.MimeType, "/")
+	if err := json.Unmarshal(body, &ref); err != nil || ref.Status != http.StatusOK || ref.Result != 1 ||
+		ref.Data.Kind != kind || ref.Data.Size != meta.SizeBytes || !trustedMediaURL(ref.Data.URL, verifiedHosts[r].reference) {
 		return "", errors.New("kling: missing or untrusted reference URL")
 	}
-	return ref.URL, nil
+	return ref.Data.URL, nil
 }
 
 // BuildUploadForm 通过标准库生成两段边界，直接读取原始素材，避免复制整个视频。

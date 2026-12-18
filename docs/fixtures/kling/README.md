@@ -37,28 +37,44 @@ difflo auth kling-login --account studio --region cn --allow-generation --check
 | `cn/who_am_i.json` | 模型能力的字段类型，每个非空数组只保留首项的结构 |
 | `cn/models.json` | 7 类工具的默认模型、14 个不同模型的正式名称、参数和素材要求，取自同一中国站账号 |
 | `cn/query_membership_and_credits.json` | 会员和积分的字段类型 |
+| `cn/file_upload.json`、`cn/upload_result.json` | 上传凭据、到期时间、接收文件的域名和上传后的 `data.url` |
+| `cn/submit_image_to_*.json` | 图生图和图生视频回执中的任务编号、扣费字段及类型 |
+| `cn/query_image_to_*.json` | 排队、生成中和完成时返回的状态、作品类型与域名 |
 
-中国站通过动态客户端注册、S256 PKCE 和本机回调完成授权。只申请 `generation.read` 和 `account.credit.read`。直接查询和先发送 `initialize` 再查询均返回相同的工具名称。工具目录只表示服务端公开的接口，调用权限由授权范围单独决定。
+中国站通过动态客户端注册、S256 PKCE 和本机回调完成授权。直接查询和先发送 `initialize` 再查询均返回相同的工具名称。工具目录只表示服务端公开的接口，调用权限由授权范围单独决定。
 
 能力和积分样本中的 `float64` 表示 JSON 数值经 Go 解码后的类型。代码将用户编号直接解码为整数，避免精度损失。样本没有保留账号编号、余额、会员等级或令牌。模型权限以账号的实时查询为准。
 
-`query_tasks` 要求字符串 `generationId`，`taskTraceId` 为可选字段。没有验证真实的上传响应、生成回执、终态作品地址和扣费错误。海外站只验证了公开授权元数据。
+`query_tasks` 要求字符串 `generationId`，`taskTraceId` 为可选字段。样本只保留字段类型、公开域名、状态和媒体类型。未保留上传凭据、签名参数、作品路径或任务编号。海外站只验证了公开授权元数据。
 
 ## 网关配置和验证范围
 
 `difflo init` 创建默认关闭的 `kling-example` 账号。账号名要和登录命令一致。中国站使用 `region: cn`，海外站使用 `region: global`。端点按区域固定。启用账号后运行 `difflo quota --sync=true`，把官方返回的可用总积分记入 `monthly_sub`。这个名称是 Difflo 的账本分类，不代表积分的实际有效期。
 
-网关已注册可灵适配器。两个区域都需要实测媒体域名才能开放生成。目前区域域名清单为空，任务会在申请上传凭据和扣费前结束。默认优先使用有效的无水印作品。账号配置 `prefer_watermark_free: false` 选择普通作品。
+中国站支持生成。海外站仅可登录和查账。中国站通过 `klingai.com` 上传，仅接受实测的 `p2-fdl.klingai.com` 和 `p4-fdl.klingai.com` 图片域名，以及 `v2-fdl.kechuangai.com` 和 `v4-fdl.kechuangai.com` 视频域名。重复查询同一个任务时域名可能轮换。新域名需要先核实。下载失败时保留原任务，不重新生成。
+
+默认优先选择可信的 `urlWithoutWatermark`，缺失时取 `url`。账号设置 `"prefer_watermark_free": false` 会选择普通作品。可灵的「AI 生成」标识由官网账号设置独立控制。官方作品链接有效期为 24 小时，网关下载后返回本地素材地址。
 
 文字任务按媒体类型选择工具。有图片时使用图生图或图生视频，有视频参考时选择全能参考视频，指定动作方向时选择动作控制。`extra.kling_tool` 可显式指定下列六种工具之一。素材仅接受已存入 Difflo 的 `reference_ids`。
 
 - `ModelCatalog.PlanTool` 按账号模型清单校验 `text_to_image`、`image_to_image`、`text_to_video`、`image_to_video`、`omni_ref_video` 和 `motion_control` 的参数名、必填项及素材槽位。参数值的取值范围与实际计费需另行验证。
-- `BuildUploadForm` 按 `ticket`、`file` 的顺序组装表单并计算正文长度。它不会申请上传凭据或发送文件。
+- `file_upload` 返回一次性上传票据。独立客户端依次发送 `ticket`、`file`，不携带 OAuth 授权头，禁止重定向。回包中的 `data.fileSize` 和 `data.fileType` 必须与原文件一致。支持 PNG、JPEG 和 MP4。图片宽高比须在 1∶2 到 2∶1 之间，长边小于 4096 像素。
 - `SubmitJournal` 在 SQLite 中以请求标识的 SHA-256 摘要防止重复提交。同一请求只有一个写入者，收到任务编号后只能由原区域的原账号查回。没有回执时保留记录并阻止重发。只有确认未建单的同步拒绝才能释放正在提交的记录。使用 `:memory:` 时记录仅在当前进程内有效。
 
 当提交结果未知时，事件流和 REST 返回 `submit_uncertain`、`retryable=false`。保留原幂等键，核实原账号的任务和扣费。换键提交会被视作新任务。重启恢复测试覆盖 SQLite 写入后中断、原任务查回和重复请求。
 
 充足余额并不保证单次任务所需积分。只有可灵明确返回 `TASK.PointNotEnough` 且没有受理或扣费信号时，网关才允许尝试下一个账号。该拒绝条件取自官方客户端的错误约定，尚未用真实扣费请求验证。
+
+## 中国站实测
+
+本次图生图使用一张 1280 × 800 的 PNG。图生视频直接引用可灵返回的图片网址。两次请求均设置 `imageCount=1`。表中积分来自提交回执，并与每次提交前后的可用余额差额一致。价格和可用模型以当前账号为准。
+
+| 工具 | 模型 | 请求规格 | 下载结果 | 消耗积分 |
+| --- | --- | --- | --- | ---: |
+| 图生图 | `kling-image-v3_0_omni` | `1k` | PNG，880 × 1168 | 1 |
+| 图生视频 | `kling-video-v3_0_turbo` | `720p`，3 秒 | H.264，832 × 1104，24 帧/秒，共 73 帧 | 24 |
+
+两件作品都只返回普通地址。没有验证该账号的无水印下载。未设置画幅时，生成图片的宽高比可能改变。需要固定画幅时，请选择支持 `aspect_ratio` 的模型并传入该参数。
 
 ## 验证
 
@@ -67,4 +83,10 @@ difflo auth kling-login --account studio --region cn --allow-generation --check
 ```sh
 go test -count=1 -tags klinglive -run '^TestLivePublicDiscovery$' ./internal/adapter/kling
 go test -count=1 -tags klinglive -run '^TestLiveKlingReadOnly$' ./internal/adapter/kling
+```
+
+设置 `DIFFLO_KLING_REQUEST_KEY` 为已完成任务的幂等键后，可以只查原任务并下载验证。若提交日志使用自定义路径，另设 `DIFFLO_KLING_JOURNAL` 为数据库绝对路径。
+
+```sh
+go test -count=1 -tags klinglive -run '^TestLiveKlingReconcile$' ./internal/e2e
 ```

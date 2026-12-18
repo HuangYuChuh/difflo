@@ -23,6 +23,19 @@ import (
 
 type memPipeAddr string
 
+func TestKlingReconcileNeverSuggestsResubmission(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"submit_uncertain", "reconcile_timeout", "reconcile_error"} {
+		job := engine.Job{Provider: "kling", Phase: domain.PhaseFailed, ErrorCode: code}
+		event := engine.Event{Provider: job.Provider, Phase: job.Phase, ErrorCode: job.ErrorCode}
+		rest := jobToRecord(job)
+		stream := eventToJobEvent(1, job.Spec, event)
+		if rest.Error == nil || rest.Error.Retryable || stream.Error == nil || stream.Error.Retryable {
+			t.Fatal("已提交或提交结果未知时不得提示重发", code)
+		}
+	}
+}
+
 func (a memPipeAddr) Network() string { return "pipe" }
 func (a memPipeAddr) String() string  { return string(a) }
 
@@ -176,7 +189,7 @@ func TestEngineJobServiceErrorsRedactionAndNoGoroutineLeak(t *testing.T) {
 		t.Fatalf("unexpected goroutine growth after 40 subscribe/cancel cycles: base=%d now=%d", baseGoroutines, runtime.NumGoroutine())
 	}
 
-	redactedErr := buildJobError(domain.PhaseFailed, "auth_error", `upstream rejected Bearer secretToken999 and api_key=rawKey123`)
+	redactedErr := buildJobError(domain.PhaseFailed, "", "auth_error", `upstream rejected Bearer secretToken999 and api_key=rawKey123`)
 	if redactedErr == nil || strings.Contains(redactedErr.Message, "secretToken999") || strings.Contains(redactedErr.Message, "rawKey123") {
 		t.Fatalf("expected credentials to be redacted in JobError, got %+v", redactedErr)
 	}

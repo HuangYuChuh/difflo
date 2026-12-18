@@ -1,0 +1,17 @@
+{
+  "createTime": "float64",
+  "create_time": "float64",
+  "finishTime": "float64",
+  "finish_time": "float64",
+  "generationId": "string",
+  "generation_id": "string",
+  "status": "RUNNING",
+  "works": [
+    {
+      "contentType": "string",
+      "content_type": "string",
+      "status": "string",
+      "workRef": "string"
+    }
+  ]
+}

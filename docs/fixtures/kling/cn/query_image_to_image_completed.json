@@ -1,0 +1,18 @@
+{
+  "createTime": "float64",
+  "create_time": "float64",
+  "finishTime": "float64",
+  "finish_time": "float64",
+  "generationId": "string",
+  "generation_id": "string",
+  "status": "COMPLETED",
+  "works": [
+    {
+      "contentType": "image",
+      "content_type": "image",
+      "status": "COMPLETED",
+      "url": "https://p4-fdl.klingai.com",
+      "workRef": "string"
+    }
+  ]
+}

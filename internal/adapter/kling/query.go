@@ -12,12 +12,15 @@ import (
 )
 
 type work struct {
+	Status        string `json:"status"`
+	ContentType   string `json:"contentType"`
 	URL           string `json:"url"`
 	WatermarkFree string `json:"urlWithoutWatermark"`
 }
 
 type queryResponse struct {
 	GenerationID string `json:"generationId"`
+	LegacyID     string `json:"generation_id"`
 	Status       string `json:"status"`
 	Works        []work `json:"works"`
 }
@@ -75,7 +78,8 @@ func (c accountClient) query(ctx context.Context, account string, args map[strin
 		return empty, err
 	}
 	var r queryResponse
-	if err := json.Unmarshal(raw, &r); err != nil || (r.GenerationID != "" && r.GenerationID != args["generationId"]) {
+	if err := json.Unmarshal(raw, &r); err != nil || (r.GenerationID == "" && r.LegacyID == "") ||
+		(r.GenerationID != "" && r.GenerationID != args["generationId"]) || (r.LegacyID != "" && r.LegacyID != args["generationId"]) {
 		return empty, errors.New("kling: invalid query_tasks response or mismatched generation ID")
 	}
 	return c.status(r, cost)
@@ -93,18 +97,18 @@ func (c accountClient) status(r queryResponse, cost *float64) (adapter.UpstreamS
 	case "processing", "running":
 		status.Phase = domain.PhaseRunning
 	case "succeed", "succeeded", "success", "completed", "partial_completed":
-		if len(r.Works) == 0 {
-			return adapter.UpstreamStatus{}, errors.New("kling: no works for completed task")
-		}
 		for _, item := range r.Works {
-			raw := item.URL
-			if c.watermarkFree && c.region.ValidResultURL(item.WatermarkFree) {
-				raw = item.WatermarkFree
+			if strings.EqualFold(r.Status, "partial_completed") && strings.EqualFold(item.Status, "failed") {
+				continue
 			}
-			if !c.region.ValidResultURL(raw) {
+			raw, valid := item.resultURL(c.region, c.watermarkFree)
+			if !valid || (item.ContentType != "image" && item.ContentType != "video") {
 				return adapter.UpstreamStatus{}, errors.New("kling: missing or untrusted work URL")
 			}
 			status.MediaURLs = append(status.MediaURLs, raw)
+		}
+		if len(status.MediaURLs) == 0 {
+			return adapter.UpstreamStatus{}, errors.New("kling: no works for completed task")
 		}
 		status.Phase = domain.PhaseSucceeded
 		status.Progress = 100
