@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -73,7 +75,7 @@ func TestLiveKlingBrowserHandshake(t *testing.T) {
 		!strings.Contains(s.timeoutError().Error(), "[callback_rejected]") || len(s.store.List()) != 0 {
 		t.Fatal("拒绝授权后必须提示失败且不得留下凭据")
 	}
-	for _, phase := range []string{"[redirect_sent]", "原因 path", "原因 method", "原因 parameters", "原因 state", "[callback_received]"} {
+	for _, phase := range []string{"[progress_opened]", "[redirect_sent]", "[redirect_reused]", "原因 path", "原因 method", "原因 parameters", "原因 state", "[callback_received]"} {
 		if !strings.Contains(s.log.String(), phase) {
 			t.Fatal("缺少阶段", phase)
 		}
@@ -111,4 +113,97 @@ func TestLiveKlingBrowserDisconnect(t *testing.T) {
 		t.Fatal("回调连接关闭后，进度页和命令必须保留核验结果")
 	}
 	assertNoSecretLeak(t, "断开后的诊断", s.log.String()+s.err.Error()+string(events), link.String(), query.Get("state"))
+}
+
+func TestLiveKlingCancelKeepsPending(t *testing.T) {
+	s := newKlingLoopback(t)
+	s.visit(t, "GET", "/", "", 200)
+	_, h := s.visit(t, "POST", "/begin", s.origin, 303)
+	s.cancel()
+	s.wait(t)
+	if !errors.Is(s.err, context.Canceled) {
+		t.Fatal("未观察到终端取消")
+	}
+	if !strings.Contains(s.log.String(), "[canceled]") || !strings.Contains(s.log.String(), s.expiresAt.Local().Format("15:04:05")) {
+		t.Fatal("取消等待时应告知用户恢复方式及原截止时间")
+	}
+	waiting, err := s.client.ResumeLogin(s.account)
+	if err != nil || waiting == nil || waiting.AuthorizeURL != h.Get("Location") || !waiting.ExpiresAt.Equal(s.expiresAt) {
+		t.Fatal("取消等待不应清除有效的授权请求")
+	}
+	q := url.Values{"state": {s.state}, "error": {"access_denied"}}
+	_, err = s.client.CompleteLogin(t.Context(), s.account, waiting.RedirectURI+"?"+q.Encode())
+	var failure *kling.LoginError
+	if !errors.As(err, &failure) || failure.Stage != "denied" || len(s.store.List()) != 0 {
+		t.Fatal("恢复后的拒绝回调必须消耗原请求")
+	}
+}
+
+func TestLiveKlingManualReturn(t *testing.T) {
+	s := newKlingLoopback(t)
+	html, _ := s.visit(t, "GET", "/", "", 200)
+	if !strings.Contains(html, `method="post" action="/complete"`) {
+		t.Fatal("应提供仅在本机补交的表单")
+	}
+	_, h := s.visit(t, "POST", "/begin", s.origin, 303)
+	u, err := url.Parse(h.Get("Location"))
+	if err != nil || u.Query().Get("state") == "" {
+		t.Fatal("没有授权请求")
+	}
+	state := u.Query().Get("state")
+	denied := url.Values{"state": {state}, "error": {"access_denied"}}
+	redirect := u.Query().Get("redirect_uri")
+	s.submitAddress(t, redirect+"?"+denied.Encode()+"&state="+state, 400)
+	s.submitAddress(t, redirect+"?"+denied.Encode(), 403)
+	s.wait(t)
+	if s.err == nil || !strings.Contains(s.err.Error(), "[denied]") ||
+		!strings.Contains(s.log.String(), "[manual_callback]") || len(s.store.List()) != 0 {
+		t.Fatal("应报告拒绝授权并清理待授权记录")
+	}
+	assertNoSecretLeak(t, "本机补交日志", s.log.String()+s.err.Error(), state, u.String())
+}
+
+// 第二个窗口不能让原窗口已发出的只读授权失效。
+func TestLiveKlingSecondLoginKeepsOriginal(t *testing.T) {
+	s := newKlingLoopback(t)
+	s.visit(t, "GET", "/", "", 200)
+	_, headers := s.visit(t, "POST", "/begin", s.origin, 303)
+	link, err := url.Parse(headers.Get("Location"))
+	if err != nil || link.Query().Get("state") == "" {
+		t.Fatal("缺少原始授权请求")
+	}
+	other, err := kling.New(kling.RegionCN, s.store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = browserKlingLogin(t.Context(), other, s.account, io.Discard, false)
+	if err == nil || !strings.Contains(err.Error(), "[login_pending]") || !strings.Contains(err.Error(), "--callback-stdin") ||
+		!strings.Contains(err.Error(), s.expiresAt.Local().Format("15:04:05")) {
+		t.Fatal("端口仍被占用时应提示已有请求、截止时间及补交方式")
+	}
+	assertNoSecretLeak(t, "占用端口时的提示", err.Error(), s.state, link.String(), link.Query().Get("client_id"))
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, err = other.BeginLogin(t.Context(), s.account, "http://"+ln.Addr().String()+defaultOAuthCallbackPath)
+	var failure *kling.LoginError
+	if !errors.As(err, &failure) || failure.Stage != "login_pending" {
+		t.Fatal("另一端口必须明确提醒用户原请求仍在等待")
+	}
+	resumed, err := other.ResumeLogin(s.account)
+	if err != nil || resumed == nil || resumed.AuthorizeURL != link.String() ||
+		!resumed.ExpiresAt.Equal(s.expiresAt) || resumed.RedirectURI != s.origin+defaultOAuthCallbackPath {
+		t.Fatal("恢复后应使用原请求、原端口和原有效期")
+	}
+	query := url.Values{"state": {link.Query().Get("state")}}
+	s.submitAddress(t, resumed.RedirectURI+"?"+query.Encode(), 400)
+	s.submitAddress(t, resumed.RedirectURI+"/other?"+query.Encode(), 400)
+	s.submitAddress(t, s.origin+"/begin?"+query.Encode(), 400)
+	s.visit(t, "GET", defaultOAuthCallbackPath+"?"+query.Encode(), "", 400)
+	s.wait(t)
+	if s.err == nil || !strings.Contains(s.err.Error(), "[missing_code]") {
+		t.Fatal("原始请求的回调标识应继续有效")
+	}
 }

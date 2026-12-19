@@ -13,7 +13,13 @@ difflo auth kling-login --account studio --region cn --check
 
 官网在新标签页打开。本机页会显示等待回调、正在核验或最终结果。若提前关闭官网，可在本机页点击「重新打开本次授权」。请保留两个页面直到核验结束。Difflo 会核对两次查询的用户身份，加密保存授权并读回，在回调页显示账号、可用积分和模型数。
 
+同一份凭据库中，每个区域的每个本地账号只能有一个待授权请求。原窗口仍在等待时，继续使用原窗口。若终端意外退出，请在原电脑以同一账号、区域、权限和数据目录重新运行登录命令。程序会在剩余有效期内重新监听原端口。重启不会延长原来的 15 分钟。已过期或已使用的请求无法恢复。
+
+如果官网已跳到本机页面并提示无法连接，重启登录命令后先刷新原来连接失败的页面。仍无法连接时，可以在本机进度页展开「已同意，但本机页面连接失败」，仅在这里提交浏览器里的完整本机回调地址。地址含一次性授权码，请勿发送给任何人。仅有官网成功提示且没有跳回本机时，无法通过补交完成授权。
+
 第二条命令可独立核验，返回会员类型、剩余积分、各工具可用模型和默认模型。重复绑定时，`duplicate_logins` 会列出同一区域共享积分的其他本地账号。
+
+登录和复查的终端都会显示本机数据目录。若看到过成功页，但复查时找不到账号，请先比较目录、区域和本地账号名。复查遇到等待中的请求，会提示原截止时间。只在本机核对目录，无需分享完整路径。
 
 若希望自己选择浏览器，把 `--browser` 换成 `--listen`。它启动相同的本机入口并打印地址，不弹出窗口。请在运行 Difflo 的电脑上打开该地址。浏览器登录的进度写入标准错误，标准输出保留 JSON。排查时只需记录时间和阶段名，请勿分享回调地址。
 
@@ -21,6 +27,13 @@ difflo auth kling-login --account studio --region cn --check
 | --- | --- |
 | `page_not_opened` | 本机入口未收到访问请求，检查是否在运行 Difflo 的电脑上打开了页面 |
 | `not_started` | 已访问本机入口，未收到有效的授权按钮请求 |
+| `progress_opened`、`progress_closed` | 本机进度页已连接或断开，无法据此判断官网页面的状态 |
+| `redirect_reused` | 重新打开原来的请求，截止时间不变 |
+| `unexpected_path` | 本机收到未知路径的访问，未记录网址 |
+| `clock_skew` | 本机时间早于请求创建时间，校准时间后可尝试恢复未到期的请求 |
+| `login_pending`、`resumed` | 原授权尚在等待，或已在原端口恢复等待 |
+| `canceled` | 等待回调时中断终端，在原截止时间前重新运行同一登录命令即可恢复 |
+| `manual_callback` | 本机页面收到手动补交且与当前请求匹配的回调 |
 | `discovery`、`registration`、`pending_save` | 查询官方配置、注册应用或加密保存待授权请求时失败 |
 | `redirect_sent`、`redirect_failed` | 本机向浏览器写入跳转响应成功或失败。若失败，重新打开当前本机入口 |
 | `callback_missing` | 已生成官网跳转，监听器未收到回调。此时无法确定官网是否已打开或同意授权 |
@@ -120,11 +133,11 @@ difflo auth kling-login --account studio --region cn --allow-generation --check
 
 ## 验证
 
-默认测试只在本地运行。第一条命令检查双区公开授权信息。第二条向中国站注册只读应用，检查本机跳转、拒绝授权和回调连接提前关闭时的诊断。测试使用独立凭据库，不打开浏览器，也不核验当前账号。
+默认测试只在本地运行。第一条命令检查双区公开授权信息。第二条向中国站注册只读应用，检查本机跳转、拒绝授权、回调连接提前关闭、重复登录、中断恢复和本机补交。测试使用独立凭据库，不打开浏览器，也不核验当前账号。
 
 ```sh
 go test -count=1 -tags klinglive -run '^TestLivePublicDiscovery$' ./internal/adapter/kling
-go test -count=1 -tags klinglive -run '^TestLiveKlingBrowser(Handshake|Disconnect)$' ./cmd/difflo
+go test -count=1 -tags klinglive -run '^TestLiveKling(BrowserHandshake|BrowserDisconnect|SecondLoginKeepsOriginal|ManualReturn|CancelKeepsPending)$' ./cmd/difflo
 ```
 
 核验已登录的中国站账号前，将 `DIFFLO_KLING_DATA_DIR` 设为已有凭据目录的绝对路径，将 `DIFFLO_KLING_ACCOUNT` 设为本地账号名。以下命令只查询模型和积分，必要时刷新本地授权。

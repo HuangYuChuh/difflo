@@ -15,6 +15,9 @@ p,small{color:#53655e;overflow-wrap:anywhere}
 button{width:100%;font:inherit;font-weight:650;color:white;background:#066557;border:0;border-radius:10px;padding:12px;cursor:pointer;margin:12px 0 14px}
 button:hover{background:#004d42}
 button:focus-visible{outline:3px solid #be7027;outline-offset:3px}
+details{margin-top:18px;border-top:1px solid #d6dcd4;padding-top:14px}
+summary{cursor:pointer;color:#065a50;font-weight:600}
+input{width:100%;font:inherit;padding:8px;border:1px solid #76877e;border-radius:8px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:10px;padding:16px;background:#edf5f0;border-radius:12px}
 dd{margin:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
 </style>
@@ -33,27 +36,46 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
 <form action="/begin" method="post" target="_blank" rel="noopener"><button>前往可灵官网授权</button></form>
 <div role="status" aria-live="polite" id="status">请保留本页，在新标签页完成授权。</div>
 <small id="hint">授权请求有效期为 15 分钟。关闭了官网标签页时，可用上方按钮继续同一次请求。</small>
+<details id="manual" hidden>
+<summary>已同意，但本机页面连接失败</summary>
+<p>若回调页显示 127.0.0.1 无法连接，请先刷新该页。仍然无法连接时，可以在这里补交本次回调。</p>
+<form method="post" action="/complete" target="_blank" rel="noopener" autocomplete="off">
+<label>仅限本次完整的本机回调地址
+<input required type="password" name="callback" autocomplete="off" spellcheck="false" maxlength="16384"></label>
+<small>地址含一次性授权码，只能在本机使用。请勿发送给任何人。</small>
+<button>在本机完成核验</button>
+</form>
+</details>
 <script nonce="{{.Nonce}}">
 const events = new EventSource('/progress')
 const message = document.getElementById('status')
 const button = document.querySelector('button')
+const manual = document.getElementById('manual')
+const form = manual.querySelector('form')
+form.addEventListener('formdata', () => form.reset())
+function hideActions() {
+  button.hidden = true
+  manual.hidden = true
+  form.reset()
+  document.getElementById('hint').hidden = true
+}
 function finish(text) {
   events.close()
-  button.hidden = true
-  document.getElementById('hint').hidden = true
+  hideActions()
   message.textContent = text
 }
 events.addEventListener('waiting', e => {
   message.textContent = e.data
   button.textContent = '重新打开本次授权'
+  document.getElementById('hint').textContent = '若已同意，请保留官网跳回的页面。若刚重启 Difflo，请刷新原来连接失败的本机页面。'
+  manual.hidden = false
 })
 events.addEventListener('checking', e => {
   message.textContent = e.data
-  button.hidden = true
-  document.getElementById('hint').hidden = true
+  hideActions()
 })
 events.addEventListener('finished', e => finish(e.data))
-events.onerror = () => finish('本机进度连接已中断，请查看 Difflo 终端结果。')
+events.onerror = () => finish('本机进度连接已中断。请查看 Difflo 终端，若程序退出，请重新运行同一登录命令。')
 </script>
 {{else if .Report}}
 {{with .Report}}

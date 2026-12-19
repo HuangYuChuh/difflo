@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -111,9 +112,12 @@ func TestKlingBrowserBeforeConsent(t *testing.T) {
 		t.Fatal("本机页面缺少只读授权说明或无法发送同源请求")
 	}
 	s.visit(t, "POST", "/begin", "null", 403)
+	s.visit(t, "POST", "/complete", "null", 403)
+	s.visit(t, "POST", "/complete", s.origin, 400)
 	s.visit(t, "GET", "/progress", "null", 403)
 	stream := s.progressReader(t)
 	secret := rand.Text()
+	unexpected, _ := s.visit(t, "GET", "/"+secret, "", 404)
 	reply, h := s.visit(t, "GET", defaultOAuthCallbackPath+"?state="+secret, "", 400)
 	if h.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatal("回调页面不得外传来源地址")
@@ -128,8 +132,8 @@ func TestKlingBrowserBeforeConsent(t *testing.T) {
 		t.Fatal("未点击授权时不应保存任何记录")
 	}
 	log := s.log.String()
-	assertNoSecretLeak(t, "状态参数", log+body+reply+string(events), secret)
-	for _, stage := range []string{"[listening]", "[page_loaded]", "[origin_rejected]", "[callback_rejected]"} {
+	assertNoSecretLeak(t, "状态参数", log+body+reply+unexpected+string(events), secret)
+	for _, stage := range []string{"[listening]", "[page_loaded]", "[progress_opened]", "[unexpected_path]", "[origin_rejected]", "[callback_rejected]"} {
 		if !strings.Contains(log, stage) {
 			t.Fatal("缺少阶段", stage)
 		}
@@ -139,12 +143,63 @@ func TestKlingBrowserBeforeConsent(t *testing.T) {
 	}
 }
 
+func (s *klingLoopback) submitAddress(t *testing.T, address string, want int) {
+	t.Helper()
+	values := url.Values{"callback": {address}}
+	req, err := http.NewRequestWithContext(t.Context(), "POST", s.origin+"/complete", strings.NewReader(values.Encode()))
+	if err != nil {
+		t.Fatal("无法构造本机表单")
+	}
+	req.Header.Set("Origin", s.origin)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal("提交本机表单失败")
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("补交结果 %d，预期 %d", resp.StatusCode, want)
+	}
+	assertNoSecretLeak(t, "本机表单", string(body), address)
+}
+
 func TestKlingBrowserNoPage(t *testing.T) {
 	s := newKlingLoopback(t)
 	s.cancel()
 	s.wait(t)
 	if !strings.Contains(s.timeoutError().Error(), "[page_not_opened]") {
 		t.Fatal("未访问本机入口时不应归因为官网无回调")
+	}
+}
+
+func TestKlingPendingReservationAcrossVaults(t *testing.T) {
+	t.Setenv("DIFFLO_MASTER_KEY", "")
+	dir := t.TempDir()
+	layout := mcpclient.PrefixKeyLayout(kling.TokenPrefix+"cn/", kling.PendingPrefix+"cn/")
+	client := func() *mcpclient.OAuthClient {
+		return mcpclient.NewOAuthClient(mcpclient.OAuthConfig{Vault: openDataDirVault(t, dir), KeyLayout: layout})
+	}
+	const account = "studio"
+	first, second := client(), client()
+	begin := make(chan struct{})
+	done := make(chan error, 2)
+	for _, c := range []*mcpclient.OAuthClient{first, second} {
+		go func() {
+			<-begin
+			req := mcpclient.PendingSession{AccountID: account, State: rand.Text(), CreatedAt: time.Now().UTC()}
+			done <- c.ReservePendingSession(account, req, kling.LoginTimeout)
+		}()
+	}
+	close(begin)
+	a, b := <-done, <-done
+	if a != nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, mcpclient.ErrLoginPending) {
+		t.Fatal("同时发起登录时只能写入一个请求")
 	}
 }
 

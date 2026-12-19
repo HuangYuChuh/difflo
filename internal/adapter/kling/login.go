@@ -18,6 +18,10 @@ import (
 
 const LoginTimeout = 15 * time.Minute
 
+func loginClockError() error {
+	return atLoginStage("clock_skew", errors.New("本机时间早于授权请求的创建时间，请校准系统时间后继续本次授权"))
+}
+
 // LoginError 的阶段名可单独用于本地页面，无需显示上游返回的错误内容。
 type LoginError struct {
 	Stage string
@@ -55,37 +59,44 @@ func (c *Client) LoginName() string {
 }
 
 // BeginLogin 默认只申请查询权限。生成权限须由登录者显式选择。
-func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (string, error) {
-	if err := validateAccount(account); err != nil {
-		return "", err
-	}
+func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (*LoginRequest, error) {
 	if !validRedirect(redirect) {
-		return "", errors.New("kling: expected a loopback OAuth callback")
+		return nil, errors.New("kling: expected a loopback OAuth callback")
+	}
+	waiting, err := c.ResumeLogin(account)
+	if err != nil {
+		return nil, err
+	}
+	if waiting != nil {
+		if waiting.RedirectURI != redirect {
+			return nil, atLoginStage("login_pending", mcpclient.ErrLoginPending)
+		}
+		return waiting, nil
 	}
 	meta, err := c.auth.DiscoverMetadata(ctx, c.mcp.Endpoint())
 	if err != nil {
-		return "", atLoginStage("discovery", err)
+		return nil, atLoginStage("discovery", err)
 	}
 	if err := c.checkMetadata(meta); err != nil {
-		return "", atLoginStage("discovery", err)
+		return nil, atLoginStage("discovery", err)
 	}
 	client, err := c.auth.RegisterClient(ctx, meta.RegistrationEndpoint, mcpclient.DCRRequest{
 		ClientName: c.LoginName(), RedirectURIs: []string{redirect}, Scope: c.scopes,
 	})
 	if err != nil {
-		return "", atLoginStage("registration", err)
+		return nil, atLoginStage("registration", err)
 	}
 	if len(client.RedirectURIs) != 0 && !slices.Contains(client.RedirectURIs, redirect) {
-		return "", atLoginStage("registration", errors.New("registered callback does not match this listener"))
+		return nil, atLoginStage("registration", errors.New("registered callback does not match this listener"))
 	}
 	pkce, err := mcpclient.GeneratePKCEPair()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	state := rand.Text()
 	link, err := mcpclient.BuildAuthorizeURL(meta, client.ClientID, redirect, state, c.scopes, pkce)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	pending := mcpclient.PendingSession{
 		Scope:     c.scopes,
@@ -93,10 +104,13 @@ func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (stri
 		Resource: meta.Resource, RedirectURI: redirect, ClientID: client.ClientID,
 		ClientSecret: client.ClientSecret, State: state, Verifier: pkce.Verifier, CreatedAt: time.Now().UTC(),
 	}
-	if err := c.auth.SavePendingSession(account, pending); err != nil {
-		return "", atLoginStage("pending_save", err)
+	if err := c.auth.ReservePendingSession(account, pending, LoginTimeout); err != nil {
+		if errors.Is(err, mcpclient.ErrLoginPending) {
+			return nil, atLoginStage("login_pending", err)
+		}
+		return nil, atLoginStage("pending_save", err)
 	}
-	return link, nil
+	return &LoginRequest{AuthorizeURL: link, RedirectURI: redirect, ExpiresAt: pending.CreatedAt.Add(LoginTimeout)}, nil
 }
 
 func validRedirect(redirect string) bool {
@@ -108,6 +122,56 @@ func validRedirect(redirect string) bool {
 	return err == nil && port > 0 && redirect == fmt.Sprintf("http://127.0.0.1:%d/oauth/callback", port)
 }
 
+func (c *Client) validatePending(account string, p mcpclient.PendingSession) error {
+	if p.AccountID != account || p.Endpoint != c.mcp.Endpoint() || p.Resource != p.Endpoint ||
+		p.TokenEndpoint != c.origin+"/auth/token" || p.Verifier.IsEmpty() || p.ClientID == "" ||
+		p.State == "" || !validRedirect(p.RedirectURI) {
+		return atLoginStage("pending_load", errors.New("invalid pending login"))
+	}
+	if p.Scope != c.scopes && !(p.Scope == "" && c.scopes == ReadScopes) {
+		return atLoginStage("permissions", errors.New("login scope mismatch, use the same login flags"))
+	}
+	return nil
+}
+
+// LoginRequest 的授权地址不可写到进度页或日志。
+type LoginRequest struct {
+	AuthorizeURL string `json:"-"`
+	RedirectURI  string
+	ExpiresAt    time.Time
+}
+
+// ResumeLogin 从原凭据库恢复尚在有效期内的请求，不重新注册应用。
+func (c *Client) ResumeLogin(account string) (*LoginRequest, error) {
+	if err := validateAccount(account); err != nil {
+		return nil, err
+	}
+	p, err := c.auth.LoadPendingSession(account)
+	if errors.Is(err, mcpclient.ErrTokenMissing) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, atLoginStage("pending_load", err)
+	}
+	age := time.Since(p.CreatedAt)
+	if age >= LoginTimeout {
+		return nil, nil
+	}
+	if age < 0 {
+		return nil, loginClockError()
+	}
+	if err := c.validatePending(account, p); err != nil {
+		return nil, err
+	}
+	meta := mcpclient.AuthServerMetadata{AuthorizationEndpoint: c.origin + "/auth/authorize", Resource: p.Resource}
+	link, err := mcpclient.BuildAuthorizeURL(meta, p.ClientID, p.RedirectURI, p.State, c.scopes,
+		mcpclient.PKCEFromVerifier(p.Verifier))
+	if err != nil {
+		return nil, atLoginStage("pending_load", err)
+	}
+	return &LoginRequest{AuthorizeURL: link, RedirectURI: p.RedirectURI, ExpiresAt: p.CreatedAt.Add(LoginTimeout)}, nil
+}
+
 func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (Report, error) {
 	if err := validateAccount(account); err != nil {
 		return Report{}, err
@@ -116,19 +180,19 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	if err != nil {
 		return Report{}, atLoginStage("pending_load", err)
 	}
-	if p.AccountID != account || p.Endpoint != c.mcp.Endpoint() || p.Resource != p.Endpoint ||
-		p.TokenEndpoint != c.origin+"/auth/token" || p.Verifier.IsEmpty() || p.ClientID == "" || !validRedirect(p.RedirectURI) {
-		return Report{}, atLoginStage("pending_load", errors.New("invalid pending login"))
+	if err := c.validatePending(account, p); err != nil {
+		return Report{}, err
 	}
-	if p.Scope != c.scopes && !(p.Scope == "" && c.scopes == ReadScopes) {
-		return Report{}, atLoginStage("permissions", errors.New("login scope mismatch, use the same login flags"))
+	age := time.Since(p.CreatedAt)
+	if age < 0 {
+		return Report{}, loginClockError()
 	}
-	if age := time.Since(p.CreatedAt); age < 0 || age >= LoginTimeout {
+	if age >= LoginTimeout {
 		return Report{}, errors.Join(atLoginStage("expired", errors.New("login expired")), c.CancelLogin(account, p.State))
 	}
 	cb, err := url.Parse(callback)
 	if err != nil || cb.User != nil || cb.Fragment != "" || cb.Opaque != "" {
-		return Report{}, errors.New("kling: invalid callback")
+		return Report{}, atLoginStage("callback_mismatch", errors.New("invalid OAuth callback"))
 	}
 	q, err := url.ParseQuery(cb.RawQuery)
 	cb.RawQuery, cb.ForceQuery = "", false
@@ -152,6 +216,10 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	token, err := c.auth.ExchangeCodeWithResource(ctx, p.TokenEndpoint, p.ClientID, p.ClientSecret,
 		q.Get("code"), p.RedirectURI, p.Verifier, p.Resource)
 	if err != nil {
+		var safe *mcpclient.TokenError
+		if errors.As(err, &safe) {
+			return Report{}, atLoginStage("exchange", safe)
+		}
 		return Report{}, atLoginStage("exchange", errors.New("OAuth code exchange failed, restart login"))
 	}
 	// RFC 6749 允许在授予范围与请求一致时省略 scope。

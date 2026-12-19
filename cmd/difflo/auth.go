@@ -243,6 +243,7 @@ func openAuthVault(cfgPath, dataDirFlag string) (*vault.FileVault, config.Config
 	if err != nil {
 		return nil, config.Config{}, "", err
 	}
+	cfg.DataDir = resolvedDir
 	return fv, cfg, vaultSource, nil
 }
 

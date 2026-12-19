@@ -84,12 +84,22 @@ func TestKlingCallbackStdinAndPendingKeyPrivacy(t *testing.T) {
 	if err := auth.SavePendingSession(name, p); err != nil {
 		t.Fatal(err)
 	}
+	raw, err := os.ReadFile(filepath.Join(dir, config.VaultFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecretLeak(t, "encrypted pending login", string(raw), p.State, p.Verifier.Expose(), p.ClientID, p.RedirectURI)
 	out, diag := runKlingAuth(t, dir, nil, 0, "list")
 	var listed authListOutput
 	if err := json.Unmarshal([]byte(out), &listed); err != nil || len(listed.Keys) != 0 {
 		t.Fatal("auth list 不应列出等待回调的凭据")
 	}
 	assertNoSecretLeak(t, "auth list", out+diag, p.State, p.Verifier.Expose())
+	out, diag = runKlingAuth(t, dir, nil, 1, "kling-login", "--account", name, "--check")
+	if !strings.Contains(diag, "[login_pending]") || !strings.Contains(diag, dir) || out != "" {
+		t.Fatal("账号仍待授权时应给出恢复提示")
+	}
+	assertNoSecretLeak(t, "pending check", diag, p.State, p.Verifier.Expose(), p.ClientID, p.RedirectURI)
 	reason := rand.Text()
 	url := p.RedirectURI + "?state=" + p.State + "&error=access_denied&error_description=" + reason
 	complete := func(region string) string {

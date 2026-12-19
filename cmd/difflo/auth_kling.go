@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -63,6 +64,14 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		_, _ = fmt.Fprintln(stderr, scrubSecrets(err.Error()))
 		return 1
 	}
+	if *browser || *check || *listen {
+		resolved, err := filepath.Abs(cfg.DataDir)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, scrubSecrets(err.Error()))
+			return 1
+		}
+		_, _ = fmt.Fprintln(stderr, "difflo kling [vault] 本机数据目录", scrubSecrets(resolved))
+	}
 	newClient := kling.New
 	if *create {
 		newClient = kling.NewGenerationClient
@@ -76,17 +85,26 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	switch {
 	case *check:
 		report, err = client.Check(ctx, account)
+		if errors.Is(err, mcpclient.ErrTokenMissing) {
+			waiting, pendingErr := client.ResumeLogin(account)
+			if pendingErr != nil {
+				err = pendingErr
+			} else if waiting != nil {
+				err = fmt.Errorf("[login_pending] 授权未完成。请继续使用原窗口。如进程已退出，请在 %s 前用原账号和区域重新运行 --browser",
+					waiting.ExpiresAt.Local().Format("15:04:05"))
+			}
+		}
 	case *browser || *listen:
 		report, err = browserKlingLogin(ctx, client, account, stderr, *browser)
 	case *callback:
 		report, err = client.CompleteLogin(ctx, account, callbackURL)
 	default:
 		redirect := "http://" + defaultLoopbackHost + defaultOAuthCallbackPath
-		var link string
-		link, err = client.BeginLogin(ctx, account, redirect)
+		var login *kling.LoginRequest
+		login, err = client.BeginLogin(ctx, account, redirect)
 		if err == nil {
 			return writeAuthJSON(stdout, stderr, map[string]string{
-				"account": account, "authorize_url": link, "region": *region,
+				"account": account, "authorize_url": login.AuthorizeURL, "region": *region,
 			})
 		}
 	}
