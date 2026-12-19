@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · Difflo</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f3f4ed;color:#182e2a;margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(92%,480px);background:#fffefa;border:1px solid #d6dcd4;border-radius:22px;padding:clamp(22px,6vw,40px);margin:24px 0;box-shadow:0 12px 40px #172a210a}
+header{display:flex;align-items:center;gap:10px;margin-bottom:32px;font-size:21px;font-weight:750;letter-spacing:-.7px}
+header::before{content:"";width:17px;height:22px;background:#067365;border-radius:4px 16px 16px 4px;box-shadow:5px 0 #f5b74c}
+h1{font-size:25px;margin:0 0 12px;line-height:1.4}
+p,small{color:#53655e;overflow-wrap:anywhere}
+button{width:100%;font:inherit;font-weight:650;color:white;background:#066557;border:0;border-radius:10px;padding:12px;cursor:pointer;margin:12px 0 14px}
+button:hover{background:#004d42}
+button:focus-visible{outline:3px solid #be7027;outline-offset:3px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:10px;padding:16px;background:#edf5f0;border-radius:12px}
+dd{margin:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<header>Difflo</header>
+<h1>{{.Title}}</h1>
+{{if .Start}}
+<p>请在可灵官网确认应用名称为 <strong>{{.Application}}</strong>。</p>
+{{if eq .Application "Difflo Read Only"}}
+<p>本次只读授权用于核对账号、模型和剩余积分。</p>
+{{else}}
+<p>本次授权包含生成权限。登录只查询账号、模型和剩余积分，不会创建任务。</p>
+{{end}}
+<form action="/begin" method="post" target="_blank" rel="noopener"><button>前往可灵官网授权</button></form>
+<div role="status" aria-live="polite" id="status">请保留本页，在新标签页完成授权。</div>
+<small id="hint">授权请求有效期为 15 分钟。关闭了官网标签页时，可用上方按钮继续同一次请求。</small>
+<script nonce="{{.Nonce}}">
+const events = new EventSource('/progress')
+const message = document.getElementById('status')
+const button = document.querySelector('button')
+function finish(text) {
+  events.close()
+  button.hidden = true
+  document.getElementById('hint').hidden = true
+  message.textContent = text
+}
+events.addEventListener('waiting', e => {
+  message.textContent = e.data
+  button.textContent = '重新打开本次授权'
+})
+events.addEventListener('checking', e => {
+  message.textContent = e.data
+  button.hidden = true
+  document.getElementById('hint').hidden = true
+})
+events.addEventListener('finished', e => finish(e.data))
+events.onerror = () => finish('本机进度连接已中断，请查看 Difflo 终端结果。')
+</script>
+{{else if .Report}}
+{{with .Report}}
+<dl>
+<dt>本地账号</dt><dd>{{.Account}}</dd>
+<dt>可用积分</dt><dd>{{.AvailableCredits}}</dd>
+<dt>模型数量</dt><dd>{{.ModelCount}}</dd>
+<dt>授权范围</dt><dd>{{if .CanGenerate}}查询与生成{{else}}只读{{end}}</dd>
+</dl>
+{{end}}
+<p>Difflo 已加密保存并读回授权。可以关闭此页。</p>
+{{else}}
+<p>{{.Detail}}</p>
+{{end}}
+</main>
+{{if not .Start}}<script nonce="{{.Nonce}}">history.replaceState(null, '', '/')</script>{{end}}
+</body>
+</html>

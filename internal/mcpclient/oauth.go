@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -496,14 +497,18 @@ func (c *OAuthClient) SavePendingSession(accountID string, session PendingSessio
 
 // LoadPendingSession 按 KeyLayout.PendingKey 读取并解密待回调 OAuth 临时会话。
 func (c *OAuthClient) LoadPendingSession(accountID string) (PendingSession, error) {
-	if c.vault == nil {
+	return c.loadPendingFrom(c.vault, accountID)
+}
+
+func (c *OAuthClient) loadPendingFrom(store vault.Vault, accountID string) (PendingSession, error) {
+	if store == nil {
 		return PendingSession{}, ErrMissingVault
 	}
 	key, err := c.resolvePendingKey(accountID)
 	if err != nil {
 		return PendingSession{}, err
 	}
-	secret, err := c.vault.Get(key)
+	secret, err := store.Get(key)
 	if err != nil {
 		if errors.Is(err, vault.ErrSecretNotFound) {
 			return PendingSession{}, fmt.Errorf("%w: %s", ErrTokenMissing, accountID)
@@ -529,16 +534,31 @@ func (c *OAuthClient) LoadPendingSession(accountID string) (PendingSession, erro
 	}, nil
 }
 
-// DeletePendingSession 删除账号的待回调临时会话。
-func (c *OAuthClient) DeletePendingSession(accountID string) error {
+// ConsumePendingSession 在同一事务中核对并删除本次请求，旧窗口不能清除新授权。
+func (c *OAuthClient) ConsumePendingSession(accountID, state string) (bool, error) {
 	if c.vault == nil {
-		return ErrMissingVault
+		return false, ErrMissingVault
 	}
 	key, err := c.resolvePendingKey(accountID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return c.vault.Delete(key)
+	var consumed bool
+	err = c.vault.Update(func(tx vault.Vault) error {
+		current, err := c.loadPendingFrom(tx, accountID)
+		if errors.Is(err, ErrTokenMissing) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(current.State)) != 1 {
+			return nil
+		}
+		consumed = true
+		return tx.Delete(key)
+	})
+	return consumed && err == nil, err
 }
 
 // ValidAccessToken 返回可用 access_token；若已过期或临近过期则按单账号单飞互斥锁刷新并回写 Vault。

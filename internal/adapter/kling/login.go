@@ -18,6 +18,19 @@ import (
 
 const LoginTimeout = 15 * time.Minute
 
+// LoginError 的阶段名可单独用于本地页面，无需显示上游返回的错误内容。
+type LoginError struct {
+	Stage string
+	cause error
+}
+
+func (e *LoginError) Error() string { return "kling [" + e.Stage + "]: " + e.cause.Error() }
+func (e *LoginError) Unwrap() error { return e.cause }
+
+func atLoginStage(stage string, err error) error {
+	return &LoginError{Stage: stage, cause: err}
+}
+
 func (c *Client) checkMetadata(m mcpclient.AuthServerMetadata) error {
 	issuer := c.origin + "/auth"
 	if m.Issuer != issuer || m.AuthorizationEndpoint != issuer+"/authorize" ||
@@ -33,6 +46,14 @@ func (c *Client) checkMetadata(m mcpclient.AuthServerMetadata) error {
 	return nil
 }
 
+// LoginName 供本机页面和可灵注册请求使用同一应用名称。
+func (c *Client) LoginName() string {
+	if c.scopes == GenerationScopes {
+		return "Difflo Media"
+	}
+	return "Difflo Read Only"
+}
+
 // BeginLogin 默认只申请查询权限。生成权限须由登录者显式选择。
 func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (string, error) {
 	if err := validateAccount(account); err != nil {
@@ -43,20 +64,19 @@ func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (stri
 	}
 	meta, err := c.auth.DiscoverMetadata(ctx, c.mcp.Endpoint())
 	if err != nil {
-		return "", err
+		return "", atLoginStage("discovery", err)
 	}
 	if err := c.checkMetadata(meta); err != nil {
-		return "", err
-	}
-	clientName := "Difflo Read Only"
-	if c.scopes == GenerationScopes {
-		clientName = "Difflo Media"
+		return "", atLoginStage("discovery", err)
 	}
 	client, err := c.auth.RegisterClient(ctx, meta.RegistrationEndpoint, mcpclient.DCRRequest{
-		ClientName: clientName, RedirectURIs: []string{redirect}, Scope: c.scopes,
+		ClientName: c.LoginName(), RedirectURIs: []string{redirect}, Scope: c.scopes,
 	})
 	if err != nil {
-		return "", err
+		return "", atLoginStage("registration", err)
+	}
+	if len(client.RedirectURIs) != 0 && !slices.Contains(client.RedirectURIs, redirect) {
+		return "", atLoginStage("registration", errors.New("registered callback does not match this listener"))
 	}
 	pkce, err := mcpclient.GeneratePKCEPair()
 	if err != nil {
@@ -74,7 +94,7 @@ func (c *Client) BeginLogin(ctx context.Context, account, redirect string) (stri
 		ClientSecret: client.ClientSecret, State: state, Verifier: pkce.Verifier, CreatedAt: time.Now().UTC(),
 	}
 	if err := c.auth.SavePendingSession(account, pending); err != nil {
-		return "", err
+		return "", atLoginStage("pending_save", err)
 	}
 	return link, nil
 }
@@ -94,17 +114,17 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	}
 	p, err := c.auth.LoadPendingSession(account)
 	if err != nil {
-		return Report{}, err
+		return Report{}, atLoginStage("pending_load", err)
 	}
 	if p.AccountID != account || p.Endpoint != c.mcp.Endpoint() || p.Resource != p.Endpoint ||
 		p.TokenEndpoint != c.origin+"/auth/token" || p.Verifier.IsEmpty() || p.ClientID == "" || !validRedirect(p.RedirectURI) {
-		return Report{}, errors.New("kling: invalid pending login")
+		return Report{}, atLoginStage("pending_load", errors.New("invalid pending login"))
 	}
 	if p.Scope != c.scopes && !(p.Scope == "" && c.scopes == ReadScopes) {
-		return Report{}, errors.New("kling: login scope mismatch, use the same login flags")
+		return Report{}, atLoginStage("permissions", errors.New("login scope mismatch, use the same login flags"))
 	}
 	if age := time.Since(p.CreatedAt); age < 0 || age >= LoginTimeout {
-		return Report{}, errors.Join(errors.New("kling: login expired"), c.auth.DeletePendingSession(account))
+		return Report{}, errors.Join(atLoginStage("expired", errors.New("login expired")), c.CancelLogin(account, p.State))
 	}
 	cb, err := url.Parse(callback)
 	if err != nil || cb.User != nil || cb.Fragment != "" || cb.Opaque != "" {
@@ -114,25 +134,32 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	cb.RawQuery, cb.ForceQuery = "", false
 	if err != nil || cb.String() != p.RedirectURI || len(q["state"]) != 1 ||
 		p.State == "" || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(p.State)) != 1 {
-		return Report{}, errors.New("kling: OAuth callback target or state mismatch")
+		return Report{}, atLoginStage("callback_mismatch", errors.New("OAuth callback target or state mismatch"))
 	}
-	if err := c.auth.DeletePendingSession(account); err != nil {
-		return Report{}, err
+	consumed, err := c.auth.ConsumePendingSession(account, p.State)
+	if err != nil {
+		return Report{}, atLoginStage("pending_load", err)
 	}
-	if q.Has("error") || len(q["code"]) != 1 || q.Get("code") == "" {
-		return Report{}, errors.New("kling: authorization was denied or no unique code was returned")
+	if !consumed {
+		return Report{}, atLoginStage("superseded", errors.New("login was already consumed or replaced"))
+	}
+	if q.Has("error") {
+		return Report{}, atLoginStage("denied", errors.New("authorization was denied"))
+	}
+	if len(q["code"]) != 1 || q.Get("code") == "" {
+		return Report{}, atLoginStage("missing_code", errors.New("no unique code was returned"))
 	}
 	token, err := c.auth.ExchangeCodeWithResource(ctx, p.TokenEndpoint, p.ClientID, p.ClientSecret,
 		q.Get("code"), p.RedirectURI, p.Verifier, p.Resource)
 	if err != nil {
-		return Report{}, errors.New("kling: OAuth code exchange failed, restart login")
+		return Report{}, atLoginStage("exchange", errors.New("OAuth code exchange failed, restart login"))
 	}
 	// RFC 6749 允许在授予范围与请求一致时省略 scope。
 	if token.Scope == "" {
 		token.Scope = c.scopes
 	}
 	if !hasScopes(token.Scope, c.scopes) {
-		return Report{}, errors.New("kling: required permissions were not granted")
+		return Report{}, atLoginStage("permissions", errors.New("required permissions were not granted"))
 	}
 	report, subject, err := c.inspect(ctx, account, token.AccessToken)
 	if err != nil {
@@ -141,9 +168,17 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	token.Subject = vault.NewSecretString(subject)
 	token.RequestedScope = c.scopes
 	if err := c.saveLogin(account, token); err != nil {
-		return Report{}, err
+		return Report{}, atLoginStage("save", err)
 	}
-	report.CanGenerate = c.canGenerate(token)
+	saved, err := c.auth.LoadTokenBundle(account)
+	if err != nil {
+		return Report{}, atLoginStage("readback", err)
+	}
+	if saved.Subject != token.Subject || saved.Resource != token.Resource ||
+		saved.AccessToken != token.AccessToken || saved.RequestedScope != c.scopes || saved.Scope != token.Scope {
+		return Report{}, atLoginStage("readback", errors.New("saved login changed during verification"))
+	}
+	report.CanGenerate = c.canGenerate(saved)
 	return report, nil
 }
 
@@ -194,10 +229,11 @@ func (c *Client) bindLogin(tx vault.Vault, account string, token mcpclient.Token
 	return c.auth.SaveTokenTo(tx, account, token)
 }
 
-// CancelLogin 仅删除未完成的登录，保留先前验证成功的凭据。
-func (c *Client) CancelLogin(account string) error {
+// CancelLogin 只清理当前窗口创建的登录。
+func (c *Client) CancelLogin(account, state string) error {
 	if err := validateAccount(account); err != nil {
 		return err
 	}
-	return c.auth.DeletePendingSession(account)
+	_, err := c.auth.ConsumePendingSession(account, state)
+	return err
 }

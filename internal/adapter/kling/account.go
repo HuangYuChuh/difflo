@@ -72,14 +72,17 @@ func (c *Client) inspect(ctx context.Context, account string, token vault.Secret
 	}
 	var id identity
 	if err := read("who_am_i", &id); err != nil {
-		return Report{}, "", err
+		return Report{}, "", atLoginStage("who_am_i", err)
+	}
+	if id.User.ID <= 0 || id.Models == nil {
+		return Report{}, "", atLoginStage("who_am_i", errors.New("missing identity or model catalog"))
 	}
 	var balance credits
 	if err := read("query_membership_and_credits", &balance); err != nil {
-		return Report{}, "", err
+		return Report{}, "", atLoginStage("query_membership_and_credits", err)
 	}
-	if id.User.ID <= 0 || id.User.ID != balance.ID || id.Models == nil || balance.Remaining == nil {
-		return Report{}, "", errors.New("kling: identity or credits missing or inconsistent")
+	if id.User.ID != balance.ID || balance.Remaining == nil {
+		return Report{}, "", atLoginStage("query_membership_and_credits", errors.New("identity or credits missing or inconsistent"))
 	}
 	subject := strconv.FormatInt(id.User.ID, 10)
 	report := Report{Region: c.region, Account: account, MembershipType: balance.Plan, AvailableCredits: *balance.Remaining}
@@ -87,7 +90,7 @@ func (c *Client) inspect(ctx context.Context, account string, token vault.Secret
 	var err error
 	report.DuplicateLogins, err = c.duplicateLogins(account, subject)
 	if err != nil {
-		return Report{}, "", err
+		return Report{}, "", atLoginStage("account_binding", err)
 	}
 	return report, subject, nil
 }

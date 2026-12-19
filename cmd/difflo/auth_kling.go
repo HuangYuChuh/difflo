@@ -7,13 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"os/exec"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
@@ -26,6 +22,7 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	cfgPath := fs.String("config", "", "JSON configuration file")
 	dataDir := fs.String("data-dir", "", "Difflo data directory")
 	browser := fs.Bool("browser", false, "Open browser and receive the callback locally")
+	listen := fs.Bool("listen", false, "Print the local login page without launching a browser")
 	callback := fs.Bool("callback-stdin", false, "Read the callback URL from stdin")
 	check := fs.Bool("check", false, "Check the saved account and credits")
 	create := fs.Bool("allow-generation", false, "Also request Kling generation permission")
@@ -33,7 +30,13 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		return code
 	}
 	account := strings.TrimSpace(*name)
-	if account == "" || (*browser && *callback) || (*check && (*browser || *callback)) {
+	actions := 0
+	for _, selected := range []bool{*browser, *listen, *callback, *check} {
+		if selected {
+			actions++
+		}
+	}
+	if account == "" || actions > 1 {
 		_, _ = fmt.Fprintln(stderr, "difflo auth kling-login: specify an account and at most one action")
 		return 2
 	}
@@ -73,8 +76,8 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	switch {
 	case *check:
 		report, err = client.Check(ctx, account)
-	case *browser:
-		report, err = browserKlingLogin(ctx, client, account)
+	case *browser || *listen:
+		report, err = browserKlingLogin(ctx, client, account, stderr, *browser)
 	case *callback:
 		report, err = client.CompleteLogin(ctx, account, callbackURL)
 	default:
@@ -88,7 +91,12 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		}
 	}
 	if errors.Is(err, mcpclient.ErrTokenMissing) {
-		err = errors.New("no matching login for this account and region")
+		var failure *kling.LoginError
+		if errors.As(err, &failure) {
+			err = fmt.Errorf("[%s] no matching login for this account and region", failure.Stage)
+		} else {
+			err = errors.New("no matching login for this account and region")
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo auth kling-login: %s\n", scrubSecrets(err.Error()))
@@ -100,50 +108,7 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	return writeAuthJSON(stdout, stderr, report)
 }
 
-func browserKlingLogin(ctx context.Context, c *kling.Client, account string) (_ kling.Report, loginErr error) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return kling.Report{}, err
-	}
-	defer ln.Close()
-	redirect := "http://" + ln.Addr().String() + defaultOAuthCallbackPath
-	link, err := c.BeginLogin(ctx, account, redirect)
-	if err != nil {
-		return kling.Report{}, err
-	}
-	defer func() {
-		if loginErr != nil {
-			loginErr = errors.Join(loginErr, c.CancelLogin(account))
-		}
-	}()
-	authURL, err := url.Parse(link)
-	if err != nil {
-		return kling.Report{}, errors.New("invalid Kling authorization URL")
-	}
-	ctx, cancel := context.WithTimeout(ctx, kling.LoginTimeout)
-	defer cancel()
-	callback := make(chan string, 1)
-	serveErr := make(chan error, 1)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+defaultOAuthCallbackPath, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		q, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || r.Method != http.MethodGet || r.Host != ln.Addr().String() || len(q["state"]) != 1 ||
-			!constantTimeStateEqual(q.Get("state"), authURL.Query().Get("state")) {
-			http.Error(w, "Invalid OAuth callback", http.StatusBadRequest)
-			return
-		}
-		select {
-		case callback <- redirect + "?" + r.URL.RawQuery:
-			_, _ = io.WriteString(w, "Callback received. Check Difflo for the result. You can close this page.")
-		default:
-			http.Error(w, "Callback already received", http.StatusConflict)
-		}
-	})
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	defer server.Close()
-	go func() { serveErr <- server.Serve(ln) }()
+func openKlingBrowser(ctx context.Context, link string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
@@ -153,18 +118,5 @@ func browserKlingLogin(ctx context.Context, c *kling.Client, account string) (_ 
 	default:
 		cmd = exec.CommandContext(ctx, "xdg-open", link)
 	}
-	if err := cmd.Run(); err != nil {
-		return kling.Report{}, fmt.Errorf("open browser: %w", err)
-	}
-	select {
-	case cb := <-callback:
-		if err := server.Shutdown(ctx); err != nil {
-			return kling.Report{}, err
-		}
-		return c.CompleteLogin(ctx, account, cb)
-	case err := <-serveErr:
-		return kling.Report{}, err
-	case <-ctx.Done():
-		return kling.Report{}, ctx.Err()
-	}
+	return cmd.Run()
 }
