@@ -162,6 +162,21 @@ func TestRegionIsolationAndCallbackValidation(t *testing.T) {
 	if len(store.List()) != 0 {
 		t.Fatal("授权已拒绝，凭据库应为空")
 	}
+	p.CreatedAt = time.Now().Add(time.Minute)
+	if err := cn.auth.SavePendingSession(p.AccountID, p); err != nil {
+		t.Fatal(err)
+	}
+	_, resumeErr := cn.ResumeLogin(p.AccountID)
+	_, completeErr := cn.CompleteLogin(t.Context(), p.AccountID, p.RedirectURI+"?state="+p.State)
+	for _, got := range []error{resumeErr, completeErr} {
+		var stage *LoginError
+		if !errors.As(got, &stage) || stage.Stage != "clock_skew" {
+			t.Fatal("本机时间早于注册时间时应提示核对时间")
+		}
+	}
+	if _, err := cn.auth.LoadPendingSession(p.AccountID); err != nil {
+		t.Fatal("本机时间异常不应删除待授权请求", err)
+	}
 	p.CreatedAt = time.Now().Add(-LoginTimeout)
 	if err := cn.auth.SavePendingSession(p.AccountID, p); err != nil {
 		t.Fatal(err)

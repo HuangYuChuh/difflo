@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ const defaultRefreshSkew = 60 * time.Second
 var (
 	ErrMissingVault      = errors.New("mcpclient oauth: vault is required")
 	ErrTokenMissing      = errors.New("mcpclient oauth: token bundle not found")
+	ErrLoginPending      = errors.New("mcpclient oauth: another authorization is still pending")
 	ErrTokenExpired      = errors.New("mcpclient oauth: access token expired and refresh unavailable")
 	ErrInvalidOAuthInput = errors.New("mcpclient oauth: invalid oauth parameter")
 )
@@ -142,7 +144,6 @@ type tokenResponseJSON struct {
 	Scope        string `json:"scope"`
 	ExpiresIn    int64  `json:"expires_in"`
 	Error        string `json:"error"`
-	ErrorDesc    string `json:"error_description"`
 }
 
 // OAuthConfig 定义 OAuthClient 构造参数。
@@ -207,14 +208,18 @@ func GeneratePKCEPair() (PKCEPair, error) {
 	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
 		return PKCEPair{}, fmt.Errorf("mcpclient oauth: generate pkce entropy: %s", vault.Redact(err.Error()))
 	}
-	verifier := base64.RawURLEncoding.EncodeToString(buf)
-	sum := sha256.Sum256([]byte(verifier))
+	return PKCEFromVerifier(vault.NewSecretString(base64.RawURLEncoding.EncodeToString(buf))), nil
+}
+
+// PKCEFromVerifier 用加密保存的验证串恢复同一授权请求，不延长其有效期。
+func PKCEFromVerifier(verifier vault.SecretString) PKCEPair {
+	sum := sha256.Sum256([]byte(verifier.Expose()))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	return PKCEPair{
-		Verifier:  vault.NewSecretString(verifier),
+		Verifier:  verifier,
 		Challenge: challenge,
 		Method:    "S256",
-	}, nil
+	}
 }
 
 // BuildAuthorizeURL 根据发现的授权元数据与 PKCE 参数构造 OAuth 2.1 授权跳转地址。
@@ -466,7 +471,35 @@ func (c *OAuthClient) LoadTokenFrom(store vault.Vault, accountID string) (TokenB
 
 // SavePendingSession 按 KeyLayout.PendingKey 加密保存待回调 OAuth 临时会话。
 func (c *OAuthClient) SavePendingSession(accountID string, session PendingSession) error {
+	return c.savePendingTo(c.vault, accountID, session)
+}
+
+// ReservePendingSession 在同一事务内检查有效期和写入，防止另一个进程覆盖待授权请求。
+func (c *OAuthClient) ReservePendingSession(accountID string, session PendingSession, ttl time.Duration) error {
 	if c.vault == nil {
+		return ErrMissingVault
+	}
+	if ttl <= 0 || session.AccountID != accountID || session.State == "" {
+		return ErrInvalidOAuthInput
+	}
+	return c.vault.Update(func(tx vault.Vault) error {
+		current, err := c.loadPendingFrom(tx, accountID)
+		if err != nil && !errors.Is(err, ErrTokenMissing) {
+			return err
+		}
+		now := c.clock()
+		if err == nil && now.Before(current.CreatedAt.Add(ttl)) {
+			return ErrLoginPending
+		}
+		if session.CreatedAt.After(now) || !now.Before(session.CreatedAt.Add(ttl)) {
+			return ErrInvalidOAuthInput
+		}
+		return c.savePendingTo(tx, accountID, session)
+	})
+}
+
+func (c *OAuthClient) savePendingTo(store vault.Vault, accountID string, session PendingSession) error {
+	if store == nil {
 		return ErrMissingVault
 	}
 	key, err := c.resolvePendingKey(accountID)
@@ -491,19 +524,23 @@ func (c *OAuthClient) SavePendingSession(accountID string, session PendingSessio
 		return fmt.Errorf("mcpclient oauth: encode pending session: %s", vault.Redact(err.Error()))
 	}
 	defer clear(raw)
-	return c.vault.Set(key, vault.NewSecretString(string(raw)))
+	return store.Set(key, vault.NewSecretString(string(raw)))
 }
 
 // LoadPendingSession 按 KeyLayout.PendingKey 读取并解密待回调 OAuth 临时会话。
 func (c *OAuthClient) LoadPendingSession(accountID string) (PendingSession, error) {
-	if c.vault == nil {
+	return c.loadPendingFrom(c.vault, accountID)
+}
+
+func (c *OAuthClient) loadPendingFrom(store vault.Vault, accountID string) (PendingSession, error) {
+	if store == nil {
 		return PendingSession{}, ErrMissingVault
 	}
 	key, err := c.resolvePendingKey(accountID)
 	if err != nil {
 		return PendingSession{}, err
 	}
-	secret, err := c.vault.Get(key)
+	secret, err := store.Get(key)
 	if err != nil {
 		if errors.Is(err, vault.ErrSecretNotFound) {
 			return PendingSession{}, fmt.Errorf("%w: %s", ErrTokenMissing, accountID)
@@ -529,16 +566,31 @@ func (c *OAuthClient) LoadPendingSession(accountID string) (PendingSession, erro
 	}, nil
 }
 
-// DeletePendingSession 删除账号的待回调临时会话。
-func (c *OAuthClient) DeletePendingSession(accountID string) error {
+// ConsumePendingSession 在同一事务中核对并删除本次请求，旧窗口不能清除新授权。
+func (c *OAuthClient) ConsumePendingSession(accountID, state string) (bool, error) {
 	if c.vault == nil {
-		return ErrMissingVault
+		return false, ErrMissingVault
 	}
 	key, err := c.resolvePendingKey(accountID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return c.vault.Delete(key)
+	var consumed bool
+	err = c.vault.Update(func(tx vault.Vault) error {
+		current, err := c.loadPendingFrom(tx, accountID)
+		if errors.Is(err, ErrTokenMissing) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(current.State)) != 1 {
+			return nil
+		}
+		consumed = true
+		return tx.Delete(key)
+	})
+	return consumed && err == nil, err
 }
 
 // ValidAccessToken 返回可用 access_token；若已过期或临近过期则按单账号单飞互斥锁刷新并回写 Vault。
@@ -664,35 +716,28 @@ func (c *OAuthClient) postTokenForm(
 ) (TokenBundle, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(tokenEndpoint), strings.NewReader(form.Encode()))
 	if err != nil {
-		return TokenBundle{}, fmt.Errorf("mcpclient oauth: build token request: %s", vault.Redact(err.Error()))
+		return TokenBundle{}, &TokenError{reason: "invalid token request"}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return TokenBundle{}, fmt.Errorf("mcpclient oauth: token request failed: %s", vault.Redact(err.Error()))
+		return TokenBundle{}, tokenTransportError(err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRespBytes))
 	if err != nil {
-		return TokenBundle{}, fmt.Errorf("mcpclient oauth: read token response: %s", vault.Redact(err.Error()))
+		return TokenBundle{}, tokenTransportError(err)
 	}
 
 	var parsed tokenResponseJSON
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return TokenBundle{}, fmt.Errorf("mcpclient oauth: decode token response (status %d): %s", resp.StatusCode, vault.Redact(string(body)))
+		return TokenBundle{}, &TokenError{status: resp.StatusCode, reason: "invalid token response"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || parsed.Error != "" {
-		msg := parsed.ErrorDesc
-		if msg == "" {
-			msg = parsed.Error
-		}
-		if msg == "" {
-			msg = string(body)
-		}
-		return TokenBundle{}, fmt.Errorf("mcpclient oauth: token endpoint error (status %d): %s", resp.StatusCode, vault.Redact(msg))
+		return TokenBundle{}, tokenEndpointError(resp.StatusCode, parsed.Error)
 	}
 	if strings.TrimSpace(parsed.AccessToken) == "" {
 		return TokenBundle{}, fmt.Errorf("%w: token endpoint returned empty access_token", ErrInvalidOAuthInput)

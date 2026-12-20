@@ -9,11 +9,52 @@ difflo auth kling-login --account studio --region cn --browser
 difflo auth kling-login --account studio --region cn --check
 ```
 
-`studio` 是本地账号名。第一条命令在浏览器打开可灵官方授权页，回调只监听本机随机端口，15 分钟内有效。第二条从加密凭据库读取授权，返回会员类型、剩余积分、各工具可用模型和默认模型。重复绑定时，`duplicate_logins` 会列出同一区域共享积分的其他本地账号。
+`studio` 是本地账号名。第一条命令只在本机随机端口监听，浏览器先打开 Difflo 页面。若页面未显示，在同一台电脑打开终端打印的本机地址。请在 15 分钟内点击「前往可灵官网授权」，确认应用名称为 `Difflo Read Only`。可灵授权请求自注册后 15 分钟内有效。重复点击沿用同一请求，不延长有效期。
+
+官网在新标签页打开。请保留两个页面直到核验结束。
+
+1. 在可灵官网核对应用和权限，确认后点击「同意授权」。Difflo 只申请查询权限，官网的权限说明可能也列出创建任务。
+2. 若官网停在「可灵已连接」，请点击 **「打开 Difflo Read Only」**。即使官网提示可以关闭，Difflo 也可能仍在等待这一步。
+3. 等 Difflo 显示账号、可用积分和模型数量。此时 Difflo 已核对两次查询的用户身份，加密保存授权并读回。
+
+若提前关闭官网，可在本机页点击「重新打开本次授权」。若官网已自动跳回本机，直接等待核验结果。
+
+同一份凭据库中，每个区域的每个本地账号只能有一个待授权请求。原窗口仍在等待时，继续使用原窗口。若终端意外退出，请在原电脑以同一账号、区域、权限和数据目录重新运行登录命令。程序会在剩余有效期内重新监听原端口。重启不会延长原来的 15 分钟。已过期或已使用的请求无法恢复。
+
+如果官网已跳到本机页面并提示无法连接，重启登录命令后先刷新原来连接失败的页面。仍无法连接时，可以在本机进度页展开「已跳回本机，但页面无法连接」，仅在这里提交浏览器里的完整本机回调地址。地址含一次性授权码，请勿发送给任何人。仅有官网成功提示且没有跳回本机时，无法通过补交完成授权。
+
+第二条命令可独立核验，返回会员类型、剩余积分、各工具可用模型和默认模型。重复绑定时，`duplicate_logins` 会列出同一区域共享积分的其他本地账号。
+
+登录和复查的终端都会显示本机数据目录。若看到过成功页，但复查时找不到账号，请先比较目录、区域和本地账号名。复查遇到等待中的请求，会提示原截止时间。只在本机核对目录，无需分享完整路径。
+
+若希望自己选择浏览器，把 `--browser` 换成 `--listen`。它启动相同的本机入口并打印地址，不弹出窗口。请在运行 Difflo 的电脑上打开该地址。浏览器登录的进度写入标准错误，标准输出保留 JSON。排查时只需记录时间和阶段名，请勿分享回调地址。
+
+| 阶段 | 含义 |
+| --- | --- |
+| `page_not_opened` | 本机入口未收到访问请求，检查是否在运行 Difflo 的电脑上打开了页面 |
+| `not_started` | 已访问本机入口，未收到有效的授权按钮请求 |
+| `progress_opened`、`progress_closed` | 本机进度页已连接或断开，无法据此判断官网页面的状态 |
+| `redirect_reused` | 重新打开原来的请求，截止时间不变 |
+| `unexpected_path` | 本机收到未知路径的访问，未记录网址 |
+| `clock_skew` | 本机时间早于请求创建时间，校准时间后可尝试恢复未到期的请求 |
+| `login_pending`、`resumed` | 原授权尚在等待，或已在原端口恢复等待 |
+| `canceled` | 等待回调时中断终端，在原截止时间前重新运行同一登录命令即可恢复 |
+| `manual_callback` | 本机页面收到手动补交且与当前请求匹配的回调 |
+| `discovery`、`registration`、`pending_save` | 查询官方配置、注册应用或加密保存待授权请求时失败 |
+| `redirect_sent`、`redirect_failed` | 本机向浏览器写入跳转响应成功或失败。若失败，重新打开当前本机入口 |
+| `callback_missing` | 等待超时，未收到回调。仅凭此项无法判断官网是否已打开。下次只读登录若停在「可灵已连接」，请点击「打开 Difflo Read Only」 |
+| `callback_rejected` | 收到回调，主机、路径、方法、参数或本次请求标识未通过校验 |
+| `callback_received` | 回调已通过本次请求的校验，开始核验授权与账号 |
+| `pending_load`、`superseded`、`callback_mismatch`、`expired` | 检查是否换了数据目录、重复登录或超过有效期 |
+| `denied`、`missing_code`、`exchange` | 官方回调返回错误、缺少唯一授权码或换取凭据失败 |
+| `permissions` | 两次命令申请的权限不一致，或官网授予的权限不足 |
+| `who_am_i`、`query_membership_and_credits` | 身份与模型查询或会员与积分查询失败 |
+| `account_binding` | 核对同一地区已绑定的账号时失败 |
+| `save`、`readback`、`verified` | 保存失败、读回失败或已完成核验 |
 
 省略 `--region` 时使用中国站。海外站使用 `--region global`，默认遵循 `HTTPS_PROXY` 和 `NO_PROXY`。两站都可以用配置项 `providers.kling.bypass_proxy` 覆盖默认代理设置。两个区域的登录互不通用。
 
-分步登录时，先运行 `difflo auth kling-login --account studio`，打开返回的 `authorize_url`。授权后浏览器会跳转到 `http://127.0.0.1:3427/oauth/callback`。分步模式不启动本机监听器，浏览器可能显示连接失败。保留完整回调网址，在同一数据目录下运行 `difflo auth kling-login --account studio --callback-stdin`，通过标准输入传入该网址。回调含一次性授权码，请勿写入命令行参数或日志。
+分步登录时，先运行 `difflo auth kling-login --account studio`，打开返回的 `authorize_url`。在官网按上述步骤授权并打开 Difflo，浏览器会跳转到 `http://127.0.0.1:3427/oauth/callback`。分步模式不启动本机监听器，浏览器可能显示连接失败。保留完整回调网址，在同一数据目录下运行 `difflo auth kling-login --account studio --callback-stdin`，通过标准输入传入该网址。回调含一次性授权码，请勿写入命令行参数或日志。
 
 `difflo auth list` 只列出凭据名称。用 `difflo auth delete --key kling/oauth/cn/studio` 删除这个账号在本地保存的授权。
 
@@ -23,7 +64,7 @@ difflo auth kling-login --account studio --region cn --check
 
 ## 中国站生成授权
 
-默认登录申请 `generation.read` 和 `account.credit.read`。生成还需要 `generation.create`。可灵授权页会显示应用名称 `Difflo Media`。以下两条命令只登录并核验授权和余额。
+默认登录申请 `generation.read` 和 `account.credit.read`。生成还需要 `generation.create`。可灵授权页会显示应用名称 `Difflo Media`。若官网停在「可灵已连接」，请点击「打开 Difflo Media」。以下两条命令只登录并核验授权和余额。
 
 ```sh
 difflo auth kling-login --account studio --region cn --allow-generation --browser
@@ -98,10 +139,16 @@ difflo auth kling-login --account studio --region cn --allow-generation --check
 
 ## 验证
 
-默认测试只使用本地样本。以下两条命令分别检查双区公开授权信息和已登录的中国站账号。账号检查需要先设置 `DIFFLO_KLING_DATA_DIR` 为已有凭据目录的绝对路径、`DIFFLO_KLING_ACCOUNT` 为本地账号名。检查只读取模型和积分，必要时刷新本地授权。
+默认测试只在本地运行。第一条命令检查双区公开授权信息。第二条向中国站注册只读应用，检查本机跳转、拒绝授权、回调连接提前关闭、重复登录、中断恢复和本机补交。测试使用独立凭据库，不打开浏览器，也不核验当前账号。
 
 ```sh
 go test -count=1 -tags klinglive -run '^TestLivePublicDiscovery$' ./internal/adapter/kling
+go test -count=1 -tags klinglive -run '^TestLiveKling(BrowserHandshake|BrowserDisconnect|SecondLoginKeepsOriginal|ManualReturn|CancelKeepsPending)$' ./cmd/difflo
+```
+
+核验已登录的中国站账号前，将 `DIFFLO_KLING_DATA_DIR` 设为已有凭据目录的绝对路径，将 `DIFFLO_KLING_ACCOUNT` 设为本地账号名。以下命令只查询模型和积分，必要时刷新本地授权。
+
+```sh
 go test -count=1 -tags klinglive -run '^TestLiveKlingReadOnly$' ./internal/adapter/kling
 ```
 
