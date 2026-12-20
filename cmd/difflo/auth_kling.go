@@ -16,6 +16,10 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 )
 
+func klingReturnHint(client *kling.Client) string {
+	return "若官网停在「可灵已连接」，请点击「打开 " + client.LoginName() + "」。"
+}
+
 func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("auth kling-login", flag.ContinueOnError)
 	name := fs.String("account", "", "Local Kling account name")
@@ -90,8 +94,8 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 			if pendingErr != nil {
 				err = pendingErr
 			} else if waiting != nil {
-				err = fmt.Errorf("[login_pending] 授权未完成。请继续使用原窗口。如进程已退出，请在 %s 前用原账号和区域重新运行 --browser",
-					waiting.ExpiresAt.Local().Format("15:04:05"))
+				err = fmt.Errorf("[login_pending] 授权未完成。%s如原进程已退出，请在 %s 前重新运行原登录命令",
+					klingReturnHint(client), waiting.ExpiresAt.Local().Format("15:04:05"))
 			}
 		}
 	case *browser || *listen:
@@ -103,6 +107,7 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		var login *kling.LoginRequest
 		login, err = client.BeginLogin(ctx, account, redirect)
 		if err == nil {
+			_, _ = fmt.Fprintln(stderr, klingReturnHint(client))
 			return writeAuthJSON(stdout, stderr, map[string]string{
 				"account": account, "authorize_url": login.AuthorizeURL, "region": *region,
 			})

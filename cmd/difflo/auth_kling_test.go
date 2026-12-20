@@ -96,7 +96,8 @@ func TestKlingCallbackStdinAndPendingKeyPrivacy(t *testing.T) {
 	}
 	assertNoSecretLeak(t, "auth list", out+diag, p.State, p.Verifier.Expose())
 	out, diag = runKlingAuth(t, dir, nil, 1, "kling-login", "--account", name, "--check")
-	if !strings.Contains(diag, "[login_pending]") || !strings.Contains(diag, dir) || out != "" {
+	if !strings.Contains(diag, "[login_pending]") || !strings.Contains(diag, "打开 Difflo Read Only") ||
+		!strings.Contains(diag, dir) || out != "" {
 		t.Fatal("账号仍待授权时应给出恢复提示")
 	}
 	assertNoSecretLeak(t, "pending check", diag, p.State, p.Verifier.Expose(), p.ClientID, p.RedirectURI)

@@ -60,8 +60,9 @@ func TestLiveKlingBrowserHandshake(t *testing.T) {
 	if again.Get("Location") != link {
 		t.Fatal("重复点击不应改变本次授权")
 	}
-	if !strings.Contains(s.timeoutError().Error(), "[callback_missing]") {
-		t.Fatal("未能诊断等待回调")
+	if message := s.timeoutError().Error(); !strings.Contains(message, "[callback_missing]") ||
+		!strings.Contains(message, "打开 Difflo Read Only") {
+		t.Fatal("回调超时后应提示下次如何从官网返回")
 	}
 	reason := rand.Text()
 	s.visit(t, "GET", "/unexpected?state="+reason, "", 400)
@@ -75,7 +76,7 @@ func TestLiveKlingBrowserHandshake(t *testing.T) {
 		!strings.Contains(s.timeoutError().Error(), "[callback_rejected]") || len(s.store.List()) != 0 {
 		t.Fatal("拒绝授权后必须提示失败且不得留下凭据")
 	}
-	for _, phase := range []string{"[progress_opened]", "[redirect_sent]", "[redirect_reused]", "原因 path", "原因 method", "原因 parameters", "原因 state", "[callback_received]"} {
+	for _, phase := range []string{"[progress_opened]", "[redirect_sent]", "[redirect_reused]", "打开 Difflo Read Only", "原因 path", "原因 method", "原因 parameters", "原因 state", "[callback_received]"} {
 		if !strings.Contains(s.log.String(), phase) {
 			t.Fatal("缺少阶段", phase)
 		}

@@ -30,9 +30,14 @@ type klingLoopback struct {
 
 func newKlingLoopback(t *testing.T) *klingLoopback {
 	t.Helper()
+	return newKlingLoopbackWith(t, kling.New)
+}
+
+func newKlingLoopbackWith(t *testing.T, newClient func(kling.Region, vault.Vault, *bool) (*kling.Client, error)) *klingLoopback {
+	t.Helper()
 	t.Setenv("DIFFLO_MASTER_KEY", "")
 	store := openDataDirVault(t, t.TempDir())
-	client, err := kling.New(kling.RegionCN, store, nil)
+	client, err := newClient(kling.RegionCN, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,9 +112,12 @@ func (s *klingLoopback) progressReader(t *testing.T) io.Reader {
 func TestKlingBrowserBeforeConsent(t *testing.T) {
 	s := newKlingLoopback(t)
 	body, headers := s.visit(t, "GET", "/", "", 200)
-	if !strings.Contains(body, "Difflo Read Only") || strings.Contains(body, "Difflo Media") ||
+	if !strings.Contains(body, "打开 Difflo Read Only") || strings.Contains(body, "Difflo Media") ||
 		!strings.Contains(body, "前往可灵官网授权") || headers.Get("Referrer-Policy") != "same-origin" {
 		t.Fatal("本机页面缺少只读授权说明或无法发送同源请求")
+	}
+	if !strings.Contains(body, "同意授权") || !strings.Contains(body, "可灵已连接") || !strings.Contains(body, "积分和模型数量") {
+		t.Fatal("离开本机页之前应能看到官网的两个步骤及完成标志")
 	}
 	s.visit(t, "POST", "/begin", "null", 403)
 	s.visit(t, "POST", "/complete", "null", 403)
@@ -140,6 +148,14 @@ func TestKlingBrowserBeforeConsent(t *testing.T) {
 	}
 	if !strings.Contains(s.timeoutError().Error(), "[not_started]") {
 		t.Fatal("等待点击授权时未识别用户所处阶段")
+	}
+}
+
+func TestKlingMediaReturnButton(t *testing.T) {
+	s := newKlingLoopbackWith(t, kling.NewGenerationClient)
+	body, _ := s.visit(t, "GET", "/", "", 200)
+	if !strings.Contains(body, "打开 Difflo Media") || strings.Contains(body, "Difflo Read Only") {
+		t.Fatal("返回按钮应与当前注册的应用名称一致")
 	}
 }
 

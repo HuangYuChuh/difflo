@@ -123,9 +123,9 @@ func browserKlingLogin(ctx context.Context, c *kling.Client, account string, std
 	ln, err := net.Listen("tcp4", address)
 	if err != nil {
 		if waiting != nil {
-			return kling.Report{}, fmt.Errorf("[login_pending] 原回调端口无法监听，请查看原来的 Difflo 窗口。"+
+			return kling.Report{}, fmt.Errorf("[login_pending] 原回调端口无法监听，请查看原来的 Difflo 窗口。%s"+
 				"若原进程已经退出，可在 %s 前用 --callback-stdin 在本机补交已有回调，或等到期后重新授权。%w",
-				waiting.ExpiresAt.Local().Format("15:04:05"), err)
+				klingReturnHint(c), waiting.ExpiresAt.Local().Format("15:04:05"), err)
 		}
 		return kling.Report{}, fmt.Errorf("[listen] %w", err)
 	}
@@ -159,7 +159,8 @@ func (b *klingBrowser) run(ctx context.Context, ln net.Listener, open bool) (_ k
 
 	remaining := kling.LoginTimeout
 	if b.state != "" {
-		b.progress.Printf("[resumed] 已恢复同一次授权。请在本机打开 %s/ ，有效至 %s", b.origin, b.expiresAt.Local().Format("15:04:05"))
+		b.progress.Printf("[resumed] 已恢复同一次授权。请在本机打开 %s/ ，有效至 %s。%s",
+			b.origin, b.expiresAt.Local().Format("15:04:05"), klingReturnHint(b.client))
 		remaining = time.Until(b.expiresAt)
 	} else {
 		b.progress.Printf("[listening] 在这台电脑打开 %s/ 并点击「前往可灵官网授权」", b.origin)
@@ -219,7 +220,7 @@ func (b *klingBrowser) timeoutError() error {
 	case b.rejected != "":
 		return fmt.Errorf("[callback_rejected] 收到回调但未通过校验，最后原因 %s", b.rejected)
 	default:
-		return errors.New("[callback_missing] 已生成官网跳转，未收到回调")
+		return fmt.Errorf("[callback_missing] 有效期内未收到回调。下次授权时，%s", klingReturnHint(b.client))
 	}
 }
 
@@ -320,9 +321,9 @@ func (b *klingBrowser) begin(ctx context.Context) (klingPage, error) {
 		if err := b.useLogin(login); err != nil {
 			return loginFailure(err)
 		}
-		b.progress.Printf("[redirect] 已生成官网跳转，等待回调至 %s", b.expiresAt.Local().Format("15:04:05"))
+		b.progress.Printf("[redirect] 等待回调至 %s。%s", b.expiresAt.Local().Format("15:04:05"), klingReturnHint(b.client))
 	} else {
-		b.progress.Print("[redirect_reused] 继续同一次授权")
+		b.progress.Print("[redirect_reused] 继续同一次授权。", klingReturnHint(b.client))
 	}
 	return klingPage{redirect: b.authorizeURL}, nil
 }

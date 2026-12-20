@@ -12,6 +12,9 @@ header{display:flex;align-items:center;gap:10px;margin-bottom:32px;font-size:21p
 header::before{content:"";width:17px;height:22px;background:#067365;border-radius:4px 16px 16px 4px;box-shadow:5px 0 #f5b74c}
 h1{font-size:25px;margin:0 0 12px;line-height:1.4}
 p,small{color:#53655e;overflow-wrap:anywhere}
+ol{padding:14px 16px 14px 36px;background:#edf5f0;border-radius:12px}
+li+li{margin-top:8px}
+li::marker,strong{color:#065a50;font-weight:700}
 button{width:100%;font:inherit;font-weight:650;color:white;background:#066557;border:0;border-radius:10px;padding:12px;cursor:pointer;margin:12px 0 14px}
 button:hover{background:#004d42}
 button:focus-visible{outline:3px solid #be7027;outline-offset:3px}
@@ -27,17 +30,20 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
 <header>Difflo</header>
 <h1>{{.Title}}</h1>
 {{if .Start}}
-<p>请在可灵官网确认应用名称为 <strong>{{.Application}}</strong>。</p>
 {{if eq .Application "Difflo Read Only"}}
-<p>本次只读授权用于核对账号、模型和剩余积分。</p>
+<p>Difflo 只申请查询权限，用于核对账号、模型和剩余积分。</p>
 {{else}}
 <p>本次授权包含生成权限。登录只查询账号、模型和剩余积分，不会创建任务。</p>
 {{end}}
+<ol id="steps">
+<li>在官网核对应用名 <strong>{{.Application}}</strong> 和权限，确认后点「同意授权」。</li>
+<li>若官网停在「可灵已连接」，请点 <strong>「打开 {{.Application}}」</strong>。等 Difflo 显示积分和模型数量后再关闭页面。</li>
+</ol>
 <form action="/begin" method="post" target="_blank" rel="noopener"><button>前往可灵官网授权</button></form>
 <div role="status" aria-live="polite" id="status">请保留本页，在新标签页完成授权。</div>
 <small id="hint">授权请求有效期为 15 分钟。关闭了官网标签页时，可用上方按钮继续同一次请求。</small>
 <details id="manual" hidden>
-<summary>已同意，但本机页面连接失败</summary>
+<summary>已跳回本机，但页面无法连接</summary>
 <p>若回调页显示 127.0.0.1 无法连接，请先刷新该页。仍然无法连接时，可以在这里补交本次回调。</p>
 <form method="post" action="/complete" target="_blank" rel="noopener" autocomplete="off">
 <label>仅限本次完整的本机回调地址
@@ -55,6 +61,7 @@ const form = manual.querySelector('form')
 form.addEventListener('formdata', () => form.reset())
 function hideActions() {
   button.hidden = true
+  document.getElementById('steps').hidden = true
   manual.hidden = true
   form.reset()
   document.getElementById('hint').hidden = true
@@ -67,7 +74,7 @@ function finish(text) {
 events.addEventListener('waiting', e => {
   message.textContent = e.data
   button.textContent = '重新打开本次授权'
-  document.getElementById('hint').textContent = '若已同意，请保留官网跳回的页面。若刚重启 Difflo，请刷新原来连接失败的本机页面。'
+  document.getElementById('hint').textContent = '若已关闭官网，可用上方按钮继续。若刚重启 Difflo，请刷新原来连接失败的本机页面。'
   manual.hidden = false
 })
 events.addEventListener('checking', e => {
@@ -83,7 +90,7 @@ events.onerror = () => finish('本机进度连接已中断。请查看 Difflo �
 <dt>本地账号</dt><dd>{{.Account}}</dd>
 <dt>可用积分</dt><dd>{{.AvailableCredits}}</dd>
 <dt>模型数量</dt><dd>{{.ModelCount}}</dd>
-<dt>授权范围</dt><dd>{{if .CanGenerate}}查询与生成{{else}}只读{{end}}</dd>
+<dt>Difflo 可用权限</dt><dd>{{if .CanGenerate}}查询与生成{{else}}只读{{end}}</dd>
 </dl>
 {{end}}
 <p>Difflo 已加密保存并读回授权。可以关闭此页。</p>
