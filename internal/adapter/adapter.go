@@ -41,6 +41,12 @@ type UpstreamReceipt struct {
 	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`
 }
 
+// AccountingTracker 仅恢复和关闭本地余额观测，不撤销上游任务或改写回执。
+type AccountingTracker interface {
+	RecoverAccounting(ctx context.Context, activeKeys []string) error
+	CloseAccounting(ctx context.Context, accountID, key string, receipt *UpstreamReceipt) error
+}
+
 // ReceiptRestorer 从本地提交日志核对或补齐回执。恢复过程中禁止重新提交。
 type ReceiptRestorer interface {
 	RestoreReceipt(ctx context.Context, accountID, key string, saved *UpstreamReceipt) (UpstreamReceipt, error)
@@ -55,6 +61,7 @@ type UpstreamStatus struct {
 	ErrorText       string
 	CreditCost      float64
 	CreditCostKnown bool
+	Accounting      *domain.CreditAccounting
 }
 
 // QuotaSnapshot 描述从上游实时读取的账号积分状态。

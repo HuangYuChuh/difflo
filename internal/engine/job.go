@@ -46,6 +46,7 @@ func newJobEntry(job Job, now time.Time, subBufSize int, cancelFn context.Cancel
 		ErrorCode:  cloned.ErrorCode,
 		ErrorText:  cloned.ErrorText,
 		CreditCost: cloned.CreditCost,
+		Accounting: cloned.ReportedAccounting(),
 		Timestamp:  evTime,
 	}
 	return &jobEntry{
@@ -399,6 +400,14 @@ func (e *jobEntry) resetForUnsubmittedRecovery(now time.Time) []string {
 	return residual
 }
 
+func (e *jobEntry) recordAccounting(accounting *domain.CreditAccounting) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !isTerminalPhase(e.job.Phase) {
+		e.job.Accounting = accounting.Clone()
+	}
+}
+
 func (e *jobEntry) finishSucceeded(attemptIdx int, mediaURLs []string, creditCost float64, now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -489,6 +498,7 @@ func (e *jobEntry) emitLocked(now time.Time) {
 		ErrorCode:  e.job.ErrorCode,
 		ErrorText:  e.job.ErrorText,
 		CreditCost: e.job.CreditCost,
+		Accounting: e.job.ReportedAccounting(),
 		Timestamp:  now,
 	}
 	e.events = append(e.events, ev)

@@ -36,6 +36,7 @@ type SubmitJournal struct {
 }
 
 type JournalRecord struct {
+	creditObservation
 	BindingID    string
 	State        JournalState
 	TaskTraceID  uuid.UUID
@@ -87,7 +88,7 @@ func OpenSubmitJournal(ctx context.Context, path string) (*SubmitJournal, error)
 		sep = "&"
 	}
 	// 每次重新建立数据库连接也必须保证提交回执写入磁盘。
-	dsn := path + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"
+	dsn := path + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -118,6 +119,9 @@ func migrateJournal(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, observationSchema); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -127,6 +131,10 @@ func journalKey(region Region, account, key string) ([sha256.Size]byte, error) {
 	if err := region.ValidateAccount(account); err != nil {
 		return [sha256.Size]byte{}, err
 	}
+	return journalDigest(key)
+}
+
+func journalDigest(key string) ([sha256.Size]byte, error) {
 	clean := strings.TrimSpace(key)
 	if clean == "" {
 		return [sha256.Size]byte{}, errors.New("kling: missing idempotency key")
@@ -144,6 +152,10 @@ func (j *SubmitJournal) RecordInFlight(ctx context.Context, region Region, accou
 }
 
 func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, tool, model string, trace uuid.UUID, binding string) (*Submission, error) {
+	return j.claimWithBalance(ctx, region, account, key, tool, model, trace, binding, balanceObservation{})
+}
+
+func (j *SubmitJournal) claimWithBalance(ctx context.Context, region Region, account, key, tool, model string, trace uuid.UUID, binding string, before balanceObservation) (*Submission, error) {
 	hash, err := journalKey(region, account, key)
 	if err != nil {
 		return nil, err
@@ -155,7 +167,12 @@ func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, 
 		return nil, ErrJournalConflict
 	}
 	now := time.Now().UnixMilli()
-	res, err := j.db.ExecContext(ctx, `
+	tx, err := j.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO kling_submit_journal
 			(idem_hash, region, account_id, binding_id, trace_id, tool, model, state, created_ms, updated_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'in_flight', ?, ?)
@@ -171,14 +188,25 @@ func (j *SubmitJournal) claim(ctx context.Context, region Region, account, key, 
 	if n != 1 {
 		return nil, ErrAlreadyRecorded
 	}
+	if err := startObservation(ctx, tx, region, account, binding, trace.String(), before); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account, binding: binding}, nil
 }
 
-func (s *Submission) transition(ctx context.Context, query string, args ...any) error {
+func (s *Submission) transition(ctx context.Context, conflict bool, query string, args ...any) error {
 	// 上游超时或用户取消时仍要保存已收到的回执，避免重启后丢失任务编号。
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	res, err := s.journal.db.ExecContext(writeCtx, query, append(args, s.hash[:], s.trace.String())...)
+	tx, err := s.journal.db.BeginTx(writeCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(writeCtx, query, append(args, s.hash[:], s.trace.String())...)
 	if err != nil {
 		return err
 	}
@@ -189,24 +217,33 @@ func (s *Submission) transition(ctx context.Context, query string, args ...any) 
 	if n != 1 {
 		return ErrJournalConflict
 	}
-	return nil
+	if conflict {
+		if _, err := tx.ExecContext(writeCtx, "UPDATE kling_credit_observations SET reason=? WHERE trace_id=?", accountingReasonConflict, s.trace.String()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Submission) MarkUncertain(ctx context.Context) error {
-	return s.transition(ctx, `
+	return s.transition(ctx, false, `
 		UPDATE kling_submit_journal SET state='uncertain_locked', updated_ms=?
 		WHERE idem_hash=? AND trace_id=? AND state='in_flight'`, time.Now().UnixMilli())
 }
 
 // 允许同一次提交迟到的回执解除不确定态。nil 表示费用未知，零表示确认免费。
 func (s *Submission) MarkSubmitted(ctx context.Context, generationID string, credits *float64) error {
+	return s.markSubmitted(ctx, generationID, credits, false)
+}
+
+func (s *Submission) markSubmitted(ctx context.Context, generationID string, credits *float64, conflict bool) error {
 	if strings.TrimSpace(generationID) == "" || strings.TrimSpace(generationID) != generationID {
 		return errors.New("kling: invalid generation ID")
 	}
 	if credits != nil && (*credits < 0 || math.IsNaN(*credits) || math.IsInf(*credits, 0)) {
 		return errors.New("kling: invalid credits")
 	}
-	return s.transition(ctx, `
+	return s.transition(ctx, conflict, `
 		UPDATE kling_submit_journal SET state='submitted', generation_id=?, credits=?, updated_ms=?
 		WHERE idem_hash=? AND trace_id=? AND state IN ('in_flight','uncertain_locked')`,
 		generationID, credits, time.Now().UnixMilli())
@@ -217,7 +254,7 @@ func (s *Submission) ReleaseRejected(ctx context.Context, reason error) error {
 	if !errors.Is(reason, adapter.ErrSubmitRejectedBeforeCommit) {
 		return ErrJournalConflict
 	}
-	return s.transition(ctx, `
+	return s.transition(ctx, false, `
 		DELETE FROM kling_submit_journal WHERE idem_hash=? AND trace_id=? AND state='in_flight'`)
 }
 
@@ -226,15 +263,24 @@ func (j *SubmitJournal) Lookup(ctx context.Context, region Region, account, key 
 	if err != nil {
 		return JournalRecord{}, err
 	}
+	return readRecord(j.db.QueryRowContext(ctx, journalSelect+" WHERE j.idem_hash=?", hash[:]), region, account)
+}
+
+const journalSelect = `SELECT j.region, j.account_id, j.binding_id, j.trace_id, j.tool, j.model,
+	j.state, j.generation_id, j.credits, j.created_ms, j.updated_ms,
+	o.balance_before, o.balance_after, coalesce(o.concurrent, 0), coalesce(o.closed, 1),
+	coalesce(o.reason, 'legacy_missing_evidence')
+	FROM kling_submit_journal j LEFT JOIN kling_credit_observations o ON j.trace_id=o.trace_id`
+
+func readRecord(row *sql.Row, region Region, account string) (JournalRecord, error) {
 	var record JournalRecord
 	var owner string
 	var site Region
 	var created, updated int64
-	err = j.db.QueryRowContext(ctx, `
-		SELECT region, account_id, binding_id, trace_id, tool, model, state, generation_id, credits, created_ms, updated_ms
-		FROM kling_submit_journal WHERE idem_hash=?`, hash[:]).Scan(
+	err := row.Scan(
 		&site, &owner, &record.BindingID, &record.TaskTraceID, &record.ToolName, &record.Model,
-		&record.State, &record.GenerationID, &record.Credits, &created, &updated)
+		&record.State, &record.GenerationID, &record.Credits, &created, &updated,
+		&record.balanceBefore, &record.balanceAfter, &record.concurrent, &record.closed, &record.reason)
 	if err != nil {
 		return JournalRecord{}, err
 	}

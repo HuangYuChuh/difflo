@@ -40,6 +40,25 @@ func (e *Engine) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	e.mu.RLock()
+	starting := len(e.jobsByID) == 0
+	e.mu.RUnlock()
+	for name, provider := range e.adapters {
+		tracker, ok := provider.(adapter.AccountingTracker)
+		if !ok || !starting {
+			continue
+		}
+		var keys []string
+		for _, job := range nonTerminal {
+			channel, _, _, _ := resolveRecoveryAffinity(job)
+			if channel == name && isSubmitCommittedOrUncertain(job) {
+				keys = append(keys, job.Spec.IdempotencyKey)
+			}
+		}
+		if err := tracker.RecoverAccounting(ctx, keys); err != nil {
+			return fmt.Errorf("engine: recover %s accounting: %w", name, err)
+		}
+	}
 	if len(nonTerminal) == 0 {
 		return nil
 	}

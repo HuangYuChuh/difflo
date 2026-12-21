@@ -25,6 +25,7 @@ func checkRecovery(t *testing.T, err error) {
 }
 
 type recoveryCase struct {
+	path  string
 	l     *ledger.SQLiteLedger
 	store *SQLiteJobStore
 	p     *kling.Provider
@@ -34,9 +35,20 @@ type recoveryCase struct {
 
 func journalCase(t *testing.T) recoveryCase {
 	t.Helper()
+	paid := 24.0
+	return journalCaseWithCost(t, &paid)
+}
+
+func journalCaseWithCost(t *testing.T, cost *float64) recoveryCase {
+	t.Helper()
+	return journalCaseWithState(t, kling.JournalSubmitted, cost)
+}
+
+func journalCaseWithState(t *testing.T, state kling.JournalState, cost *float64) recoveryCase {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "kling.db")
 	ctx := t.Context()
-	l, err := ledger.NewSQLiteLedger(path)
+	l, err := ledger.NewSQLiteLedger(path, ledger.WithPendingChargeReview(kling.ProviderName))
 	checkRecovery(t, err)
 	t.Cleanup(func() { checkRecovery(t, l.Close()) })
 	const account = "studio"
@@ -54,18 +66,18 @@ func journalCase(t *testing.T) recoveryCase {
 			IdempotencyKey: rand.Text(), Kind: domain.MediaVideo, Model: "kling-video-v3_0_turbo", Prompt: "海边日出",
 		},
 	}
-	return openJournalCase(t, path, l, job, res)
-}
-
-func openJournalCase(t *testing.T, path string, l *ledger.SQLiteLedger, job Job, res ledger.Reservation) recoveryCase {
-	t.Helper()
-	ctx := t.Context()
 	journal, err := kling.OpenSubmitJournal(ctx, path)
 	checkRecovery(t, err)
 	s, err := journal.RecordInFlight(ctx, kling.RegionCN, job.AccountID, job.Spec.IdempotencyKey, "image_to_video", job.Spec.Model)
 	checkRecovery(t, err)
-	paid := 24.0
-	checkRecovery(t, s.MarkSubmitted(ctx, s.TaskTraceID().String(), &paid))
+	switch state {
+	case kling.JournalSubmitted:
+		checkRecovery(t, s.MarkSubmitted(ctx, s.TaskTraceID().String(), cost))
+	case kling.JournalUncertainLocked:
+		checkRecovery(t, s.MarkUncertain(ctx))
+	default:
+		t.Fatal("未知的测试提交状态")
+	}
 	checkRecovery(t, journal.Close())
 	store, err := NewSQLiteJobStore(path)
 	checkRecovery(t, err)
@@ -82,7 +94,7 @@ func openJournalCase(t *testing.T, path string, l *ledger.SQLiteLedger, job Job,
 	})
 	checkRecovery(t, err)
 	t.Cleanup(func() { checkRecovery(t, p.Close()) })
-	return recoveryCase{l, store, p, job, res}
+	return recoveryCase{path, l, store, p, job, res}
 }
 
 func (c recoveryCase) engine() *Engine {

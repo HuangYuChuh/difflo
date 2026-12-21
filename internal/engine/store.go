@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS engine_jobs (
 	error_code TEXT NOT NULL,
 	error_text TEXT NOT NULL,
 	credit_cost REAL NOT NULL,
+	accounting_json TEXT,
 	attempts_json TEXT NOT NULL,
 	created_at_sec INTEGER,
 	created_at_nsec INTEGER,
@@ -152,7 +153,20 @@ func (s *SQLiteJobStore) initialize(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, sqliteJobsSchemaDDL); err != nil {
 		return fmt.Errorf("engine: migrate engine_jobs schema: %w", err)
 	}
-	return nil
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		var exists bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pragma_table_info('engine_jobs') WHERE name='accounting_json')`).Scan(&exists); err != nil {
+			return fmt.Errorf("engine: inspect accounting_json: %w", err)
+		}
+		if exists {
+			return nil
+		}
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE engine_jobs ADD COLUMN accounting_json TEXT`); err != nil {
+			return fmt.Errorf("engine: add accounting_json column: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *SQLiteJobStore) Close() error {
@@ -241,6 +255,15 @@ func (s *SQLiteJobStore) Save(ctx context.Context, job Job) error {
 		receiptJSON = sql.NullString{String: string(rawReceipt), Valid: true}
 	}
 
+	var accountingJSON sql.NullString
+	if sanitized.Accounting != nil {
+		rawAccounting, mErr := json.Marshal(sanitized.Accounting)
+		if mErr != nil {
+			return fmt.Errorf("engine: marshal accounting: %w", mErr)
+		}
+		accountingJSON = sql.NullString{String: string(rawAccounting), Valid: true}
+	}
+
 	mediaURLs := sanitized.MediaURLs
 	if mediaURLs == nil {
 		mediaURLs = []string{}
@@ -272,9 +295,9 @@ func (s *SQLiteJobStore) Save(ctx context.Context, job Job) error {
 			`INSERT INTO engine_jobs (
 				id, idempotency_key, spec_json, phase, provider, account_id, bucket_kind,
 				reservation_id, submit_attempted, receipt_json, progress, media_urls_json,
-				error_code, error_text, credit_cost, attempts_json,
+				error_code, error_text, credit_cost, accounting_json, attempts_json,
 				created_at_sec, created_at_nsec, updated_at_sec, updated_at_nsec
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				idempotency_key = excluded.idempotency_key,
 				spec_json = excluded.spec_json,
@@ -290,6 +313,7 @@ func (s *SQLiteJobStore) Save(ctx context.Context, job Job) error {
 				error_code = excluded.error_code,
 				error_text = excluded.error_text,
 				credit_cost = excluded.credit_cost,
+				accounting_json = excluded.accounting_json,
 				attempts_json = excluded.attempts_json,
 				created_at_sec = excluded.created_at_sec,
 				created_at_nsec = excluded.created_at_nsec,
@@ -310,6 +334,7 @@ func (s *SQLiteJobStore) Save(ctx context.Context, job Job) error {
 			sanitized.ErrorCode,
 			sanitized.ErrorText,
 			sanitized.CreditCost,
+			accountingJSON,
 			string(attemptsBytes),
 			createdSec,
 			createdNsec,
@@ -480,7 +505,7 @@ func (s *SQLiteJobStore) withImmediateTx(ctx context.Context, fn func(conn *sql.
 const selectEngineJobColumns = `
 SELECT id, idempotency_key, spec_json, phase, provider, account_id, bucket_kind,
        reservation_id, submit_attempted, receipt_json, progress, media_urls_json,
-       error_code, error_text, credit_cost, attempts_json,
+       error_code, error_text, credit_cost, accounting_json, attempts_json,
        created_at_sec, created_at_nsec, updated_at_sec, updated_at_nsec
 FROM engine_jobs`
 
@@ -497,6 +522,7 @@ func scanEngineJob(scanner rowScanner) (Job, error) {
 		bucketKindStr   string
 		submitAttempted int
 		receiptJSON     sql.NullString
+		accountingJSON  sql.NullString
 		mediaURLsJSON   string
 		attemptsJSON    string
 		createdSec      sql.NullInt64
@@ -521,6 +547,7 @@ func scanEngineJob(scanner rowScanner) (Job, error) {
 		&job.ErrorCode,
 		&job.ErrorText,
 		&job.CreditCost,
+		&accountingJSON,
 		&attemptsJSON,
 		&createdSec,
 		&createdNsec,
@@ -547,6 +574,14 @@ func scanEngineJob(scanner rowScanner) (Job, error) {
 			return Job{}, fmt.Errorf("unmarshal receipt_json: %w", err)
 		}
 		job.Receipt = &receipt
+	}
+
+	if accountingJSON.Valid && strings.TrimSpace(accountingJSON.String) != "" {
+		var accounting domain.CreditAccounting
+		if err := json.Unmarshal([]byte(accountingJSON.String), &accounting); err != nil {
+			return Job{}, fmt.Errorf("unmarshal accounting_json: %w", err)
+		}
+		job.Accounting = &accounting
 	}
 
 	if strings.TrimSpace(mediaURLsJSON) != "" {

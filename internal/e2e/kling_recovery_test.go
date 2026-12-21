@@ -73,6 +73,12 @@ func TestKlingRestartWithoutReceipt(t *testing.T) {
 	if replay.JobID != job.ID || replay.Error == nil || replay.Error.Retryable {
 		t.Fatal("相同请求未返回原任务")
 	}
+	for _, accounting := range []*domain.CreditAccounting{last.Accounting, replay.Accounting} {
+		if accounting == nil || accounting.Status != domain.CreditPendingReview || accounting.Amount != nil ||
+			accounting.Reason != "submit_uncertain" {
+			t.Fatal("缺失回执时，事件与重复请求应一致显示待核对")
+		}
+	}
 	reopened, err := kling.OpenSubmitJournal(ctx, db)
 	if err != nil {
 		t.Fatal(err)

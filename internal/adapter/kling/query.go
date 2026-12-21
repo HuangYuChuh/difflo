@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"strings"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
@@ -106,7 +107,22 @@ func (p *Provider) Poll(ctx context.Context, r adapter.UpstreamReceipt) (adapter
 	if r.CreditCostKnown {
 		cost = &r.CreditCost
 	}
-	return c.query(ctx, r.AccountID, r.BindingID, args, cost)
+	status, err := c.query(ctx, r.AccountID, r.BindingID, args, cost)
+	if err != nil {
+		return adapter.UpstreamStatus{}, err
+	}
+	switch status.Phase {
+	case domain.PhaseSucceeded, domain.PhaseFailed, domain.PhaseCanceled:
+		status.Accounting, err = p.finishAccounting(ctx, c.region, r, status.Phase)
+		if err != nil {
+			log.Printf("kling: accounting storage failed (%T), upstream status preserved", err)
+			status.Accounting = pendingReview(accountingReasonStore)
+		}
+		if r.CreditCostKnown {
+			status.Accounting = domain.OfficialCredits(r.CreditCost)
+		}
+	}
+	return status, nil
 }
 
 func (c accountClient) query(ctx context.Context, account, binding string, args map[string]any, cost *float64) (adapter.UpstreamStatus, error) {

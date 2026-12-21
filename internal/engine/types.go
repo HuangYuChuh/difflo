@@ -183,23 +183,45 @@ type Job struct {
 	ErrorCode       string                   `json:"error_code,omitempty"`
 	ErrorText       string                   `json:"error_text,omitempty"`
 	CreditCost      float64                  `json:"credit_cost,omitempty"`
+	Accounting      *domain.CreditAccounting `json:"accounting,omitempty"`
 	Attempts        []Attempt                `json:"attempts,omitempty"`
 	CreatedAt       time.Time                `json:"created_at"`
 	UpdatedAt       time.Time                `json:"updated_at"`
 }
 
+// ReportedAccounting 保留旧回执确认的零费用，未确认时不从账本的数值反推。
+func (j Job) ReportedAccounting() *domain.CreditAccounting {
+	if r := j.Receipt; r != nil && r.CreditCostKnown {
+		return domain.OfficialCredits(r.CreditCost)
+	}
+	if j.Accounting == nil && (j.Receipt != nil || j.SubmitAttempted) {
+		switch j.Phase {
+		case domain.PhaseCommitted, domain.PhaseRunning, domain.PhaseReconciling:
+			return &domain.CreditAccounting{Status: domain.CreditPendingReview, Reason: "awaiting_completion"}
+		case domain.PhaseCanceled, domain.PhaseFailed:
+			reason := "task_interrupted"
+			if j.Receipt == nil {
+				reason = "submit_uncertain"
+			}
+			return &domain.CreditAccounting{Status: domain.CreditPendingReview, Reason: reason}
+		}
+	}
+	return j.Accounting.Clone()
+}
+
 // Event 表示任务状态阶段迁移或进度变化事件。
 type Event struct {
-	JobID      string          `json:"job_id"`
-	Phase      domain.JobPhase `json:"phase"`
-	Provider   string          `json:"provider,omitempty"`
-	AccountID  string          `json:"account_id,omitempty"`
-	Progress   int             `json:"progress"`
-	MediaURLs  []string        `json:"media_urls,omitempty"`
-	ErrorCode  string          `json:"error_code,omitempty"`
-	ErrorText  string          `json:"error_text,omitempty"`
-	CreditCost float64         `json:"credit_cost,omitempty"`
-	Timestamp  time.Time       `json:"timestamp"`
+	JobID      string                   `json:"job_id"`
+	Phase      domain.JobPhase          `json:"phase"`
+	Provider   string                   `json:"provider,omitempty"`
+	AccountID  string                   `json:"account_id,omitempty"`
+	Progress   int                      `json:"progress"`
+	MediaURLs  []string                 `json:"media_urls,omitempty"`
+	ErrorCode  string                   `json:"error_code,omitempty"`
+	ErrorText  string                   `json:"error_text,omitempty"`
+	CreditCost float64                  `json:"credit_cost,omitempty"`
+	Accounting *domain.CreditAccounting `json:"accounting,omitempty"`
+	Timestamp  time.Time                `json:"timestamp"`
 }
 
 func isTerminalPhase(phase domain.JobPhase) bool {
@@ -246,6 +268,7 @@ func cloneJob(src Job) Job {
 		receiptCopy := *src.Receipt
 		dst.Receipt = &receiptCopy
 	}
+	dst.Accounting = src.Accounting.Clone()
 	dst.MediaURLs = slices.Clone(src.MediaURLs)
 	dst.Attempts = slices.Clone(src.Attempts)
 	return dst
@@ -254,6 +277,7 @@ func cloneJob(src Job) Job {
 func cloneEvent(src Event) Event {
 	dst := src
 	dst.MediaURLs = slices.Clone(src.MediaURLs)
+	dst.Accounting = src.Accounting.Clone()
 	return dst
 }
 

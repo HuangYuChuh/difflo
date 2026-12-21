@@ -27,7 +27,21 @@ const (
 var reservationSeq atomic.Uint64
 
 type ledgerConfig struct {
-	clock func() time.Time
+	clock         func() time.Time
+	reviewCharges chargeReview
+}
+
+// 按渠道保留未确认扣款。没有逐笔回执的渠道继续沿用原有的预占释放规则。
+type chargeReview map[string]bool
+
+// WithPendingChargeReview 指定释放名额后仍需核实未知扣款的渠道。
+func WithPendingChargeReview(providers ...string) Option {
+	return func(cfg *ledgerConfig) {
+		cfg.reviewCharges = make(chargeReview, len(providers))
+		for _, provider := range providers {
+			cfg.reviewCharges[provider] = true
+		}
+	}
 }
 
 // Option 配置 MemoryLedger 或 SQLiteLedger 的可选运行参数。

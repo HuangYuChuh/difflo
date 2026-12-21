@@ -157,7 +157,7 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 			backend = LedgerBackendCustom
 		}
 	} else if cleanDBPath != "" {
-		sqlLedger, err := ledger.NewSQLiteLedger(cleanDBPath)
+		sqlLedger, err := ledger.NewSQLiteLedger(cleanDBPath, ledger.WithPendingChargeReview(kling.ProviderName))
 		if err != nil {
 			return nil, fmt.Errorf("init sqlite ledger: %w", err)
 		}
@@ -167,7 +167,7 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 		backend = LedgerBackendSQLite
 		reportedDBPath = gateway.SanitizeMessage(cleanDBPath)
 	} else {
-		memLedger := ledger.NewMemoryLedger()
+		memLedger := ledger.NewMemoryLedger(ledger.WithPendingChargeReview(kling.ProviderName))
 		activeLedger = memLedger
 		closer = memLedger
 		ownLedger = true

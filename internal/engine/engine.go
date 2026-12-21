@@ -245,14 +245,19 @@ func (e *Engine) cancelPersistedUnhydrated(ctx context.Context, jobID string) er
 		}
 		if err == nil {
 			persisted.Receipt = &r
-			if r.CreditCostKnown {
-				persisted.CreditCost = r.CreditCost
-				if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && resID != "" {
-					err := marker.MarkReservationSubmitted(ctx, resID, r.CreditCost)
-					if err != nil && !isStaleReservationError(err) {
-						return err
-					}
+		}
+		if r := persisted.Receipt; r != nil && r.CreditCostKnown {
+			persisted.CreditCost = r.CreditCost
+			if marker, ok := e.ledger.(ledger.SubmittedHoldMarker); ok && resID != "" {
+				err := marker.MarkReservationSubmitted(ctx, resID, r.CreditCost)
+				if err != nil && !isStaleReservationError(err) {
+					return err
 				}
+			}
+		} else if marker, ok := e.ledger.(ledger.PendingChargeMarker); ok && resID != "" {
+			err := marker.MarkReservationPending(ctx, resID)
+			if err != nil && !isStaleReservationError(err) {
+				return err
 			}
 		}
 	}
@@ -275,7 +280,11 @@ func (e *Engine) cancelPersistedUnhydrated(ctx context.Context, jobID string) er
 			persisted.Attempts[i].FinishedAt = now
 		}
 	}
-	return e.cfg.Store.Save(ctx, persisted)
+	if err := e.cfg.Store.Save(ctx, persisted); err != nil {
+		return err
+	}
+	e.closeAccounting(persisted)
+	return nil
 }
 
 // Subscribe 订阅任务实时阶段变更与进度流，慢消费者不会阻塞状态机推进。
@@ -312,6 +321,7 @@ func (e *Engine) Subscribe(jobID string) (<-chan Event, func(), error) {
 				ErrorCode:  persisted.ErrorCode,
 				ErrorText:  persisted.ErrorText,
 				CreditCost: persisted.CreditCost,
+				Accounting: persisted.ReportedAccounting(),
 				Timestamp:  ts,
 			}
 			close(ch)
@@ -431,11 +441,27 @@ func (e *Engine) finalizeRunner(jobCtx context.Context, entry *jobEntry) {
 			_ = e.persistJob(entry)
 		}
 	}
+	if snap := entry.snapshot(); isTerminalPhase(snap.Phase) {
+		e.closeAccounting(snap)
+	}
 	if entry.cancelFn != nil {
 		entry.cancelFn()
 	}
 	close(entry.done)
 	e.wg.Done()
+}
+
+func (e *Engine) closeAccounting(job Job) {
+	provider, account, _, _ := resolveRecoveryAffinity(job)
+	closer, ok := e.adapters[provider].(adapter.AccountingTracker)
+	if !ok || (job.Receipt == nil && !job.SubmitAttempted) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), e.cfg.SettleTimeout)
+	defer cancel()
+	if err := closer.CloseAccounting(ctx, account, job.Spec.IdempotencyKey, job.Receipt); err != nil {
+		log.Printf("difflo engine: close accounting: %s", sanitizeErrorText(err.Error()))
+	}
 }
 
 func (e *Engine) persistJob(entry *jobEntry) error {

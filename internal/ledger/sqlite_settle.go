@@ -130,6 +130,28 @@ func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualC
 	})
 }
 
+func (l *SQLiteLedger) releaseHoldTx(ctx context.Context, conn *sql.Conn, account, bucket string, held float64, pending bool) error {
+	if held <= 0 && !pending {
+		return nil
+	}
+	var remaining float64
+	var provider string
+	err := conn.QueryRowContext(ctx, `SELECT b.remaining, a.provider FROM account_buckets b
+		JOIN accounts a ON a.id=b.account_id WHERE b.account_id=? AND b.kind=?`, account, bucket).Scan(&remaining, &provider)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("ledger: read bucket on release: %w", err)
+	}
+	if held > 0 {
+		remaining = sanitizeBalance(remaining + held)
+	}
+	_, err = conn.ExecContext(ctx, `UPDATE account_buckets SET remaining=?, known_exact=known_exact AND NOT ?
+		WHERE account_id=? AND kind=?`, remaining, pending && l.reviewCharges[provider], account, bucket)
+	return err
+}
+
 // Release 幂等释放预占租约，归还预扣影子额度并递减活跃槽位。
 func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error {
 	if err := ctx.Err(); err != nil {
@@ -144,13 +166,14 @@ func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error 
 			accountID   string
 			bucketKind  string
 			preDeducted float64
+			pending     bool
 			statusStr   string
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT account_id, bucket_kind, pre_deducted, status FROM reservations WHERE id = ?`,
+			`SELECT account_id, bucket_kind, pre_deducted, charge_pending, status FROM reservations WHERE id = ?`,
 			reservationID,
-		).Scan(&accountID, &bucketKind, &preDeducted, &statusStr)
+		).Scan(&accountID, &bucketKind, &preDeducted, &pending, &statusStr)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
 		}
@@ -181,28 +204,8 @@ func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error 
 			return fmt.Errorf("ledger: decrement active_slots on release: %w", err)
 		}
 
-		if preDeducted > 0 {
-			var remaining float64
-			bErr := conn.QueryRowContext(
-				ctx,
-				`SELECT remaining FROM account_buckets WHERE account_id = ? AND kind = ?`,
-				accountID,
-				bucketKind,
-			).Scan(&remaining)
-			if bErr == nil {
-				refunded := sanitizeBalance(remaining + preDeducted)
-				if _, err := conn.ExecContext(
-					ctx,
-					`UPDATE account_buckets SET remaining = ? WHERE account_id = ? AND kind = ?`,
-					refunded,
-					accountID,
-					bucketKind,
-				); err != nil {
-					return fmt.Errorf("ledger: refund bucket on release: %w", err)
-				}
-			} else if !errors.Is(bErr, sql.ErrNoRows) {
-				return fmt.Errorf("ledger: query bucket on release: %w", bErr)
-			}
+		if err := l.releaseHoldTx(ctx, conn, accountID, bucketKind, preDeducted, pending); err != nil {
+			return fmt.Errorf("ledger: release bucket: %w", err)
 		}
 
 		now := normalizeTime(l.clock())
@@ -239,11 +242,12 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 			accountID   string
 			bucketKind  string
 			preDeducted float64
+			pending     bool
 		}
 
 		rows, err := conn.QueryContext(
 			ctx,
-			`SELECT id, account_id, bucket_kind, pre_deducted
+			`SELECT id, account_id, bucket_kind, pre_deducted, charge_pending
 			 FROM reservations
 			 WHERE status = ?
 			   AND (expires_at_sec < ? OR (expires_at_sec = ? AND expires_at_nsec <= ?))`,
@@ -259,7 +263,7 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 		var expired []expiredItem
 		for rows.Next() {
 			var item expiredItem
-			if err := rows.Scan(&item.id, &item.accountID, &item.bucketKind, &item.preDeducted); err != nil {
+			if err := rows.Scan(&item.id, &item.accountID, &item.bucketKind, &item.preDeducted, &item.pending); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("ledger: scan expired reservation: %w", err)
 			}
@@ -284,28 +288,8 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 			); err != nil {
 				return fmt.Errorf("ledger: reclaim account slot %q: %w", item.accountID, err)
 			}
-			if item.preDeducted > 0 {
-				var remaining float64
-				bErr := conn.QueryRowContext(
-					ctx,
-					`SELECT remaining FROM account_buckets WHERE account_id = ? AND kind = ?`,
-					item.accountID,
-					item.bucketKind,
-				).Scan(&remaining)
-				if bErr == nil {
-					refunded := sanitizeBalance(remaining + item.preDeducted)
-					if _, err := conn.ExecContext(
-						ctx,
-						`UPDATE account_buckets SET remaining = ? WHERE account_id = ? AND kind = ?`,
-						refunded,
-						item.accountID,
-						item.bucketKind,
-					); err != nil {
-						return fmt.Errorf("ledger: reclaim bucket balance %q/%q: %w", item.accountID, item.bucketKind, err)
-					}
-				} else if !errors.Is(bErr, sql.ErrNoRows) {
-					return fmt.Errorf("ledger: query bucket on reclaim: %w", bErr)
-				}
+			if err := l.releaseHoldTx(ctx, conn, item.accountID, item.bucketKind, item.preDeducted, item.pending); err != nil {
+				return fmt.Errorf("ledger: reclaim bucket balance %q/%q: %w", item.accountID, item.bucketKind, err)
 			}
 			if _, err := conn.ExecContext(
 				ctx,

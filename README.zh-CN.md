@@ -73,7 +73,7 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 核心特性
 
-- **纯官方渠道号池化（零网页爬虫与逆向）**：仅通过官方 Remote HTTP MCP 服务（`OAuth 2.1` RFC 9728 自动发现 + DCR + PKCE）、运行在单账号独立配置沙箱中的官方 CLI 工具，以及官方按量付费兜底 API 接入上游。`v0.1.0` 已内置 **Dreamina（即梦官方 CLI）**、**LibTV（官方 Remote HTTP MCP：`mcp.liblib.tv/mcp`）** 与 **按量付费 OpenAI 兼容 API** 三个官方适配器（国内官方端点默认直连 `bypass_proxy`）；**Kling（可灵）** 与 **Vidu** 位于后续规划。
+- Difflo **只使用官方渠道**，包括官方 Remote MCP（OAuth 2.1、RFC 9728 自动发现、DCR、PKCE）、按账号隔离凭据的官方 CLI，以及官方按量付费 API。`v0.1.0` 已内置 **Dreamina（即梦官方 CLI）**、**LibTV**（官方 Remote MCP，`mcp.liblib.tv/mcp`）与 **按量付费 OpenAI 兼容 API**，国内端点默认启用直连 `bypass_proxy`。当前源码还通过官方 Remote MCP 接入了[**可灵**](docs/fixtures/kling/README.md)。**Vidu** 仍在规划中。
 - **两阶段防双扣异步状态机与 SQLite 崩溃恢复**：严格隔离可跨号重试的预检与素材暂存阶段（`preparing`，零上游扣费风险）与上游任务确认阶段（`committed`，强绑定 `(provider, account_id)`）。任务快照、`SubmitAttempted` 标记与上游回执 `UpstreamReceipt` 同步落盘到 SQLite（`engine_jobs` 表）；网关重启后 `Engine.Recover` 自动对未终态任务发起原号对账恢复，绝不丢单或重复扣费。
 - **额度感知的确定性智能路由**：纯函数、零 I/O 的路由规划器（`internal/router`）在四类衰减周期积分桶（`daily_free`、`monthly_sub`、`relax_free`、`payg_cash`）上内置四种调度策略：
   - `smart_burn` *（默认）*：优先消耗 24 小时过期的 `daily_free` 每日免费额度，其次按烧卡紧迫度（`remaining / hours_until_reset`）消耗 `monthly_sub` 月度订阅积分，随后使用零积分闲时队列 `relax_free`，最后兜底至按量付费 `payg_cash`。
@@ -235,6 +235,8 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 | `generate_image` | 同步等待 + `notifications/progress` | `prompt` | 同步生成图像，并在等待期间持续推送 `0–100` MCP 进度通知以保持客户端连接活跃。 |
 | `submit_video_job` | 异步立即返回 | `prompt`, `model` | 提交耗时 1–5 分钟的视频生成任务并立即返回 `job_id`，避免触发 MCP 客户端常见的 60 秒工具调用超时。 |
 | `get_media_job` | 即时状态查询 | `job_id` | 轮询指定任务的标准化阶段、进度百分比、`media_urls` 及结构化错误信息。 |
+
+从当前源码构建的 Difflo 支持查询[可灵逐笔积分核算](docs/fixtures/kling/README.md#逐笔积分核算状态)。`accounting.status` 区分官方金额、估算和待核对。待核对时省略 `amount`。
 
 ## 文档索引
 

@@ -39,32 +39,34 @@ type JobError struct {
 }
 
 type JobRecord struct {
-	JobID          string           `json:"job_id"`
-	IdempotencyKey string           `json:"idempotency_key,omitempty"`
-	Kind           domain.MediaKind `json:"kind"`
-	Model          string           `json:"model"`
-	Provider       string           `json:"provider"`
-	AccountID      string           `json:"account_id"`
-	Phase          domain.JobPhase  `json:"phase"`
-	Progress       int              `json:"progress"`
-	Message        string           `json:"message,omitempty"`
-	MediaURLs      []string         `json:"media_urls,omitempty"`
-	Assets         []MediaAsset     `json:"assets,omitempty"`
-	Error          *JobError        `json:"error,omitempty"`
-	CreatedAt      time.Time        `json:"created_at"`
-	UpdatedAt      time.Time        `json:"updated_at"`
+	JobID          string                   `json:"job_id"`
+	IdempotencyKey string                   `json:"idempotency_key,omitempty"`
+	Kind           domain.MediaKind         `json:"kind"`
+	Model          string                   `json:"model"`
+	Provider       string                   `json:"provider"`
+	AccountID      string                   `json:"account_id"`
+	Phase          domain.JobPhase          `json:"phase"`
+	Progress       int                      `json:"progress"`
+	Message        string                   `json:"message,omitempty"`
+	MediaURLs      []string                 `json:"media_urls,omitempty"`
+	Assets         []MediaAsset             `json:"assets,omitempty"`
+	Accounting     *domain.CreditAccounting `json:"accounting,omitempty"`
+	Error          *JobError                `json:"error,omitempty"`
+	CreatedAt      time.Time                `json:"created_at"`
+	UpdatedAt      time.Time                `json:"updated_at"`
 }
 
 type JobEvent struct {
-	Sequence  int64           `json:"sequence"`
-	JobID     string          `json:"job_id"`
-	Phase     domain.JobPhase `json:"phase"`
-	Progress  int             `json:"progress"`
-	Message   string          `json:"message,omitempty"`
-	MediaURLs []string        `json:"media_urls,omitempty"`
-	Assets    []MediaAsset    `json:"assets,omitempty"`
-	Error     *JobError       `json:"error,omitempty"`
-	Timestamp time.Time       `json:"timestamp"`
+	Sequence   int64                    `json:"sequence"`
+	JobID      string                   `json:"job_id"`
+	Phase      domain.JobPhase          `json:"phase"`
+	Progress   int                      `json:"progress"`
+	Message    string                   `json:"message,omitempty"`
+	MediaURLs  []string                 `json:"media_urls,omitempty"`
+	Assets     []MediaAsset             `json:"assets,omitempty"`
+	Accounting *domain.CreditAccounting `json:"accounting,omitempty"`
+	Error      *JobError                `json:"error,omitempty"`
+	Timestamp  time.Time                `json:"timestamp"`
 }
 
 func IsTerminalPhase(phase domain.JobPhase) bool {
@@ -120,6 +122,7 @@ func CloneJobRecord(rec *JobRecord) *JobRecord {
 	if rec.Assets != nil {
 		cp.Assets = append([]MediaAsset(nil), rec.Assets...)
 	}
+	cp.Accounting = rec.Accounting.Clone()
 	if len(cp.MediaURLs) == 0 && len(cp.Assets) > 0 {
 		for _, asset := range cp.Assets {
 			if u := strings.TrimSpace(asset.URL); u != "" {
@@ -145,6 +148,7 @@ func NormalizeJobEvent(ev JobEvent) JobEvent {
 	if ev.Assets != nil {
 		cp.Assets = append([]MediaAsset(nil), ev.Assets...)
 	}
+	cp.Accounting = ev.Accounting.Clone()
 	if len(cp.MediaURLs) == 0 && len(cp.Assets) > 0 {
 		for _, asset := range cp.Assets {
 			if u := strings.TrimSpace(asset.URL); u != "" {
@@ -179,15 +183,16 @@ func JobEventFromRecord(rec *JobRecord, sequence int64) JobEvent {
 		sequence = 1
 	}
 	return JobEvent{
-		Sequence:  sequence,
-		JobID:     clean.JobID,
-		Phase:     clean.Phase,
-		Progress:  clean.Progress,
-		Message:   clean.Message,
-		MediaURLs: clean.MediaURLs,
-		Assets:    clean.Assets,
-		Error:     clean.Error,
-		Timestamp: ts,
+		Sequence:   sequence,
+		JobID:      clean.JobID,
+		Phase:      clean.Phase,
+		Progress:   clean.Progress,
+		Message:    clean.Message,
+		MediaURLs:  clean.MediaURLs,
+		Assets:     clean.Assets,
+		Accounting: clean.Accounting.Clone(),
+		Error:      clean.Error,
+		Timestamp:  ts,
 	}
 }
 
@@ -349,6 +354,9 @@ func mergeFinalRecord(ctx context.Context, svc JobService, base *JobRecord, ev J
 	}
 	if len(ev.Assets) > 0 {
 		merged.Assets = append([]MediaAsset(nil), ev.Assets...)
+	}
+	if ev.Accounting != nil {
+		merged.Accounting = ev.Accounting.Clone()
 	}
 	if ev.Error != nil {
 		errCopy := *ev.Error

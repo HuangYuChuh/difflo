@@ -28,21 +28,23 @@ type memoryReservationRecord struct {
 
 // MemoryLedger 提供基于内存锁保护的影子积分账本实现。
 type MemoryLedger struct {
-	mu           sync.Mutex
-	clock        func() time.Time
-	accounts     map[string]*memoryAccountRecord
-	reservations map[string]*memoryReservationRecord
-	active       map[string]*memoryReservationRecord
+	reviewCharges chargeReview
+	mu            sync.Mutex
+	clock         func() time.Time
+	accounts      map[string]*memoryAccountRecord
+	reservations  map[string]*memoryReservationRecord
+	active        map[string]*memoryReservationRecord
 }
 
 // NewMemoryLedger 创建并发安全的内存影子账本。
 func NewMemoryLedger(opts ...Option) *MemoryLedger {
 	cfg := resolveConfig(opts)
 	return &MemoryLedger{
-		clock:        cfg.clock,
-		accounts:     make(map[string]*memoryAccountRecord),
-		reservations: make(map[string]*memoryReservationRecord),
-		active:       make(map[string]*memoryReservationRecord),
+		reviewCharges: cfg.reviewCharges,
+		clock:         cfg.clock,
+		accounts:      make(map[string]*memoryAccountRecord),
+		reservations:  make(map[string]*memoryReservationRecord),
+		active:        make(map[string]*memoryReservationRecord),
 	}
 }
 
@@ -433,6 +435,28 @@ func (l *MemoryLedger) commit(ctx context.Context, reservationID string, actualC
 	return nil
 }
 
+func (l *MemoryLedger) releaseHoldLocked(rec *memoryReservationRecord) {
+	acc, ok := l.accounts[rec.reservation.AccountID]
+	if !ok {
+		return
+	}
+	acc.mutationEpoch++
+	acc.state.ActiveSlots = max(0, acc.state.ActiveSlots-1)
+	for i := range acc.state.Buckets {
+		b := &acc.state.Buckets[i]
+		if b.Kind != rec.reservation.BucketKind {
+			continue
+		}
+		if rec.chargePending && l.reviewCharges[acc.state.Provider] {
+			b.KnownExact = false
+		}
+		if rec.preDeducted > 0 {
+			b.Remaining = sanitizeBalance(b.Remaining + rec.preDeducted)
+		}
+		return
+	}
+}
+
 // Release 幂等释放预占租约，归还预扣影子额度并释放活跃槽位。
 func (l *MemoryLedger) Release(ctx context.Context, reservationID string) error {
 	if err := ctx.Err(); err != nil {
@@ -462,22 +486,7 @@ func (l *MemoryLedger) Release(ctx context.Context, reservationID string) error 
 		return fmt.Errorf("ledger: unknown reservation status %q", rec.status)
 	}
 
-	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
-		accRec.mutationEpoch++
-		acc := &accRec.state
-		if acc.ActiveSlots > 0 {
-			acc.ActiveSlots--
-		}
-		if rec.preDeducted > 0 {
-			for i := range acc.Buckets {
-				if acc.Buckets[i].Kind == rec.reservation.BucketKind {
-					acc.Buckets[i].Remaining = sanitizeBalance(acc.Buckets[i].Remaining + rec.preDeducted)
-					break
-				}
-			}
-		}
-	}
-
+	l.releaseHoldLocked(rec)
 	delete(l.active, reservationID)
 	rec.status = statusReleased
 	rec.settledAt = normalizeTime(l.clock())
@@ -501,22 +510,7 @@ func (l *MemoryLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 			continue
 		}
 
-		if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
-			accRec.mutationEpoch++
-			acc := &accRec.state
-			if acc.ActiveSlots > 0 {
-				acc.ActiveSlots--
-			}
-			if rec.preDeducted > 0 {
-				for i := range acc.Buckets {
-					if acc.Buckets[i].Kind == rec.reservation.BucketKind {
-						acc.Buckets[i].Remaining = sanitizeBalance(acc.Buckets[i].Remaining + rec.preDeducted)
-						break
-					}
-				}
-			}
-		}
-
+		l.releaseHoldLocked(rec)
 		delete(l.active, id)
 		rec.status = statusExpired
 		rec.settledAt = cutoff

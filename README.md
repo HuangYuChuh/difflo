@@ -65,7 +65,7 @@ Or run Difflo directly as a local `stdio` MCP server for coding and design agent
 
 ## Core Features
 
-- **Official-Only Channel Pooling (Zero Web Scraping)**: Connects strictly through official Remote HTTP MCP servers (`OAuth 2.1` RFC 9728 discovery + DCR + PKCE), official vendor CLI binaries running inside per-account isolated credential sandboxes, and official pay-as-you-go fallback APIs. `v0.1.0` ships built-in adapters for **Dreamina (即梦 official CLI)**, **LibTV (official Remote HTTP MCP at `mcp.liblib.tv/mcp`)**, and **Pay-as-you-go OpenAI-compatible APIs** (with domestic direct-connect `bypass_proxy` enabled by default); **Kling (可灵)** and **Vidu** are on the roadmap.
+- Difflo uses **official channels only**, including Remote MCP servers (OAuth 2.1 with RFC 9728 discovery, DCR and PKCE), CLIs with per-account credentials, and pay-as-you-go APIs. `v0.1.0` includes **Dreamina** (official CLI), **LibTV** (Remote MCP at `mcp.liblib.tv/mcp`) and **OpenAI-compatible paid APIs**, with `bypass_proxy` enabled by default for domestic endpoints. The current source also includes [**Kling**](docs/fixtures/kling/README.md) via official Remote MCP. **Vidu** is planned.
 - **Two-Phase Anti-Double-Deduction State Machine & SQLite Crash Recovery**: Separates retryable pre-flight validation and reference staging (`preparing`, zero upstream billing impact) from upstream task confirmation (`committed`, strictly pinned to `(provider, account_id)`). Job snapshots, `SubmitAttempted` flags, and `UpstreamReceipt` handles are persisted to SQLite (`engine_jobs`); on restart, `Engine.Recover` automatically reconciles in-flight jobs on their original account without double billing.
 - **Credit-Aware Deterministic Smart Routing**: Pure, zero-I/O route planner (`internal/router`) ranks accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) with four built-in strategies:
   - `smart_burn` *(default)*: Drains expiring `daily_free` credits first, then `monthly_sub` ordered by burn-rate urgency (`remaining / hours_until_reset`), then zero-credit `relax_free` queues, and finally `payg_cash`.
@@ -227,6 +227,8 @@ Implemented in [`internal/mcp/tools.go`](internal/mcp/tools.go):
 | `generate_image` | Blocking + `notifications/progress` | `prompt` | Generates images synchronously while streaming progress (`0–100`) to keep MCP client sessions alive. |
 | `submit_video_job` | Async immediate return | `prompt`, `model` | Enqueues 1–5 minute video jobs and returns `job_id` immediately so 60-second MCP tool timeouts never fire. |
 | `get_media_job` | Instant status lookup | `job_id` | Polls normalized phase, progress percentage, `media_urls`, and structured retryable/non-retryable error details. |
+
+Builds from the current source expose [per-job Kling credit usage](docs/fixtures/kling/README.md#逐笔积分核算状态). The `accounting.status` field distinguishes `official`, `estimated`, and `pending_review`. Pending entries omit `amount`.
 
 ## Documentation
 

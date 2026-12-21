@@ -79,6 +79,34 @@ difflo auth kling-login --account studio --region cn --allow-generation --check
 
 预占可以退回。取消或租约过期只释放名额和预占，已确认的扣款保留。提交与查账重叠时，账本用余额下降抵扣当时在途任务的费用，同一笔下降只计算一次。若同时存在站外消费，余额归属无法从总数确定。`known_exact=false` 表示仍需查账。明确的零积分和未知费用分开记录。
 
+### 逐笔积分核算状态
+
+通过 REST `GET /v1/media/jobs/{job_id}`、SSE 事件、MCP `get_media_job` 或 `generate_image` 的 `accounting` 字段查看可灵任务的积分消耗。
+
+| 状态 (`accounting.status`) | 含义与判定条件 | `amount` / `source` / `reason` |
+| --- | --- | --- |
+| `official` | 可灵回执的 `creditsConsumed` 或 `credits_consumed` 明确给出金额 | `amount` 保留官方金额，包括 `0`。`source` 为 `receipt_credits_consumed` |
+| `estimated` | 回执未给金额。同一区域、同一身份在两次查余额期间只运行这一笔任务，余额减少 | `amount` 为减少的积分数。`source` 为 `balance_delta_single_task` |
+| `pending_review` | 证据不足、冲突或无法判断归属 | 省略 `amount`，由 `reason` 说明原因 |
+
+| 待核对原因 `reason` | 含义 |
+| --- | --- |
+| `awaiting_completion`、`task_interrupted`、`submit_uncertain` | 任务尚未结束、任务中断或未确认提交 |
+| `concurrent_activity`、`identity_unverified` | 同一身份有其他任务重叠，或无法核对身份 |
+| `missing_balance_before`、`missing_balance_after`、`balance_query_failed` | 缺少提交前或完成后的余额，或余额查询失败 |
+| `balance_not_decreased`、`balance_increased` | 余额未减少或回升，无法确认单笔扣费 |
+| `conflicting_evidence`、`evidence_unavailable`、`legacy_missing_evidence` | 扣费证据冲突、存储不可用或旧记录缺少证据 |
+
+估算只供展示，不改变实扣、余额或路由。可灵网页、客户端、其他数据库的消费，以及延迟扣款、充值、退款、赠送或积分到期都可能影响余额差额。
+
+Difflo 从准备阶段查余额前开始观察。同一区域共享身份的多个本地账号合并判断。素材上传期间已有其他任务提交或结束也算重叠。仅在缺少官方金额且具备估算条件时，任务成功后再查询一次余额，最多等待 5 秒。查账失败不会改变生成结果。
+
+SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`engine_jobs.accounting_json` 保存核算结果。任务查询不返回账号余额。旧任务缺少观测时保留待核对状态。重启、重复查询或重新下载作品均不能用更晚的余额覆盖已结束的观测。
+
+取消、失败和未确认提交的任务结束本地观测，提交日志仍保留防重发记录。未确认提交或已受理但费用未知时，释放名额后余额保持 `known_exact=false`，待下次成功同步官方余额后再核实。
+
+### 任务恢复
+
 服务启动时先在本地恢复原回执。可灵排队中的视频使用正常视频查询时限，默认 15 分钟。查询、结算或下载中断时，任务进入 `reconciling`，每 30 秒尝试恢复原任务。下载失败会重新查询作品地址，账本按同一个预约结算一次。
 
 | 状态码 | 后续动作 |

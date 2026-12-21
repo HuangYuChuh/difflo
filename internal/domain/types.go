@@ -115,6 +115,40 @@ type JobSpec struct {
 	Extra          map[string]string `json:"extra,omitempty"`
 }
 
+// CreditAccountingStatus 标识单笔任务的积分核算状态。
+type CreditAccountingStatus string
+
+const (
+	CreditOfficial      CreditAccountingStatus = "official"
+	CreditEstimated     CreditAccountingStatus = "estimated"
+	CreditPendingReview CreditAccountingStatus = "pending_review"
+)
+
+// CreditAccounting 只对外展示单笔金额与依据，账号余额仅保存在提交日志里。
+type CreditAccounting struct {
+	Status CreditAccountingStatus `json:"status"`
+	Amount *float64               `json:"amount,omitempty"`
+	Source string                 `json:"source,omitempty"`
+	Reason string                 `json:"reason,omitempty"`
+}
+
+func OfficialCredits(amount float64) *CreditAccounting {
+	return &CreditAccounting{Status: CreditOfficial, Amount: &amount, Source: "receipt_credits_consumed"}
+}
+
+// Clone 返回 CreditAccounting 的深拷贝，避免调用方共享指针导致状态污染。
+func (a *CreditAccounting) Clone() *CreditAccounting {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.Amount != nil {
+		v := *a.Amount
+		cp.Amount = &v
+	}
+	return &cp
+}
+
 // RouteDecision 描述规划器选出的单跳执行候选。
 type RouteDecision struct {
 	Provider   string     `json:"provider"`

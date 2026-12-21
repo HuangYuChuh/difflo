@@ -18,6 +18,7 @@ import (
 
 // 仅在内存中保存准备结果，调用方无法替换素材地址或更改任务的账号。
 type preparedTask struct {
+	before  balanceObservation
 	binding string
 	account string
 	key     string
@@ -123,6 +124,10 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if err != nil {
 		return empty, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
 	}
+	before, err := p.journal.observe(ctx, c.region, account, c.binding)
+	if err != nil {
+		return empty, err
+	}
 	balance, err := c.balance(ctx, account, b)
 	if err != nil {
 		return empty, err
@@ -130,6 +135,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if balance <= 0 {
 		return empty, fmt.Errorf("%w: kling balance exhausted", adapter.ErrCandidateIneligible)
 	}
+	before.balance = &balance
 	urls := make(map[string]string, len(refs))
 	for _, ref := range spec.ReferenceIDs {
 		if _, ok := urls[ref]; ok {
@@ -149,6 +155,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		return empty, err
 	}
 	task := preparedTask{
+		before:  before,
 		binding: c.binding,
 		account: account, key: spec.IdempotencyKey, tool: plan.Tool,
 		model: plan.Model, trace: trace, payload: payload,

@@ -164,17 +164,18 @@ type getMediaJobArgs struct {
 }
 
 type GenerateImageOutput struct {
-	JobID     string               `json:"job_id"`
-	Kind      domain.MediaKind     `json:"kind"`
-	Model     string               `json:"model"`
-	Provider  string               `json:"provider"`
-	AccountID string               `json:"account_id"`
-	Phase     domain.JobPhase      `json:"phase"`
-	Progress  int                  `json:"progress"`
-	Message   string               `json:"message,omitempty"`
-	MediaURLs []string             `json:"media_urls"`
-	Assets    []gateway.MediaAsset `json:"assets,omitempty"`
-	Error     *gateway.JobError    `json:"error,omitempty"`
+	JobID      string                   `json:"job_id"`
+	Kind       domain.MediaKind         `json:"kind"`
+	Model      string                   `json:"model"`
+	Provider   string                   `json:"provider"`
+	AccountID  string                   `json:"account_id"`
+	Phase      domain.JobPhase          `json:"phase"`
+	Progress   int                      `json:"progress"`
+	Message    string                   `json:"message,omitempty"`
+	MediaURLs  []string                 `json:"media_urls"`
+	Assets     []gateway.MediaAsset     `json:"assets,omitempty"`
+	Accounting *domain.CreditAccounting `json:"accounting,omitempty"`
+	Error      *gateway.JobError        `json:"error,omitempty"`
 }
 
 type SubmitVideoOutput struct {
@@ -425,17 +426,18 @@ func (s *Server) callGenerateImage(ctx context.Context, params CallToolParams, e
 
 	urls := extractMediaURLs(finalRec)
 	out := GenerateImageOutput{
-		JobID:     finalRec.JobID,
-		Kind:      resolvedKind,
-		Model:     resolvedModel,
-		Provider:  finalRec.Provider,
-		AccountID: finalRec.AccountID,
-		Phase:     finalRec.Phase,
-		Progress:  gateway.ClampProgress(finalRec.Progress),
-		Message:   finalRec.Message,
-		MediaURLs: urls,
-		Assets:    finalRec.Assets,
-		Error:     finalRec.Error,
+		JobID:      finalRec.JobID,
+		Kind:       resolvedKind,
+		Model:      resolvedModel,
+		Provider:   finalRec.Provider,
+		AccountID:  finalRec.AccountID,
+		Phase:      finalRec.Phase,
+		Progress:   gateway.ClampProgress(finalRec.Progress),
+		Message:    finalRec.Message,
+		MediaURLs:  urls,
+		Assets:     finalRec.Assets,
+		Accounting: finalRec.Accounting.Clone(),
+		Error:      finalRec.Error,
 	}
 
 	if finalRec.Phase != domain.PhaseSucceeded {
