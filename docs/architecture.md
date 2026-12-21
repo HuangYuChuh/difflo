@@ -63,6 +63,10 @@ flowchart TB
 - `GET /v1/media/jobs/{job_id}/events`: SSE stream for real-time progress updates.
 - `POST /v1/media/jobs/{job_id}/cancel`: Best-effort upstream cancellation and slot release.
 
+Difflo stores new local outputs as `/v1/media/assets/{asset_id}` paths. REST, SSE and MCP resolve these paths and legacy loopback links when reading a job. Both `media_urls` and `assets[].url` use the configured `public_base_url` (including its path prefix) or the active HTTP listener. Standalone stdio returns relative paths when no public base is configured.
+
+After changing the listening port, query the job again to obtain a fresh link. Existing records stay unchanged. Links to other hosts, URLs with query strings or fragments, and historical URLs with custom path prefixes remain intact.
+
 ### 3.2 Synchronous Compatibility Endpoint
 - `POST /v1/images/generations`: OpenAI-compatible synchronous wrapper for fast image models (internally submits an async job and awaits completion up to request timeout).
 

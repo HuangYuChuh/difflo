@@ -179,6 +179,14 @@ func TestPersistOutputsEndToEndSurvivesUpstreamShutdown(t *testing.T) {
 	if !strings.Contains(stableURL, "/v1/media/assets/ast_") {
 		t.Fatalf("expected persisted local asset URL, got %q", stableURL)
 	}
+	stored, err := rt.Engine.Get(rec.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.MediaURLs) != 1 || !strings.HasPrefix(stored.MediaURLs[0], assetURLPathPrefix) ||
+		stableURL != rt.effectivePublicBaseURL()+stored.MediaURLs[0] {
+		t.Fatalf("任务应保存素材路径，查询应返回当前网址，实际得到 %v 和 %q", stored.MediaURLs, stableURL)
+	}
 
 	// Shut down upstream server to prove Difflo's persisted URL stays downloadable independently.
 	upstream.Close()
