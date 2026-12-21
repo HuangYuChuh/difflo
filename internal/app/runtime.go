@@ -84,6 +84,7 @@ type Runtime struct {
 	Adapters      []string
 
 	addrMu           sync.RWMutex
+	serving          bool
 	inspection       []domain.AccountState
 	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
@@ -239,12 +240,14 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
-		engineCfg.MediaPersister = NewStagingPersisterWithOptions(assetStore, rt.effectivePublicBaseURL,
+		// 任务只保存素材路径。响应时再使用当前网关地址，避免把端口或代理前缀永久写入新任务。
+		engineCfg.MediaPersister = NewStagingPersisterWithOptions(assetStore, nil,
 			cfg.MediaHTTPClient, MediaPersistOptions{KlingBypassProxy: cfg.KlingBypassProxy})
 	}
 
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
+	jobSvc.baseURLFn = rt.effectivePublicBaseURL
 	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
 
 	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+5)
@@ -311,10 +314,15 @@ func (r *Runtime) ListenAndServe() error {
 	if r == nil || r.HTTPServer == nil {
 		return gateway.ErrServiceUnavailable
 	}
-	if err := r.ValidateServeAddr(r.HTTPServer.Addr); err != nil {
+	addr := r.HTTPServer.Addr
+	if err := r.ValidateServeAddr(addr); err != nil {
 		return err
 	}
-	return r.HTTPServer.ListenAndServe()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return r.Serve(ln)
 }
 
 func (r *Runtime) effectivePublicBaseURL() string {
@@ -324,15 +332,16 @@ func (r *Runtime) effectivePublicBaseURL() string {
 	r.addrMu.RLock()
 	pub := r.PublicBaseURL
 	addr := r.Addr
+	serving := r.serving
 	r.addrMu.RUnlock()
 	if pub != "" {
 		return pub
 	}
-	if addr == "" {
+	if !serving || addr == "" {
 		return ""
 	}
-	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
-		return strings.TrimRight(addr, "/")
+	if _, port, err := net.SplitHostPort(addr); err != nil || port == "0" {
+		return ""
 	}
 	return "http://" + addr
 }
@@ -345,7 +354,13 @@ func (r *Runtime) Serve(ln net.Listener) error {
 		bound := ln.Addr().String()
 		r.addrMu.Lock()
 		r.Addr = bound
+		r.serving = true
 		r.addrMu.Unlock()
+		defer func() {
+			r.addrMu.Lock()
+			r.serving = false
+			r.addrMu.Unlock()
+		}()
 		r.HTTPServer.Addr = bound
 		if r.Gateway != nil {
 			r.Gateway.Addr = bound

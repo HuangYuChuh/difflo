@@ -19,11 +19,17 @@ import (
 const defaultEventBuffer = 64
 
 type EngineJobService struct {
-	engine *engine.Engine
+	engine    *engine.Engine
+	baseURLFn func() string
 }
 
 func NewEngineJobService(eng *engine.Engine) *EngineJobService {
 	return &EngineJobService{engine: eng}
+}
+
+func (s *EngineJobService) record(job engine.Job) *gateway.JobRecord {
+	rewriteLocalAssetURLs(job.MediaURLs, s.baseURLFn)
+	return jobToRecord(job)
 }
 
 func (s *EngineJobService) SubmitJob(ctx context.Context, spec domain.JobSpec) (*gateway.JobRecord, error) {
@@ -37,7 +43,7 @@ func (s *EngineJobService) SubmitJob(ctx context.Context, spec domain.JobSpec) (
 	if err != nil {
 		return nil, mapEngineError(err)
 	}
-	return jobToRecord(job), nil
+	return s.record(job), nil
 }
 
 func (s *EngineJobService) GetJob(ctx context.Context, jobID string) (*gateway.JobRecord, error) {
@@ -54,7 +60,7 @@ func (s *EngineJobService) GetJob(ctx context.Context, jobID string) (*gateway.J
 	if err != nil {
 		return nil, mapEngineError(err)
 	}
-	return jobToRecord(job), nil
+	return s.record(job), nil
 }
 
 func (s *EngineJobService) CancelJob(ctx context.Context, jobID string) (*gateway.JobRecord, error) {
@@ -71,7 +77,7 @@ func (s *EngineJobService) CancelJob(ctx context.Context, jobID string) (*gatewa
 	if err != nil {
 		return nil, mapEngineError(err)
 	}
-	return jobToRecord(job), nil
+	return s.record(job), nil
 }
 
 func (s *EngineJobService) SubscribeJob(ctx context.Context, jobID string) (<-chan gateway.JobEvent, func(), error) {
@@ -131,6 +137,7 @@ func (s *EngineJobService) SubscribeJob(ctx context.Context, jobID string) (<-ch
 					return
 				}
 				seq++
+				rewriteLocalAssetURLs(ev.MediaURLs, s.baseURLFn)
 				mapped := eventToJobEvent(seq, spec, ev)
 				select {
 				case outCh <- mapped:

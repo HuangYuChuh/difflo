@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
+	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -134,6 +135,38 @@ func isAlreadyStagedAssetURL(raw string) bool {
 		return staging.IsValidAssetID(id)
 	}
 	return false
+}
+
+// 引擎为每次查询和订阅返回独立快照。先更新快照，再从同一组链接构造两个响应字段。
+func rewriteLocalAssetURLs(urls []string, baseURLFn func() string) {
+	if baseURLFn == nil || len(urls) == 0 {
+		return
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURLFn()), "/")
+	for i, raw := range urls {
+		if id, ok := localStagedAssetID(strings.TrimSpace(raw)); ok {
+			urls[i] = base + assetURLPathPrefix + id
+		}
+	}
+}
+
+func localStagedAssetID(raw string) (string, bool) {
+	if id, ok := strings.CutPrefix(raw, assetURLPathPrefix); ok {
+		return id, staging.IsValidAssetID(id)
+	}
+	// 旧版的本机作品地址只带根路径。外站、代理子路径和带参数的链接保留原样。
+	if !strings.Contains(raw, assetURLPathPrefix) || strings.ContainsAny(raw, "?#") {
+		return "", false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || parsed.RawPath != "" {
+		return "", false
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || !config.IsLoopbackAddr(parsed.Host) {
+		return "", false
+	}
+	id, ok := strings.CutPrefix(parsed.Path, assetURLPathPrefix)
+	return id, ok && staging.IsValidAssetID(id)
 }
 
 type retryableMediaError struct {
