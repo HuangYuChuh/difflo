@@ -185,11 +185,28 @@ func jobToRecord(j engine.Job) *gateway.JobRecord {
 		Message:        buildStatusMessage(j.Phase, j.ErrorText),
 		MediaURLs:      urls,
 		Assets:         buildMediaAssets(j.Spec, urls),
+		Accounting:     resolveJobAccounting(j.Provider, j.Phase, j.ReportedAccounting()),
 		Error:          buildJobError(j.Phase, j.Provider, j.ErrorCode, j.ErrorText),
 		CreatedAt:      j.CreatedAt,
 		UpdatedAt:      j.UpdatedAt,
 	}
 	return gateway.CloneJobRecord(rec)
+}
+
+func resolveJobAccounting(provider string, phase domain.JobPhase, evidence *domain.CreditAccounting) *domain.CreditAccounting {
+	if provider != kling.ProviderName {
+		return nil
+	}
+	if evidence != nil {
+		return evidence
+	}
+	if phase == domain.PhaseSucceeded {
+		return &domain.CreditAccounting{
+			Status: domain.CreditPendingReview,
+			Reason: "legacy_missing_evidence",
+		}
+	}
+	return nil
 }
 
 func eventToJobEvent(seq int64, spec domain.JobSpec, ev engine.Event) gateway.JobEvent {
@@ -199,15 +216,16 @@ func eventToJobEvent(seq int64, spec domain.JobSpec, ev engine.Event) gateway.Jo
 		progress = 100
 	}
 	return gateway.NormalizeJobEvent(gateway.JobEvent{
-		Sequence:  seq,
-		JobID:     ev.JobID,
-		Phase:     ev.Phase,
-		Progress:  progress,
-		Message:   buildStatusMessage(ev.Phase, ev.ErrorText),
-		MediaURLs: urls,
-		Assets:    buildMediaAssets(spec, urls),
-		Error:     buildJobError(ev.Phase, ev.Provider, ev.ErrorCode, ev.ErrorText),
-		Timestamp: ev.Timestamp,
+		Sequence:   seq,
+		JobID:      ev.JobID,
+		Phase:      ev.Phase,
+		Progress:   progress,
+		Message:    buildStatusMessage(ev.Phase, ev.ErrorText),
+		MediaURLs:  urls,
+		Assets:     buildMediaAssets(spec, urls),
+		Accounting: resolveJobAccounting(ev.Provider, ev.Phase, ev.Accounting),
+		Error:      buildJobError(ev.Phase, ev.Provider, ev.ErrorCode, ev.ErrorText),
+		Timestamp:  ev.Timestamp,
 	})
 }
 

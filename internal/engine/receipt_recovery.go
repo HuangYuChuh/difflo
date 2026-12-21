@@ -75,6 +75,8 @@ func (e *Engine) restoreReceipt(ctx context.Context, entry *jobEntry, idx int, r
 	r, err := restorer.RestoreReceipt(readCtx, settler.res.AccountID, entry.specSnapshot().IdempotencyKey, saved)
 	if err != nil {
 		if errors.Is(err, adapter.ErrSubmitUncertain) && saved == nil {
+			// 无回执时也可能已扣款，释放名额不能令余额恢复精确。
+			settler.markSubmitted(0, false)
 			entry.finishFailed(idx, "submit_uncertain", "submission unconfirmed, do not resubmit", entry.snapshot().Progress, e.now())
 			_ = e.persistJob(entry)
 		} else {

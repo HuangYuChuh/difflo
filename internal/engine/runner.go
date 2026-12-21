@@ -264,6 +264,9 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 
 	// 已有任务编号时，上游可能已扣费。即使同时返回错误，也必须绑定原账号查询。
 	if submitErr != nil && strings.TrimSpace(receipt.UpstreamJobID) == "" {
+		if _, ok := cand.adapter.(adapter.AccountingTracker); ok && errors.Is(submitErr, adapter.ErrSubmitUncertain) {
+			cand.settler.markSubmitted(0, false)
+		}
 		if e.shouldAbortRun(jobCtx, entry) {
 			if e.abortOrCancel(jobCtx, entry, cand.attemptIdx, "job canceled during submit") {
 				keepReservationForRecovery = true
@@ -553,13 +556,18 @@ func (e *Engine) settleIfTerminal(
 	status adapter.UpstreamStatus,
 	settler *reservationSettler,
 ) bool {
+	if isTerminalPhase(status.Phase) && status.Accounting != nil {
+		entry.recordAccounting(status.Accounting)
+	}
 	switch status.Phase {
 	case domain.PhaseSucceeded:
 		job := entry.snapshot()
 		_, resumable := e.adapters[job.Provider].(adapter.ReceiptRestorer)
 		resumable = resumable && job.Receipt != nil
 		actualCost := settler.res.Estimated
-		if status.CreditCostKnown && isFiniteNonNegative(status.CreditCost) {
+		if resumable && job.Receipt.CreditCostKnown && isFiniteNonNegative(job.Receipt.CreditCost) {
+			actualCost = job.Receipt.CreditCost
+		} else if status.CreditCostKnown && isFiniteNonNegative(status.CreditCost) {
 			actualCost = status.CreditCost
 		} else if isFinitePositive(status.CreditCost) {
 			actualCost = status.CreditCost

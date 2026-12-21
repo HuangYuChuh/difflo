@@ -26,9 +26,10 @@ func runChargeLedgers(t *testing.T, balance float64, test func(*testing.T, charg
 	t.Helper()
 	for _, name := range []string{"memory", "sqlite"} {
 		t.Run(name, func(t *testing.T) {
-			var l chargeLedger = NewMemoryLedger()
+			review := WithPendingChargeReview("kling")
+			var l chargeLedger = NewMemoryLedger(review)
 			if name == "sqlite" {
-				db, err := NewSQLiteLedger(":memory:")
+				db, err := NewSQLiteLedger(":memory:", review)
 				checkCharge(t, err)
 				l = db
 			}
@@ -118,6 +119,47 @@ func TestCompletedWithoutChargeWaitsForQuota(t *testing.T) {
 			t.Fatal("查账应恢复精确余额")
 		}
 	})
+}
+
+func TestPendingChargeReviewIsProviderSpecific(t *testing.T) {
+	runChargeLedgers(t, 9979, func(t *testing.T, l chargeLedger) {
+		ctx := t.Context()
+		rows, err := l.Snapshot(ctx)
+		checkCharge(t, err)
+		rows[0].Provider = "dreamina"
+		checkCharge(t, l.UpsertAccount(ctx, rows[0]))
+		r := reserveOne(t, l)
+		checkCharge(t, l.MarkReservationPending(ctx, r.ID))
+		checkCharge(t, l.Release(ctx, r.ID))
+		if !assertBalance(t, l, 9979, 0).KnownExact {
+			t.Fatal("未启用逐笔核算的渠道应保留原有精度")
+		}
+	})
+}
+
+func TestPendingChargeRemainsUnverifiedAfterLeaseEnd(t *testing.T) {
+	for _, mode := range []string{"release", "expiry"} {
+		t.Run(mode, func(t *testing.T) {
+			runChargeLedgers(t, 9979, func(t *testing.T, l chargeLedger) {
+				ctx := t.Context()
+				r := reserveOne(t, l)
+				checkCharge(t, l.MarkReservationPending(ctx, r.ID))
+				if mode == "release" {
+					checkCharge(t, l.Release(ctx, r.ID))
+				} else {
+					_, err := l.ReclaimExpired(ctx, r.ExpiresAt)
+					checkCharge(t, err)
+				}
+				if b := assertBalance(t, l, 9979, 0); b.KnownExact || b.DailyUsed != 0 {
+					t.Fatal("释放名额无法确认上游扣款，也不应记作已完成用量")
+				}
+				syncBalance(t, l, 9978)
+				if !assertBalance(t, l, 9978, 0).KnownExact {
+					t.Fatal("再次查账后应恢复精确余额")
+				}
+			})
+		})
+	}
 }
 
 func TestConcurrentDebitsShareOneObservedDecrease(t *testing.T) {

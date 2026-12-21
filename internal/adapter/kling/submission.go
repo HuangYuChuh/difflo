@@ -32,7 +32,7 @@ func (p *Provider) Submit(ctx context.Context, prepared adapter.PreparedPayload)
 	if task.binding == "" || task.binding != c.binding || task.binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, ErrJournalAffinity
 	}
-	s, err := p.journal.claim(ctx, c.region, task.account, task.key, task.tool, task.model, task.trace, task.binding)
+	s, err := p.journal.claimWithBalance(ctx, c.region, task.account, task.key, task.tool, task.model, task.trace, task.binding, task.before)
 	if err != nil {
 		return empty, err
 	}
@@ -178,6 +178,7 @@ func (s *Submission) finish(ctx context.Context, r submitResponse, parseErr erro
 		return adapter.UpstreamReceipt{}, errors.Join(ErrSubmitUncertain, s.MarkUncertain(ctx))
 	}
 	cost, costErr := r.cost()
+	conflict := costErr != nil || (cost == nil && parseErr != nil)
 	receipt := adapter.UpstreamReceipt{
 		Provider: ProviderName, AccountID: s.account, TaskTraceID: s.trace.String(),
 		UpstreamJobID: string(s.region) + ":" + id, BindingID: s.binding,
@@ -186,5 +187,5 @@ func (s *Submission) finish(ctx context.Context, r submitResponse, parseErr erro
 		receipt.CreditCost = *cost
 		receipt.CreditCostKnown = true
 	}
-	return receipt, errors.Join(s.MarkSubmitted(ctx, id, cost), costErr, parseErr)
+	return receipt, errors.Join(s.markSubmitted(ctx, id, cost, conflict), costErr, parseErr)
 }

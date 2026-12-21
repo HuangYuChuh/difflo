@@ -80,10 +80,11 @@ CREATE INDEX IF NOT EXISTS idx_reservations_account_status ON reservations(accou
 
 // SQLiteLedger 提供基于纯 Go SQLite 驱动（modernc.org/sqlite，WAL 模式）的持久化影子积分账本。
 type SQLiteLedger struct {
-	mu     sync.Mutex
-	db     *sql.DB
-	clock  func() time.Time
-	closed bool
+	reviewCharges chargeReview
+	mu            sync.Mutex
+	db            *sql.DB
+	clock         func() time.Time
+	closed        bool
 }
 
 // NewSQLiteLedger 打开或创建 SQLite 账本数据库，启用 WAL 模式与 busy_timeout 并完成建表迁移。
@@ -102,8 +103,9 @@ func NewSQLiteLedger(pathOrDSN string, opts ...Option) (*SQLiteLedger, error) {
 	db.SetMaxIdleConns(1)
 
 	l := &SQLiteLedger{
-		db:    db,
-		clock: cfg.clock,
+		reviewCharges: cfg.reviewCharges,
+		db:            db,
+		clock:         cfg.clock,
 	}
 	if err := l.initialize(context.Background()); err != nil {
 		_ = db.Close()
