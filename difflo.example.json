@@ -29,6 +29,26 @@
         }
       ]
     },
+    "kling": {
+      "channel": "official_mcp",
+      "accounts": [
+        {
+          "region": "cn",
+          "id": "kling-example",
+          "alias": "Kling Official Remote MCP Example",
+          "enabled": false,
+          "priority": 3,
+          "max_concurrency": 1,
+          "buckets": [
+            {
+              "kind": "monthly_sub",
+              "remaining": 0,
+              "known_exact": false
+            }
+          ]
+        }
+      ]
+    },
     "libtv": {
       "channel": "official_mcp",
       "endpoint": "https://mcp.liblib.tv/mcp",
