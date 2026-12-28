@@ -6,7 +6,7 @@
 
 > [!NOTE]
 > This translation is maintained by the community. If you find errors, PRs are welcome!
-> Synced with [`README.md`](README.md) (`v0.1.0`).
+> [English documentation](README.md)
 
 <div align="center">
   <img src=".github/assets/difflo-banner.gif" alt="Difflo — AI Image & Video Smart Routing Gateway" width="100%" />
@@ -18,7 +18,7 @@
 
 **One flow for every image and video model.**
 
-[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
+[![Latest release](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/latest)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -30,9 +30,9 @@
 
 ## Inicio Rápido
 
-### Opción 1: Descargar Binario Precompilado (`v0.1.0`, Cero Dependencias)
+### Opción 1 · Descargar el binario precompilado
 
-Descarga el archivo sin CGO para tu plataforma (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `linux/amd64`, `linux/arm64`) desde [GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0), verifícalo con `SHA256SUMS.txt` e inicializa tu entorno local:
+Descarga desde [GitHub Releases](https://github.com/HuangYuChuh/difflo/releases/latest) el archivo de tu plataforma (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `linux/amd64`, `linux/arm64`). Compruébalo con `SHA256SUMS.txt` y descomprímelo. Si es tu primera instalación, ejecuta estos comandos para inicializar e iniciar el servicio.
 
 ```bash
 ./difflo init
@@ -42,7 +42,9 @@ Descarga el archivo sin CGO para tu plataforma (`darwin/arm64`, `darwin/amd64`, 
 
 `difflo init` crea automáticamente `~/.difflo/difflo.json` y una clave AES-256 `master.key` con permisos `0600`, que los comandos posteriores descubren automáticamente.
 
-### Opción 2: Compilar desde el Código Fuente
+Para actualizar, detén Difflo y haz una copia de seguridad del directorio de datos y de cualquier base de datos SQLite externa. Sustituye el ejecutable y conserva tu configuración. Para añadir Kling, copia la sección `providers.kling` de `difflo.example.json` y usa el mismo identificador de cuenta al iniciar sesión. La cuenta de ejemplo está desactivada por defecto.
+
+### Opción 2 · Compilar desde el código fuente
 
 Requiere **Go 1.26.3+** (sin CGO ni dependencias externas en tiempo de ejecución):
 
@@ -73,7 +75,7 @@ O ejecuta Difflo directamente como servidor MCP local por `stdio` para agentes d
 
 ## Características Principales
 
-- **Agrupación Exclusiva de Canales Oficiales (Cero Web Scraping)**: Se conecta estrictamente mediante servidores oficiales Remote HTTP MCP (`OAuth 2.1` con descubrimiento RFC 9728 + DCR + PKCE), herramientas CLI oficiales en entornos aislados por cuenta y APIs oficiales de respaldo de pago por uso. `v0.1.0` incluye adaptadores integrados para **Dreamina (CLI oficial de 即梦)**, **LibTV (Remote HTTP MCP oficial en `mcp.liblib.tv/mcp`)** y **APIs compatibles con OpenAI de pago por uso** (con `bypass_proxy` directo habilitado por defecto para endpoints domésticos); **Kling (可灵)** y **Vidu** están en la hoja de ruta.
+- Difflo usa **solo canales oficiales**. Se conecta a Dreamina mediante su CLI, y a LibTV y [Kling](docs/fixtures/kling/README.md) mediante Remote MCP. También admite API compatibles con OpenAI de pago por uso. La versión china de Kling permite generar contenido. La versión global solo permite iniciar sesión y consultar el saldo. La integración con Vidu está prevista.
 - **Máquina de Estados de Dos Fases y Recuperación ante Caídas en SQLite**: Separa la validación previa reintentable (`preparing`, sin impacto de facturación) de la confirmación del trabajo en origen (`committed`, fijado estrictamente a `(provider, account_id)`). Las instantáneas de trabajos, `SubmitAttempted` y `UpstreamReceipt` se persisten en SQLite (`engine_jobs`); al reiniciar, `Engine.Recover` concilia automáticamente los trabajos en curso en su cuenta original sin cobros duplicados.
 - **Enrutamiento Inteligente Determinista y Consciente de Créditos**: Un planificador puro y sin operaciones de E/S (`internal/router`) clasifica las cuentas en cuatro niveles de cubetas de créditos con caducidad (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) mediante cuatro estrategias integradas:
   - `smart_burn` *(predeterminado)*: Consume primero los créditos diarios gratuitos que expiran en 24h (`daily_free`), luego los créditos mensuales (`monthly_sub`) ordenados por urgencia de consumo (`remaining / hours_until_reset`), después las colas lentas sin costo (`relax_free`) y finalmente el saldo de pago por uso (`payg_cash`).
@@ -105,7 +107,7 @@ flowchart LR
 
     subgraph Channels["Official Upstream Channels"]
         C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
-        C2["Official CLI Sandboxes (Dreamina, Kling, Vidu)"]
+        C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
     end
 
@@ -152,10 +154,10 @@ Todos los subcomandos y opciones están implementados en [`cmd/difflo/main.go`](
 | `difflo init` | `--data-dir <dir>`<br>`--force` | Inicializa `difflo.json` y una clave AES-256 `master.key` (`0600`) en `~/.difflo` (o `--data-dir`). |
 | `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | Inicia el servidor HTTP unificado (REST, SSE, OpenAI, `POST /mcp`) con recuperación de trabajos, liberación de concesiones y sincronización de cuotas en segundo plano. Escuchar en direcciones no-loopback requiere `api_token` o `DIFFLO_API_TOKEN`. |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Ejecuta el servidor MCP JSON-RPC 2.0 sobre `stdio` (`stdin`/`stdout`). |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | Gestiona claves API cifradas en la bóveda (`--value-env` / `--stdin`) e inicio de sesión OAuth 2.1 PKCE de LibTV. |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | Gestiona claves de API cifradas (`--value-env` / `--stdin`) e inicia sesión en LibTV o Kling mediante OAuth. |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Inspecciona la disponibilidad del runtime, adaptadores cargados, origen de la clave maestra y cuentas configuradas. |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | Sincroniza saldos en vivo con proveedores compatibles y muestra una instantánea redactada de cuotas. |
-| `difflo version` | *(ninguna)* | Imprime la versión actual compilada de Difflo (p. ej. `difflo 0.1.0`). |
+| `difflo version` | *(ninguna)* | Muestra la versión instalada. |
 
 ### Configuración del Cliente MCP (`stdio`)
 

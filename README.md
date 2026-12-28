@@ -10,7 +10,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
-[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
+[![Latest release](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/latest)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -22,9 +22,9 @@
 
 ## Quick Start
 
-### Option 1: Download Prebuilt Binary (`v0.1.0`, Zero Dependencies)
+### Option 1 · Download a prebuilt binary
 
-Download the standalone zero-CGO archive for your platform (`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `linux/amd64`, `linux/arm64`) from [GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0), verify with `SHA256SUMS.txt`, and initialize your local workspace:
+Download the archive for your platform from [GitHub Releases](https://github.com/HuangYuChuh/difflo/releases/latest). Choose `darwin/arm64` or `darwin/amd64` for macOS, `windows/amd64` for Windows, or `linux/amd64` or `linux/arm64` for Linux. Verify it with `SHA256SUMS.txt`, extract it and run the following commands on a fresh installation.
 
 ```bash
 ./difflo init
@@ -34,7 +34,9 @@ Download the standalone zero-CGO archive for your platform (`darwin/arm64`, `dar
 
 `difflo init` bootstraps `~/.difflo/difflo.json` and a `0600` AES-256 `master.key` automatically (and auto-discovers `~/.difflo/difflo.json` on subsequent runs).
 
-### Option 2: Build from Source
+For upgrades, stop Difflo and back up the data directory and any separate SQLite database. Replace the executable and keep your configuration. To add Kling, copy the `providers.kling` section from `difflo.example.json` and use the same account ID for sign-in and configuration. The example account is disabled by default.
+
+### Option 2 · Build from source
 
 Requires **Go 1.26.3+** (zero CGO or external runtime dependencies):
 
@@ -65,7 +67,7 @@ Or run Difflo directly as a local `stdio` MCP server for coding and design agent
 
 ## Core Features
 
-- Difflo uses **official channels only**, including Remote MCP servers (OAuth 2.1 with RFC 9728 discovery, DCR and PKCE), CLIs with per-account credentials, and pay-as-you-go APIs. `v0.1.0` includes **Dreamina** (official CLI), **LibTV** (Remote MCP at `mcp.liblib.tv/mcp`) and **OpenAI-compatible paid APIs**, with `bypass_proxy` enabled by default for domestic endpoints. The current source also includes [**Kling**](docs/fixtures/kling/README.md) via official Remote MCP. **Vidu** is planned.
+- Difflo uses **official channels only**. It supports **Dreamina** through its CLI, **LibTV** and [**Kling**](https://github.com/HuangYuChuh/difflo/blob/main/docs/fixtures/kling/README.md) through Remote MCP, and **OpenAI-compatible paid APIs**. Kling supports generation in China. Global accounts support sign-in and balance checks only. **Vidu** is planned.
 - **Two-Phase Anti-Double-Deduction State Machine & SQLite Crash Recovery**: Separates retryable pre-flight validation and reference staging (`preparing`, zero upstream billing impact) from upstream task confirmation (`committed`, strictly pinned to `(provider, account_id)`). Job snapshots, `SubmitAttempted` flags, and `UpstreamReceipt` handles are persisted to SQLite (`engine_jobs`); on restart, `Engine.Recover` automatically reconciles in-flight jobs on their original account without double billing.
 - **Credit-Aware Deterministic Smart Routing**: Pure, zero-I/O route planner (`internal/router`) ranks accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) with four built-in strategies:
   - `smart_burn` *(default)*: Drains expiring `daily_free` credits first, then `monthly_sub` ordered by burn-rate urgency (`remaining / hours_until_reset`), then zero-credit `relax_free` queues, and finally `payg_cash`.
@@ -97,7 +99,7 @@ flowchart LR
 
     subgraph Channels["Official Upstream Channels"]
         C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
-        C2["Official CLI Sandboxes (Dreamina, Vidu)"]
+        C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
     end
 
@@ -144,10 +146,10 @@ All commands and flags implemented in [`cmd/difflo/main.go`](cmd/difflo/main.go)
 | `difflo init` | `--data-dir <dir>`<br>`--force` | Initialize `difflo.json` and a `0600` AES-256 `master.key` under `~/.difflo` (or `--data-dir`). |
 | `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | Start the unified HTTP server (REST, SSE, OpenAI, `POST /mcp`) with background lease reclaim, live quota sync, and crash recovery. Binding a non-loopback `--addr` requires `api_token` or `DIFFLO_API_TOKEN`. |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Run the MCP JSON-RPC 2.0 server over `stdio` (`stdin`/`stdout`). |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | Manage encrypted vault API keys (`--value-env` / `--stdin`) and LibTV OAuth 2.1 PKCE login (`libtv-login`). |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | Manage encrypted API keys (`--value-env` / `--stdin`) and sign in to LibTV or Kling via OAuth. |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Inspect runtime readiness, loaded adapters, vault key source, and account count. |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | Sync live balances from supported providers and output a redacted account quota snapshot. |
-| `difflo version` | *(none)* | Print the current Difflo build version (e.g. `difflo 0.1.0`). |
+| `difflo version` | *(none)* | Print the installed build version. |
 
 ### MCP Client Configuration (`stdio`)
 
@@ -228,7 +230,7 @@ Implemented in [`internal/mcp/tools.go`](internal/mcp/tools.go):
 | `submit_video_job` | Async immediate return | `prompt`, `model` | Enqueues 1–5 minute video jobs and returns `job_id` immediately so 60-second MCP tool timeouts never fire. |
 | `get_media_job` | Instant status lookup | `job_id` | Polls normalized phase, progress percentage, `media_urls`, and structured retryable/non-retryable error details. |
 
-Builds from the current source expose [per-job Kling credit usage](docs/fixtures/kling/README.md#逐笔积分核算状态). The `accounting.status` field distinguishes `official`, `estimated`, and `pending_review`. Pending entries omit `amount`.
+Kling jobs report [per-job credit usage](https://github.com/HuangYuChuh/difflo/blob/main/docs/fixtures/kling/README.md#逐笔积分核算状态) as `official`, `estimated` or `pending_review` in `accounting.status`. Pending entries omit `amount`. After a gateway address change, query the original job again to get the current local media link.
 
 ## Documentation
 

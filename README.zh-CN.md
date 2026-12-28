@@ -6,7 +6,7 @@
 
 > [!NOTE]
 > This translation is maintained by the community. If you find errors, PRs are welcome!
-> Synced with [`README.md`](README.md) (`v0.1.0`).
+> [English documentation](README.md)
 
 <div align="center">
   <img src=".github/assets/difflo-banner.gif" alt="Difflo — AI Image & Video Smart Routing Gateway" width="100%" />
@@ -18,7 +18,7 @@
 
 **One flow for every image and video model.**
 
-[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
+[![Latest release](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/latest)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -30,9 +30,9 @@
 
 ## 快速开始
 
-### 方式一：下载预编译单二进制（`v0.1.0`，零依赖开箱即用）
+### 方式一 · 下载预编译程序
 
-前往 [GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0) 下载对应平台包（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`linux/amd64`、`linux/arm64`），使用 `SHA256SUMS.txt` 校验后初始化并启动：
+前往 [GitHub Releases](https://github.com/HuangYuChuh/difflo/releases/latest) 下载对应平台的压缩包（`darwin/arm64`、`darwin/amd64`、`windows/amd64`、`linux/amd64`、`linux/arm64`）。使用 `SHA256SUMS.txt` 核对文件后解压。首次安装时，运行以下命令初始化并启动服务。
 
 ```bash
 ./difflo init
@@ -42,7 +42,9 @@
 
 `difflo init` 会在 `~/.difflo/` 自动生成 `difflo.json` 与 `0600` 权限的 AES-256 `master.key`，后续命令会自动发现该配置目录。
 
-### 方式二：从源码编译
+升级时请先停止服务，备份数据目录和单独存放的 SQLite 数据库。替换程序并保留原配置。如需接入可灵，请从 `difflo.example.json` 复制 `providers.kling` 配置，登录时使用与配置相同的账号名。示例账号默认关闭。
+
+### 方式二 · 从源码编译
 
 需 **Go 1.26.3+**（零 CGO 与外部运行时依赖）：
 
@@ -73,7 +75,7 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 核心特性
 
-- Difflo **只使用官方渠道**，包括官方 Remote MCP（OAuth 2.1、RFC 9728 自动发现、DCR、PKCE）、按账号隔离凭据的官方 CLI，以及官方按量付费 API。`v0.1.0` 已内置 **Dreamina（即梦官方 CLI）**、**LibTV**（官方 Remote MCP，`mcp.liblib.tv/mcp`）与 **按量付费 OpenAI 兼容 API**，国内端点默认启用直连 `bypass_proxy`。当前源码还通过官方 Remote MCP 接入了[**可灵**](docs/fixtures/kling/README.md)。**Vidu** 仍在规划中。
+- Difflo **只使用官方渠道**。即梦通过官方 CLI 接入，LibTV 和[可灵](docs/fixtures/kling/README.md)通过官方 Remote MCP 接入，另支持按量付费的 OpenAI 兼容 API。可灵中国站支持生成，海外站仅支持登录和查账。Vidu 仍在规划中。
 - **两阶段防双扣异步状态机与 SQLite 崩溃恢复**：严格隔离可跨号重试的预检与素材暂存阶段（`preparing`，零上游扣费风险）与上游任务确认阶段（`committed`，强绑定 `(provider, account_id)`）。任务快照、`SubmitAttempted` 标记与上游回执 `UpstreamReceipt` 同步落盘到 SQLite（`engine_jobs` 表）；网关重启后 `Engine.Recover` 自动对未终态任务发起原号对账恢复，绝不丢单或重复扣费。
 - **额度感知的确定性智能路由**：纯函数、零 I/O 的路由规划器（`internal/router`）在四类衰减周期积分桶（`daily_free`、`monthly_sub`、`relax_free`、`payg_cash`）上内置四种调度策略：
   - `smart_burn` *（默认）*：优先消耗 24 小时过期的 `daily_free` 每日免费额度，其次按烧卡紧迫度（`remaining / hours_until_reset`）消耗 `monthly_sub` 月度订阅积分，随后使用零积分闲时队列 `relax_free`，最后兜底至按量付费 `payg_cash`。
@@ -105,7 +107,7 @@ flowchart LR
 
     subgraph Channels["Official Upstream Channels"]
         C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
-        C2["Official CLI Sandboxes (Dreamina, Kling, Vidu)"]
+        C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
     end
 
@@ -152,10 +154,10 @@ go build -o difflo ./cmd/difflo
 | `difflo init` | `--data-dir <dir>`<br>`--force` | 在 `~/.difflo`（或 `--data-dir`）初始化 `difflo.json` 与 `0600` 权限的 AES-256 `master.key`。 |
 | `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 启动统一 HTTP 网关（REST、SSE、OpenAI、`POST /mcp`），开启后台租约回收、实时额度同步与重启任务恢复。非环回地址监听必须配置 `api_token` 或 `DIFFLO_API_TOKEN`。 |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 通过标准输入输出（`stdio`）运行 JSON-RPC 2.0 MCP Server。 |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | 管理加密凭据库中的 API Key（支持 `--value-env` / `--stdin`）及 LibTV OAuth 2.1 PKCE 登录。 |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | 管理加密的 API 密钥（`--value-env` / `--stdin`），通过 OAuth 登录 LibTV 或可灵。 |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 检查运行时就绪状态、已加载适配器、主密钥来源与账号池数量。 |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | 从支持实时余额的渠道同步额度并输出脱敏后的账号积分快照。 |
-| `difflo version` | *（无）* | 输出当前 Difflo 构建版本号（如 `difflo 0.1.0`）。 |
+| `difflo version` | *（无）* | 显示已安装的程序版本。 |
 
 ### MCP 客户端配置（`stdio` 模式）
 
@@ -236,7 +238,7 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 | `submit_video_job` | 异步立即返回 | `prompt`, `model` | 提交耗时 1–5 分钟的视频生成任务并立即返回 `job_id`，避免触发 MCP 客户端常见的 60 秒工具调用超时。 |
 | `get_media_job` | 即时状态查询 | `job_id` | 轮询指定任务的标准化阶段、进度百分比、`media_urls` 及结构化错误信息。 |
 
-从当前源码构建的 Difflo 支持查询[可灵逐笔积分核算](docs/fixtures/kling/README.md#逐笔积分核算状态)。`accounting.status` 区分官方金额、估算和待核对。待核对时省略 `amount`。
+[可灵逐笔积分核算](docs/fixtures/kling/README.md#逐笔积分核算状态)通过 `accounting.status` 区分官方金额、估算和待核对。待核对时省略 `amount`。网关地址变化后，重新查询原任务即可取得新的本地作品链接。
 
 ## 文档索引
 

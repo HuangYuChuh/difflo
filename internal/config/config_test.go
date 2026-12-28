@@ -355,13 +355,19 @@ func TestLoadRepositoryExampleConfig(t *testing.T) {
 	if cfg.ListenAddr != DefaultListenAddr {
 		t.Fatalf("expected listen_addr=%q, got %q", DefaultListenAddr, cfg.ListenAddr)
 	}
-	for _, prov := range []string{"dreamina", "libtv", "payg"} {
-		if _, ok := cfg.Providers[prov]; !ok {
-			t.Fatalf("expected provider %q in difflo.example.json", prov)
+	providers := []string{"dreamina", "kling", "libtv", "payg"}
+	for _, name := range providers {
+		accounts := cfg.Providers[name].Accounts
+		if len(accounts) != 1 || accounts[0].Enabled {
+			t.Fatalf("difflo.example.json 中的 %s 应仅含一个默认关闭的示例账号", name)
 		}
 	}
-	if len(cfg.ResolvedAccounts()) != 3 {
-		t.Fatalf("expected 3 example accounts in difflo.example.json, got %d", len(cfg.ResolvedAccounts()))
+	if got := len(cfg.ResolvedAccounts()); got != len(providers) {
+		t.Fatalf("示例配置应包含 %d 个账号，实际为 %d 个", len(providers), got)
+	}
+	kling := cfg.Providers["kling"]
+	if kling.Channel != domain.ChannelOfficialMCP || kling.Accounts[0].Region != "cn" {
+		t.Fatal("可灵示例应使用中国站官方 Remote MCP")
 	}
 }
 

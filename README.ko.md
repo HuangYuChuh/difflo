@@ -6,7 +6,7 @@
 
 > [!NOTE]
 > This translation is maintained by the community. If you find errors, PRs are welcome!
-> Synced with [`README.md`](README.md) (`v0.1.0`).
+> [English documentation](README.md)
 
 <div align="center">
   <img src=".github/assets/difflo-banner.gif" alt="Difflo — AI Image & Video Smart Routing Gateway" width="100%" />
@@ -18,7 +18,7 @@
 
 **One flow for every image and video model.**
 
-[![Release v0.1.0](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)
+[![Latest release](https://img.shields.io/github/v/release/HuangYuChuh/difflo?color=blue)](https://github.com/HuangYuChuh/difflo/releases/latest)
 [![Go 1.26+](https://img.shields.io/badge/Go-00ADD8.svg?logo=go&logoColor=white)](go.mod)
 [![MCP Server](https://img.shields.io/badge/MCP-Model_Context_Protocol-purple.svg?logo=plug&label=MCP)](internal/mcp/)
 [![Pure-Go SQLite](https://img.shields.io/badge/SQLite-003B57?style=flat&logo=sqlite&logoColor=white)](internal/ledger/)
@@ -30,9 +30,9 @@
 
 ## 빠른 시작 (Quick Start)
 
-### 방법 1: 사전 빌드 단일 바이너리 다운로드 (`v0.1.0`, 의존성 제로)
+### 방법 1 · 미리 빌드된 실행 파일 다운로드
 
-[GitHub Releases (`v0.1.0`)](https://github.com/HuangYuChuh/difflo/releases/tag/v0.1.0)에서 플랫폼별 Zero-CGO 아카이브(`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `linux/amd64`, `linux/arm64`)를 내려받아 `SHA256SUMS.txt`로 검증한 뒤 초기화 및 실행합니다:
+[GitHub Releases](https://github.com/HuangYuChuh/difflo/releases/latest)에서 사용 중인 플랫폼(`darwin/arm64`, `darwin/amd64`, `windows/amd64`, `linux/amd64`, `linux/arm64`)에 맞는 압축 파일을 다운로드합니다. `SHA256SUMS.txt`로 검증한 뒤 압축을 풉니다. 처음 설치할 때는 다음 명령으로 초기화하고 실행합니다.
 
 ```bash
 ./difflo init
@@ -42,7 +42,9 @@
 
 `difflo init`은 `~/.difflo/difflo.json`과 `0600` 권한의 AES-256 `master.key`를 자동 생성하며 이후 명령에서 자동으로 설정을 탐색합니다.
 
-### 방법 2: 소스에서 직접 빌드
+업그레이드할 때는 Difflo를 중지하고 데이터 디렉터리와 별도로 저장한 SQLite 데이터베이스를 백업하세요. 기존 설정을 유지하고 실행 파일만 교체하세요. Kling을 추가하려면 `difflo.example.json`에서 `providers.kling` 설정을 복사하고 설정과 같은 계정 ID로 로그인하세요. 예시 계정은 기본적으로 비활성화되어 있습니다.
+
+### 방법 2 · 소스에서 직접 빌드
 
 **Go 1.26.3 이상**이 필요합니다(CGO 및 외부 런타임 의존성 없음):
 
@@ -73,7 +75,7 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 핵심 기능
 
-- **공식 채널 전용 계정 풀링 (웹 스크래핑 제로)**: 공식 Remote HTTP MCP 서버(`OAuth 2.1` RFC 9728 자동 탐색 + DCR + PKCE), 계정별로 격리된 자격 증명 샌드박스에서 실행되는 공식 벤더 CLI 바이너리, 그리고 공식 종량제 폴백 API만을 통해 연결합니다. `v0.1.0`에는 **Dreamina(即梦 공식 CLI)**, **LibTV(공식 Remote HTTP MCP: `mcp.liblib.tv/mcp`)**, **종량제 OpenAI 호환 API**(중국 국내 엔드포인트 기본 직결 `bypass_proxy` 지원)가 내장되어 있으며 **Kling(可灵)**과 **Vidu**는 로드맵에 포함되어 있습니다.
+- Difflo는 **공식 채널만** 사용합니다. Dreamina는 공식 CLI로, LibTV와 [Kling](docs/fixtures/kling/README.md)은 공식 Remote MCP로 연결합니다. 사용량에 따라 요금이 부과되는 OpenAI 호환 API도 지원합니다. Kling 중국 버전에서는 콘텐츠를 생성할 수 있습니다. 글로벌 버전에서는 로그인과 잔액 조회만 가능합니다. Vidu는 지원 예정입니다.
 - **이중 차감 방지 2단계 상태 머신 및 SQLite 장애 복구**: 계정 간 재시도가 안전한 사전 검증·스테이징 단계(`preparing`, 과금 영향 없음)와 업스트림 작업 확정 단계(`committed`, `(provider, account_id)`에 고정)를 분리합니다. 작업 스냅샷, `SubmitAttempted` 플래그, `UpstreamReceipt`가 SQLite(`engine_jobs`)에 영구 저장되며, 재시작 시 `Engine.Recover`가 원래 계정에서 자동으로 대사(Reconcile) 복구를 수행해 작업 유실과 이중 과금을 차단합니다.
 - **크레딧 인식 결정론적 스마트 라우팅**: I/O가 전혀 없는 순수 함수 라우터(`internal/router`)가 소멸 주기가 다른 4가지 크레딧 버킷(`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`)에 걸쳐 4가지 내장 라우팅 전략을 제공합니다:
   - `smart_burn` *(기본값)*: 24시간마다 초기화되는 `daily_free` 크레딧을 가장 먼저 소진하고, 이어서 리셋까지 남은 시간 대비 소진 긴급도(`remaining / hours_until_reset`)가 높은 `monthly_sub`, 무과금 오프피크 큐인 `relax_free`, 마지막으로 종량제 `payg_cash` 순으로 라우팅합니다.
@@ -105,7 +107,7 @@ flowchart LR
 
     subgraph Channels["Official Upstream Channels"]
         C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
-        C2["Official CLI Sandboxes (Dreamina, Kling, Vidu)"]
+        C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
     end
 
@@ -152,10 +154,10 @@ go build -o difflo ./cmd/difflo
 | `difflo init` | `--data-dir <dir>`<br>`--force` | `~/.difflo`(또는 `--data-dir`)에 `difflo.json`과 `0600` AES-256 `master.key`를 초기화합니다. |
 | `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 통합 HTTP 서버(REST, SSE, OpenAI, `POST /mcp`)를 시작하며 백그라운드 리스 회수, 실시간 잔액 동기화, 재시작 복구를 수행합니다. 비루프백 `--addr` 바인딩 시 `api_token` 또는 `DIFFLO_API_TOKEN`이 필수입니다. |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | `stdio`(`stdin`/`stdout`)를 통해 MCP JSON-RPC 2.0 서버를 실행합니다. |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` | 암호화 볼트 API 키 관리(`--value-env` / `--stdin`) 및 LibTV OAuth 2.1 PKCE 로그인을 수행합니다. |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | 암호화한 API 키를 관리하고(`--value-env` / `--stdin`) OAuth로 LibTV 또는 Kling에 로그인합니다. |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 런타임 준비 상태, 로드된 어댑터, 마스터 키 출처 및 계정 수를 진단합니다. |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | 실시간 잔액 조회 지원 프로바이더와 동기화하고 마스킹된 쿼터 스냅샷을 출력합니다. |
-| `difflo version` | *(없음)* | 현재 Difflo 빌드 버전(예: `difflo 0.1.0`)을 출력합니다. |
+| `difflo version` | *(없음)* | 설치된 프로그램의 버전을 표시합니다. |
 
 ### MCP 클라이언트 설정 (`stdio`)
 

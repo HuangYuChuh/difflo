@@ -52,12 +52,14 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
+          path: source
 
       - name: Setup Go 1.26
         uses: actions/setup-go@v7
         with:
           go-version: "1.26.x"
           cache: true
+          cache-dependency-path: source/go.sum
 
       - name: Build 5 Zero-CGO Release Archives & SHA256SUMS.txt
         env:
@@ -82,11 +84,12 @@ jobs:
             fi
             BUILD_VERSION="${RELEASE_TAG#v}"
           else
-            BUILD_VERSION="0.1.0-dev+${SHORT_SHA:0:7}"
+            BUILD_VERSION="dev+${SHORT_SHA:0:7}"
           fi
 
-          rm -rf dist build-stage
-          mkdir -p dist
+          # 产物留在源码目录外，避免后续平台的构建被标记为含有未提交改动。
+          SOURCE_SHA="$(git -C source rev-parse HEAD)"
+          mkdir dist build-stage
 
           targets=(
             "linux/amd64"
@@ -109,12 +112,15 @@ jobs:
 
             echo "Building ${GOOS}/${GOARCH} (version=${BUILD_VERSION})..."
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-              go build -trimpath \
+              go build -C source -trimpath \
               -ldflags "-s -w -X main.version=${BUILD_VERSION}" \
-              -o "${STAGE_DIR}/${BIN_NAME}" \
+              -o "${GITHUB_WORKSPACE}/${STAGE_DIR}/${BIN_NAME}" \
               ./cmd/difflo
 
-            cp LICENSE README.md difflo.example.json "$STAGE_DIR/"
+            metadata="$(go version -m "${STAGE_DIR}/${BIN_NAME}")"
+            grep -F "vcs.revision=$SOURCE_SHA" <<< "$metadata"
+            grep -F "vcs.modified=false" <<< "$metadata"
+            cp source/LICENSE source/README.md source/difflo.example.json "$STAGE_DIR/"
 
             if [[ "$GOOS" == "windows" ]]; then
               (cd "$STAGE_DIR" && zip -q -r "../../dist/difflo_${BUILD_VERSION}_${GOOS}_${GOARCH}.zip" .)
@@ -123,7 +129,9 @@ jobs:
             fi
           done
 
-          "build-stage/difflo_${BUILD_VERSION}_linux_amd64/difflo" version
+          reported_version="$("build-stage/difflo_${BUILD_VERSION}_linux_amd64/difflo" version)"
+          echo "$reported_version"
+          [[ "$reported_version" == "difflo $BUILD_VERSION" ]]
 
           (
             cd dist
@@ -133,6 +141,7 @@ jobs:
           ls -lh dist/
 
       - name: Publish GitHub Release
+        working-directory: source
         if: github.ref_type == 'tag' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,9 +163,9 @@ jobs:
           fi
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release upload "$RELEASE_TAG" ../dist/* --clobber
           else
-            gh release create "$RELEASE_TAG" dist/* \
+            gh release create "$RELEASE_TAG" ../dist/* \
               --verify-tag \
               --generate-notes \
               --title "Difflo ${RELEASE_TAG}"
