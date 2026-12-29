@@ -274,12 +274,12 @@ func TestGenerationRequiresExplicitChinaScope(t *testing.T) {
 	if hasScopes(ReadScopes, c.scopes) || !hasScopes("generation.create account.credit.read generation.read", c.scopes) {
 		t.Fatal("生成权限与只读授权混淆")
 	}
-	for _, name := range []string{"file_upload", "query_tasks", "image_to_image", "image_to_video"} {
+	for _, name := range []string{"file_upload", "query_tasks", "image_to_image", "image_to_video", finalTool, "text_to_audio"} {
 		if !c.mcp.IsAllowedTool(name) {
 			t.Fatal("缺少工具", name)
 		}
 	}
-	for _, name := range []string{"logout", "feedback", "element_delete", "draft_to_final_video"} {
+	for _, name := range []string{"logout", "feedback", "element_delete", "audio_edit", "voice_create"} {
 		if c.mcp.IsAllowedTool(name) {
 			t.Fatal("不应允许调用", name)
 		}

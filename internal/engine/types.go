@@ -251,7 +251,16 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	default:
 		return domain.JobSpec{}, fmt.Errorf("%w: unsupported media kind %q", ErrInvalidJobSpec, spec.Kind)
 	}
-	if strings.TrimSpace(spec.Prompt) == "" {
+	if d := spec.Draft; d != nil {
+		if d.JobID == "" || d.TraceID == "" || d.AccountID == "" || spec.IdempotencyKey != d.FinalKey() ||
+			spec.Kind != domain.MediaVideo || spec.Model == "" || spec.Prompt != "" ||
+			len(spec.Extra) != 0 || len(spec.ReferenceIDs) != 0 || spec.Resolution != "" ||
+			spec.DurationSec != 0 || spec.AspectRatio != "" || spec.AllowRelax {
+			return domain.JobSpec{}, fmt.Errorf("%w: invalid draft finalization", ErrInvalidJobSpec)
+		}
+	} else if strings.HasPrefix(strings.TrimSpace(spec.IdempotencyKey), domain.FinalKeyPrefix) {
+		return domain.JobSpec{}, fmt.Errorf("%w: reserved finalization key", ErrInvalidJobSpec)
+	} else if strings.TrimSpace(spec.Prompt) == "" {
 		return domain.JobSpec{}, fmt.Errorf("%w: prompt must not be empty", ErrInvalidJobSpec)
 	}
 	if spec.DurationSec < 0 {
@@ -259,6 +268,7 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	}
 
 	cloned := spec
+	cloned.Draft = spec.Draft.Clone()
 	cloned.ReferenceIDs = slices.Clone(spec.ReferenceIDs)
 	cloned.Extra = maps.Clone(spec.Extra)
 	return cloned, nil
@@ -266,6 +276,7 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 
 func cloneJob(src Job) Job {
 	dst := src
+	dst.Spec.Draft = src.Spec.Draft.Clone()
 	dst.Spec.ReferenceIDs = slices.Clone(src.Spec.ReferenceIDs)
 	dst.Spec.Extra = maps.Clone(src.Spec.Extra)
 	if src.Receipt != nil {

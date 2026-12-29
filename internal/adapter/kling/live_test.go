@@ -149,3 +149,33 @@ func TestLiveKlingAudioPrepare(t *testing.T) {
 	}
 	t.Log("音频参数已核验，未调用生成工具")
 }
+
+// 只读取官方声明，确认草稿规格与成片参数，没有可升级草稿也无需创建任务。
+func TestLiveKlingDraftContract(t *testing.T) {
+	c, _, account := existingKlingLogin(t)
+	b, err := c.access(t.Context(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := b.remote.CallTool(t.Context(), account, b.AccessToken, "who_am_i", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id identity
+	if err := json.Unmarshal(raw, &id); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.requireTool(t.Context(), account, finalTool, id.Models); err != nil {
+		t.Fatal(err)
+	}
+	if !id.Models.supportsFinal() {
+		t.Fatal("草稿转成片的接口声明已变化")
+	}
+	_, err = id.Models.PlanTool("text_to_video", domain.JobSpec{
+		Kind: domain.MediaVideo, Model: PreviewModel, Resolution: "480p", DurationSec: 5, Prompt: "日出",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("已核对草稿视频参数和成片所需的 source_work 参数，未提交")
+}

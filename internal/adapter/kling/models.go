@@ -14,6 +14,11 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
+const (
+	PreviewModel = "kling-video-v4_5_preview"
+	finalTool    = "draft_to_final_video"
+)
+
 type ModelCatalog map[string]struct {
 	Default string      `json:"defaultModel"`
 	Models  []ModelSpec `json:"models"`

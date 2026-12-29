@@ -14,12 +14,15 @@ import (
 )
 
 type work struct {
-	Status        string `json:"status"`
-	ContentType   string `json:"contentType"`
-	URL           string `json:"url"`
-	WatermarkFree string `json:"urlWithoutWatermark"`
-	AudioMP3      string `json:"audio_mp3"`
-	AudioWAV      string `json:"audio_wav"`
+	CanUpscaleFinal bool        `json:"canUpscaleFinal"`
+	SampleInfo      *sampleInfo `json:"sampleInfo"`
+	WorkRef         string      `json:"workRef"`
+	Status          string      `json:"status"`
+	ContentType     string      `json:"contentType"`
+	URL             string      `json:"url"`
+	WatermarkFree   string      `json:"urlWithoutWatermark"`
+	AudioMP3        string      `json:"audio_mp3"`
+	AudioWAV        string      `json:"audio_wav"`
 }
 
 type queryResponse struct {
@@ -142,6 +145,15 @@ func (c accountClient) query(ctx context.Context, account, binding string, args 
 	if binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, ErrJournalAffinity
 	}
+	r, err := b.queryTask(ctx, account, args)
+	if err != nil {
+		return empty, err
+	}
+	return c.status(r, cost)
+}
+
+func (b authorization) queryTask(ctx context.Context, account string, args map[string]any) (queryResponse, error) {
+	var empty queryResponse
 	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "query_tasks", args)
 	if err != nil {
 		var h *mcpclient.HTTPError
@@ -155,7 +167,7 @@ func (c accountClient) query(ctx context.Context, account, binding string, args 
 		(r.GenerationID != "" && r.GenerationID != args["generationId"]) || (r.LegacyID != "" && r.LegacyID != args["generationId"]) {
 		return empty, errors.New("kling: invalid query_tasks response or mismatched generation ID")
 	}
-	return c.status(r, cost)
+	return r, nil
 }
 
 func (c accountClient) status(r queryResponse, cost *float64) (adapter.UpstreamStatus, error) {

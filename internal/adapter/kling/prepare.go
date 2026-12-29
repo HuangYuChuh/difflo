@@ -104,7 +104,12 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		return empty, err
 	}
 	tool, spec := selectTool(spec, refs)
-	if kind, ok := generationKinds[tool]; !ok || kind != spec.Kind {
+	if d := spec.Draft; d != nil {
+		if account != d.AccountID || spec.Kind != domain.MediaVideo || len(spec.Extra) != 0 {
+			return empty, ErrJournalAffinity
+		}
+		tool = finalTool
+	} else if kind, ok := generationKinds[tool]; !ok || kind != spec.Kind {
 		return empty, fmt.Errorf("%w: unknown kling_tool", adapter.ErrCandidateIneligible)
 	}
 	trace, err := uuid.NewV7()
@@ -119,7 +124,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		return empty, fmt.Errorf("%w: reload newly linked account before generation", adapter.ErrCandidateIneligible)
 	}
 	discovery := map[string]any{"taskTraceId": trace.String()}
-	if spec.Kind != domain.MediaAudio {
+	if spec.Kind != domain.MediaAudio && spec.Draft == nil {
 		discovery["tools"] = []string{tool}
 	}
 	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i", discovery)
@@ -131,12 +136,17 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		strconv.FormatInt(id.User.ID, 10) != b.Subject.Expose() || id.Models == nil {
 		return empty, errors.New("kling: invalid model catalog or changed account")
 	}
-	if spec.Kind == domain.MediaAudio {
+	if spec.Kind == domain.MediaAudio || spec.Draft != nil || spec.Model == PreviewModel {
 		if err := b.requireTool(ctx, account, tool, id.Models); err != nil {
 			return empty, err
 		}
 	}
-	plan, err := id.Models.PlanTool(tool, spec, refs)
+	var plan ToolPlan
+	if spec.Draft != nil {
+		plan, err = p.draftPlan(ctx, c, b, spec, id.Models)
+	} else {
+		plan, err = id.Models.PlanTool(tool, spec, refs)
+	}
 	if err != nil {
 		return empty, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
 	}

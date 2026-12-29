@@ -103,6 +103,8 @@ type AccountState struct {
 
 // JobSpec 描述上游提交的一次标准化媒体生成请求。
 type JobSpec struct {
+	// Draft 仅由已确认的成片操作从本地回执构造。作品授权引用不进任务库。
+	Draft          *DraftSource      `json:"draft,omitempty"`
 	IdempotencyKey string            `json:"idempotency_key"`
 	Kind           MediaKind         `json:"kind"`
 	Model          string            `json:"model"`
@@ -114,6 +116,27 @@ type JobSpec struct {
 	RouteMode      RouteMode         `json:"route_mode"`
 	AllowRelax     bool              `json:"allow_relax"`
 	Extra          map[string]string `json:"extra,omitempty"`
+}
+
+type DraftSource struct {
+	JobID     string `json:"job_id"`
+	AccountID string `json:"account_id"`
+	TraceID   string `json:"trace_id"`
+}
+
+func (d *DraftSource) Clone() *DraftSource {
+	if d == nil {
+		return nil
+	}
+	value := *d
+	return &value
+}
+
+const FinalKeyPrefix = "difflo:final:"
+
+// 同一个草稿确认多次只对应一个成片任务。
+func (d DraftSource) FinalKey() string {
+	return FinalKeyPrefix + d.JobID
 }
 
 // CreditAccountingStatus 标识单笔任务的积分核算状态。

@@ -34,8 +34,8 @@ func (r Region) ValidResultURL(raw string) bool {
 
 func (w work) resultURL(r Region, preferWatermarkFree bool) (string, bool) {
 	switch w.ContentType {
-	case "audio", "audio_mp3", "audio_wav":
-		for _, raw := range []string{w.AudioMP3, w.AudioWAV, w.URL} {
+	case "audio":
+		for _, raw := range []string{w.AudioMP3, w.AudioWAV} {
 			if r.ValidResultURL(raw) {
 				return raw, true
 			}

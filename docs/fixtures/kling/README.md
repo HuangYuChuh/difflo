@@ -156,6 +156,21 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 充足余额并不保证单次任务所需积分。只有可灵明确返回 `TASK.PointNotEnough` 且没有受理或扣费信号时，网关才允许尝试下一个账号。该拒绝条件取自官方客户端的错误约定，尚未用真实扣费请求验证。
 
+## Kling 4.5 Preview 草稿转成片
+
+通过 `POST /v1/media/jobs` 或 MCP `submit_video_job` 提交一条 `kling-video-v4_5_preview` 视频。明确指定 `resolution` 为 `480p` 以申请草稿。省略分辨率时可灵可能默认生成 1080p。用本地任务编号查询并预览作品。
+
+草稿和成片是两次独立计费的生成。查询、下载和恢复草稿都不会生成成片。只有确认愿意支付成片费用后，才调用下列接口之一。
+
+| 接口 | 参数 |
+| --- | --- |
+| REST `POST /v1/media/jobs/{job_id}/finalize` | 请求体 `{"confirm":true}`，路径使用本地草稿任务编号 |
+| MCP `finalize_video_job` | `{"job_id":"本地草稿任务编号","confirm":true}` |
+
+仅接受当前网关中已完成、只有一件作品的文生或图生草稿。Difflo 核对提交日志和原账号身份，再查询可灵的当前作品。只有明确标记为草稿、未过期、允许升级且有最新作品引用时，才按原账号检查积分并申请 1080p 成片。需要可灵会员及相应权限。
+
+成片接口返回新的本地任务编号。重复确认返回同一成片任务，两个接口共用去重记录。请通过成片编号查询其进度和单笔费用。程序仅在准备时使用最新 `workRef` 生成 `source_work`，不接受外部传入的作品引用、提示词或素材。
+
 ## 文生音频
 
 先执行 `difflo auth kling-login --account studio --check`。需要 `can_generate=true`、`generation_tools` 包含 `text_to_audio`，且 `available_models.text_to_audio.models` 包含所选模型。可灵按账号开放音频。Difflo 每次准备任务时重新查询工具和模型。没有权限时不会上传文件或发送生成请求。路由报价只检查本地配置与余额。
@@ -200,6 +215,7 @@ go test -count=1 -tags klinglive -run '^TestLiveKling(BrowserHandshake|BrowserDi
 
 ```sh
 go test -count=1 -tags klinglive -run '^TestLiveKlingReadOnly$' ./internal/adapter/kling
+go test -count=1 -tags klinglive -run '^TestLiveKling(AudioPrepare|DraftContract)$' ./internal/adapter/kling
 ```
 
 设置 `DIFFLO_KLING_REQUEST_KEY` 为已完成任务的幂等键后，可以只查原任务并下载验证。若提交日志使用自定义路径，另设 `DIFFLO_KLING_JOURNAL` 为数据库绝对路径。

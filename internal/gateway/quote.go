@@ -136,6 +136,10 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		return domain.JobSpec{}, false
 	}
 	model := strings.TrimSpace(req.Model)
+	if _, direct := req.Extra["source_work"]; direct || req.Extra["kling_tool"] == "draft_to_final_video" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "confirm a local draft via /v1/media/jobs/{job_id}/finalize")
+		return domain.JobSpec{}, false
+	}
 	if model == "" {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "model is required")
 		return domain.JobSpec{}, false

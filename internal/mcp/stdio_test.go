@@ -91,7 +91,7 @@ func TestStdioLifecycleInitializeToolsAndProgress(t *testing.T) {
 	if err := json.Unmarshal([]byte(readLine()), &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	wantTools := []string{ToolGenerateImage, ToolSubmitVideoJob, ToolSubmitAudioJob, ToolGetMediaJob}
+	wantTools := []string{ToolGenerateImage, ToolSubmitVideoJob, ToolSubmitAudioJob, ToolFinalizeVideoJob, ToolGetMediaJob}
 	if len(listResp.Result.Tools) != len(wantTools) {
 		t.Fatalf("expected %d tools, got %d", len(wantTools), len(listResp.Result.Tools))
 	}

@@ -132,6 +132,7 @@ func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes strin
 		read["query_tasks"] = struct{}{}
 		allowed = maps.Clone(read)
 		allowed["file_upload"] = struct{}{}
+		allowed[finalTool] = struct{}{}
 		for tool := range generationKinds {
 			allowed[tool] = struct{}{}
 		}

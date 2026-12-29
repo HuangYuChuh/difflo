@@ -120,6 +120,7 @@ func coreToolDefinitions() []ToolDefinition {
 			},
 		},
 		audioDefinition(routeModeSchema),
+		finalizeDefinition(),
 		{
 			Name:        ToolGetMediaJob,
 			Description: "Query the status, progress, media URLs and error of an image, video or audio job.",
@@ -312,6 +313,8 @@ func (s *Server) executeToolCall(ctx context.Context, params CallToolParams, emi
 		return s.callSubmitVideoJob(ctx, params)
 	case ToolSubmitAudioJob:
 		return s.callSubmitAudioJob(ctx, params)
+	case ToolFinalizeVideoJob:
+		return s.callFinalizeVideoJob(ctx, params)
 	case ToolGetMediaJob:
 		return s.callGetMediaJob(ctx, params)
 	default:
