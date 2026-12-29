@@ -346,6 +346,13 @@ func (e *Engine) pollTimeoutFor(kind domain.MediaKind) time.Duration {
 	return e.cfg.PollTimeout
 }
 
+func (e *Engine) pollIntervalFor(adp adapter.ProviderAdapter, kind domain.MediaKind) time.Duration {
+	if policy, ok := adp.(adapter.PollPolicy); ok {
+		return max(policy.MinPollInterval(kind), e.cfg.PollInterval)
+	}
+	return e.cfg.PollInterval
+}
+
 func (e *Engine) pollLoop(
 	jobCtx context.Context,
 	entry *jobEntry,
@@ -355,7 +362,9 @@ func (e *Engine) pollLoop(
 	receipt adapter.UpstreamReceipt,
 	settler *reservationSettler,
 ) (keepReservation bool) {
-	pollWindowCtx, pollWindowCancel := context.WithTimeout(jobCtx, e.pollTimeoutFor(entry.specSnapshot().Kind))
+	kind := entry.specSnapshot().Kind
+	interval := e.pollIntervalFor(adp, kind)
+	pollWindowCtx, pollWindowCancel := context.WithTimeout(jobCtx, e.pollTimeoutFor(kind))
 	defer pollWindowCancel()
 
 	for {
@@ -407,7 +416,7 @@ func (e *Engine) pollLoop(
 			_ = e.persistJob(entry)
 		}
 
-		timer := time.NewTimer(e.cfg.PollInterval)
+		timer := time.NewTimer(interval)
 		select {
 		case <-jobCtx.Done():
 			timer.Stop()

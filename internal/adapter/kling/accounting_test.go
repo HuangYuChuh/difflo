@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -184,7 +185,7 @@ func TestAccountingPendingReviewReasons(t *testing.T) {
 		before := 100.0
 		key := rand.Text()
 		s := claimWithBalanceForTest(t, j, "studio", "bind-conflict", key, &before)
-		if err := s.markSubmitted(ctx, rand.Text(), nil, true); err != nil {
+		if err := s.markSubmitted(ctx, rand.Text(), nil, true, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		acc, err := j.RecordBalanceAfter(ctx, RegionCN, "studio", s.TaskTraceID().String(), 99)

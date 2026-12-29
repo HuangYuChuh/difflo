@@ -118,6 +118,40 @@ func (c recoveryCase) pending(t *testing.T, e *Engine) Job {
 	return j
 }
 
+func TestKlingPollSchedule(t *testing.T) {
+	c := journalCase(t)
+	e := c.engine()
+	defer e.Close(t.Context())
+	for kind, minimum := range map[domain.MediaKind]time.Duration{
+		domain.MediaVideo: 15 * time.Second,
+		domain.MediaAudio: 5 * time.Second,
+		domain.MediaImage: 5 * time.Second,
+	} {
+		if got := e.pollIntervalFor(c.p, kind); got != minimum {
+			t.Fatalf("%s 查询间隔 %v，应为 %v", kind, got, minimum)
+		}
+	}
+	e.cfg.PollInterval = time.Minute
+	if got := e.pollIntervalFor(c.p, domain.MediaAudio); got != time.Minute {
+		t.Fatal("用户配置更长间隔时不得提高查询频率")
+	}
+}
+
+func TestCancelKlingRecoveryBeforeFirstQuery(t *testing.T) {
+	c := journalCase(t)
+	e := c.engine()
+	defer e.Close(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	checkRecovery(t, e.Recover(ctx))
+	checkRecovery(t, e.Cancel(ctx, c.job.ID))
+	j, err := e.Get(c.job.ID)
+	checkRecovery(t, err)
+	if j.Phase != domain.PhaseCanceled || j.Receipt == nil || j.Receipt.CreditCost != 24 || !j.Receipt.CreditCostKnown {
+		t.Fatal("等待首次查询时取消应立即终止并保留原回执和费用")
+	}
+}
+
 func TestReceiptWithoutLoginWaitsForAuthorization(t *testing.T) {
 	ctx := t.Context()
 	c := journalCase(t)

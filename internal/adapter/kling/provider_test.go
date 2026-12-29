@@ -1,14 +1,36 @@
 package kling
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
+
+func TestFirstQueryHonorsSubmissionTimeAndCancellation(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []domain.MediaKind{domain.MediaImage, domain.MediaVideo, domain.MediaAudio} {
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		r := adapter.UpstreamReceipt{MediaKind: kind, SubmittedAt: time.Now()}
+		err := waitFirstPoll(ctx, r)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("新任务要等待，取消请求应立即退出", kind, err)
+		}
+		r.SubmittedAt = r.SubmittedAt.Add(-minPollInterval(kind))
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		err = waitFirstPoll(ctx, r)
+		cancel()
+		if err != nil {
+			t.Fatal("查询历史任务不应重复等待", kind, err)
+		}
+	}
+}
 
 func TestKlingMediaOriginIsExact(t *testing.T) {
 	t.Parallel()

@@ -234,10 +234,10 @@ func (s *Submission) MarkUncertain(ctx context.Context) error {
 
 // 允许同一次提交迟到的回执解除不确定态。nil 表示费用未知，零表示确认免费。
 func (s *Submission) MarkSubmitted(ctx context.Context, generationID string, credits *float64) error {
-	return s.markSubmitted(ctx, generationID, credits, false)
+	return s.markSubmitted(ctx, generationID, credits, false, time.Now())
 }
 
-func (s *Submission) markSubmitted(ctx context.Context, generationID string, credits *float64, conflict bool) error {
+func (s *Submission) markSubmitted(ctx context.Context, generationID string, credits *float64, conflict bool, submittedAt time.Time) error {
 	if strings.TrimSpace(generationID) == "" || strings.TrimSpace(generationID) != generationID {
 		return errors.New("kling: invalid generation ID")
 	}
@@ -247,7 +247,7 @@ func (s *Submission) markSubmitted(ctx context.Context, generationID string, cre
 	return s.transition(ctx, conflict, `
 		UPDATE kling_submit_journal SET state='submitted', generation_id=?, credits=?, updated_ms=?
 		WHERE idem_hash=? AND trace_id=? AND state IN ('in_flight','uncertain_locked')`,
-		generationID, credits, time.Now().UnixMilli())
+		generationID, credits, submittedAt.UnixMilli())
 }
 
 // 上游明确拒绝建单时才允许释放，过期写入者无法删除后续尝试。

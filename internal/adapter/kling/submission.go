@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
@@ -180,13 +181,13 @@ func (s *Submission) finish(ctx context.Context, r submitResponse, parseErr erro
 	cost, costErr := r.cost()
 	conflict := costErr != nil || (cost == nil && parseErr != nil)
 	receipt := adapter.UpstreamReceipt{
-		MediaKind: outputKind(s.tool),
-		Provider:  ProviderName, AccountID: s.account, TaskTraceID: s.trace.String(),
+		MediaKind: outputKind(s.tool), SubmittedAt: time.Now().UTC().Truncate(time.Millisecond),
+		Provider: ProviderName, AccountID: s.account, TaskTraceID: s.trace.String(),
 		UpstreamJobID: string(s.region) + ":" + id, BindingID: s.binding,
 	}
 	if cost != nil {
 		receipt.CreditCost = *cost
 		receipt.CreditCostKnown = true
 	}
-	return receipt, errors.Join(s.markSubmitted(ctx, id, cost, conflict), costErr, parseErr)
+	return receipt, errors.Join(s.markSubmitted(ctx, id, cost, conflict, receipt.SubmittedAt), costErr, parseErr)
 }

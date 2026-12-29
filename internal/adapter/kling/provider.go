@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -77,6 +78,18 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 func (p *Provider) Name() string                { return ProviderName }
 func (p *Provider) Channel() domain.ChannelKind { return domain.ChannelOfficialMCP }
 func (p *Provider) Close() error                { return p.journal.Close() }
+
+// 可灵官方要求视频在提交后和两次查询之间至少等待 15 秒。
+func (*Provider) MinPollInterval(kind domain.MediaKind) time.Duration {
+	return minPollInterval(kind)
+}
+
+func minPollInterval(kind domain.MediaKind) time.Duration {
+	if kind == domain.MediaVideo {
+		return 15 * time.Second
+	}
+	return 5 * time.Second
+}
 
 // BindingID 在同一区域内按真实身份合并账号。无授权的名称不参与身份合并。
 func (p *Provider) BindingID(account string) string {

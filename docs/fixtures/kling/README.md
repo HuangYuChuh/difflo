@@ -70,6 +70,8 @@ difflo auth kling-login --region global --account studio-global --check-task-std
 
 核验不下载作品，不改变可信域名清单。任务编号、作品引用和签名地址不会写入报告。
 
+网关按[可灵官方查询频率](https://github.com/klingai-dev/chatgpt-plugin/blob/8c11b86ba48d6af0fac26ed951fcffb6ff47da24/plugins/Kling%20AI/skills/kling-ai/references/tool-workflows.md)自动查回已提交的任务。图片和音频至少间隔 5 秒，视频至少间隔 15 秒。首次查询从收到回执时计时。重启后沿用原提交时间。
+
 ### 分步登录和账号绑定
 
 分步登录时，先运行 `difflo auth kling-login --account studio`，打开返回的 `authorize_url`。在官网按上述步骤授权并打开 Difflo，浏览器会跳转到 `http://127.0.0.1:3427/oauth/callback`。分步模式不启动本机监听器，浏览器可能显示连接失败。保留完整回调网址，在同一数据目录下运行 `difflo auth kling-login --account studio --callback-stdin`，通过标准输入传入该网址。回调含一次性授权码，请勿写入命令行参数或日志。

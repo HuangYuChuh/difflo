@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -72,8 +73,8 @@ func (p *Provider) RestoreReceipt(ctx context.Context, account, key string, save
 
 func (record JournalRecord) receipt(region Region, account string, saved *adapter.UpstreamReceipt) (adapter.UpstreamReceipt, error) {
 	r := adapter.UpstreamReceipt{
-		MediaKind: outputKind(record.ToolName),
-		Provider:  ProviderName, AccountID: account, BindingID: record.BindingID,
+		MediaKind: outputKind(record.ToolName), SubmittedAt: record.UpdatedAt,
+		Provider: ProviderName, AccountID: account, BindingID: record.BindingID,
 		UpstreamJobID: string(region) + ":" + record.GenerationID, TaskTraceID: record.TaskTraceID.String(),
 	}
 	if record.Credits != nil {
@@ -144,6 +145,9 @@ func (c accountClient) query(ctx context.Context, receipt adapter.UpstreamReceip
 	if binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, ErrJournalAffinity
 	}
+	if err := waitFirstPoll(ctx, receipt); err != nil {
+		return empty, err
+	}
 	r, err := b.queryTask(ctx, account, args)
 	if err != nil {
 		return empty, err
@@ -167,6 +171,22 @@ func (b authorization) queryTask(ctx context.Context, account string, args map[s
 		return empty, errors.New("kling: invalid query_tasks response or mismatched generation ID")
 	}
 	return r, nil
+}
+
+// 先核验原账号，再按回执时间等待。恢复历史任务不会重置等待时间。
+func waitFirstPoll(ctx context.Context, r adapter.UpstreamReceipt) error {
+	delay := time.Until(r.SubmittedAt.Add(minPollInterval(r.MediaKind)))
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func taskPhase(status string) (domain.JobPhase, error) {
