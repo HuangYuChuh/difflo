@@ -27,6 +27,7 @@ type klingPage struct {
 	status                     int
 	redirect                   string
 	Title, Detail, Application string
+	Region                     kling.Region
 	Nonce                      string
 	Start                      bool
 	Report                     *kling.Report
@@ -48,6 +49,7 @@ type klingBrowser struct {
 	sent     chan struct{}
 	received chan struct{}
 	outcome  string
+	verified bool
 
 	loaded              bool
 	authorizeURL, state string
@@ -98,6 +100,7 @@ func (b *klingBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 同源表单必须发送 Origin，离开本机时仍不传 Referer。
 		h.Set("Referrer-Policy", "same-origin")
 	}
+	page.Region = b.client.Region()
 	page.Nonce = rand.Text()
 	h.Set("Content-Security-Policy", h.Get("Content-Security-Policy")+"; connect-src 'self'; script-src 'nonce-"+page.Nonce+"'")
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -192,7 +195,8 @@ func (b *klingBrowser) run(ctx context.Context, ln net.Listener, open bool) (_ k
 				return kling.Report{}, err
 			}
 			if page.Report != nil {
-				b.outcome = "账号已连接，授权已加密保存并读回。可用积分和模型清单见终端。"
+				b.verified = true
+				b.outcome = "授权已保存。Difflo 已在本机读回凭据并核实账号、积分和模型。"
 				return *page.Report, nil
 			}
 		case err := <-serveErr:
@@ -398,7 +402,7 @@ func (b *klingBrowser) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
-	if !send("ready", "已连接本机") {
+	if !send("ready", "本机正在等待授权。") {
 		return
 	}
 	b.progress.Print("[progress_opened] 本机进度页已连接")
@@ -409,11 +413,15 @@ func (b *klingBrowser) stream(w http.ResponseWriter, r *http.Request) {
 			b.progress.Print("[progress_closed] 本机进度页已断开")
 			return
 		case <-b.stopped:
-			send("finished", b.outcome)
+			if b.verified {
+				send("verified", b.outcome)
+			} else {
+				send("finished", b.outcome)
+			}
 			return
 		case <-sent:
 			sent = nil
-			message := "正在等待可灵回调，有效至 " + b.expiresAt.Local().Format("15:04:05") + "。"
+			message := "本机尚未收到授权。请在官网登录并返回 Difflo，有效至 " + b.expiresAt.Local().Format("15:04:05") + "。"
 			if !send("waiting", message) {
 				return
 			}

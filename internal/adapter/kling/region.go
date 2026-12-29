@@ -42,6 +42,8 @@ type Client struct {
 	uploadHTTP *http.Client
 }
 
+func (c *Client) Region() Region { return c.region }
+
 // 元数据发现会请求返回的 issuer，在发出请求前也要校验区域。
 type regionalTransport struct {
 	origin string
