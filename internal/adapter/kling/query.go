@@ -72,7 +72,8 @@ func (p *Provider) RestoreReceipt(ctx context.Context, account, key string, save
 
 func (record JournalRecord) receipt(region Region, account string, saved *adapter.UpstreamReceipt) (adapter.UpstreamReceipt, error) {
 	r := adapter.UpstreamReceipt{
-		Provider: ProviderName, AccountID: account, BindingID: record.BindingID,
+		MediaKind: outputKind(record.ToolName),
+		Provider:  ProviderName, AccountID: account, BindingID: record.BindingID,
 		UpstreamJobID: string(region) + ":" + record.GenerationID, TaskTraceID: record.TaskTraceID.String(),
 	}
 	if record.Credits != nil {
@@ -81,6 +82,7 @@ func (record JournalRecord) receipt(region Region, account string, saved *adapte
 	}
 	if saved != nil {
 		if saved.UpstreamJobID != r.UpstreamJobID ||
+			(saved.MediaKind != "" && saved.MediaKind != r.MediaKind) ||
 			(saved.TaskTraceID != "" && saved.TaskTraceID != r.TaskTraceID) ||
 			(saved.BindingID != "" && saved.BindingID != r.BindingID) {
 			return adapter.UpstreamReceipt{}, ErrJournalAffinity
@@ -108,11 +110,7 @@ func (p *Provider) Poll(ctx context.Context, r adapter.UpstreamReceipt) (adapter
 	if r.TaskTraceID != "" {
 		args["taskTraceId"] = r.TaskTraceID
 	}
-	var cost *float64
-	if r.CreditCostKnown {
-		cost = &r.CreditCost
-	}
-	status, err := c.query(ctx, r.AccountID, r.BindingID, args, cost)
+	status, err := c.query(ctx, r, args)
 	if err != nil {
 		return adapter.UpstreamStatus{}, err
 	}
@@ -130,8 +128,9 @@ func (p *Provider) Poll(ctx context.Context, r adapter.UpstreamReceipt) (adapter
 	return status, nil
 }
 
-func (c accountClient) query(ctx context.Context, account, binding string, args map[string]any, cost *float64) (adapter.UpstreamStatus, error) {
+func (c accountClient) query(ctx context.Context, receipt adapter.UpstreamReceipt, args map[string]any) (adapter.UpstreamStatus, error) {
 	var empty adapter.UpstreamStatus
+	account, binding := receipt.AccountID, receipt.BindingID
 	if c.binding != "" && binding != c.binding {
 		return empty, ErrJournalAffinity
 	}
@@ -149,7 +148,7 @@ func (c accountClient) query(ctx context.Context, account, binding string, args 
 	if err != nil {
 		return empty, err
 	}
-	return c.status(r, cost)
+	return c.status(r, receipt)
 }
 
 func (b authorization) queryTask(ctx context.Context, account string, args map[string]any) (queryResponse, error) {
@@ -187,22 +186,30 @@ func taskPhase(status string) (domain.JobPhase, error) {
 	}
 }
 
-func (c accountClient) status(r queryResponse, cost *float64) (adapter.UpstreamStatus, error) {
+func (c accountClient) status(r queryResponse, receipt adapter.UpstreamReceipt) (adapter.UpstreamStatus, error) {
 	var status adapter.UpstreamStatus
 	phase, err := taskPhase(r.Status)
 	if err != nil {
 		return status, err
 	}
 	status.Phase = phase
-	if cost != nil {
+	if receipt.CreditCostKnown {
 		status.CreditCostKnown = true
-		status.CreditCost = *cost
+		status.CreditCost = receipt.CreditCost
 	}
 	switch phase {
 	case domain.PhaseSucceeded:
+		if receipt.MediaKind == domain.MediaAudio && len(r.Works) != 1 {
+			return adapter.UpstreamStatus{}, errors.New("kling: expected one mixed audio work")
+		}
 		for _, item := range r.Works {
 			if strings.EqualFold(r.Status, "partial_completed") && strings.EqualFold(item.Status, "failed") {
 				continue
+			}
+			// 旧回执可能缺少媒体类型，旧版只支持图片和视频。
+			kind := domain.MediaKind(item.ContentType)
+			if (receipt.MediaKind != "" || kind == domain.MediaAudio) && kind != receipt.MediaKind {
+				return adapter.UpstreamStatus{}, errors.New("kling: work type does not match submitted task")
 			}
 			raw, valid := item.resultURL(c.region, c.watermarkFree)
 			if !valid {

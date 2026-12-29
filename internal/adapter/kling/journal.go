@@ -51,6 +51,7 @@ type JournalRecord struct {
 // 仅首次写入者持有修改权。按幂等键跨账号去重，重启后通过原账号查询。
 type Submission struct {
 	journal *SubmitJournal
+	tool    string
 	region  Region
 	account string
 	binding string
@@ -194,7 +195,7 @@ func (j *SubmitJournal) claimWithBalance(ctx context.Context, region Region, acc
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account, binding: binding}, nil
+	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account, binding: binding, tool: tool}, nil
 }
 
 func (s *Submission) transition(ctx context.Context, conflict bool, query string, args ...any) error {

@@ -34,8 +34,9 @@ type UpstreamReceipt struct {
 	Provider      string
 	AccountID     string
 	UpstreamJobID string
-	BindingID     string `json:"binding_id,omitempty"`
-	TaskTraceID   string `json:"task_trace_id,omitempty"`
+	MediaKind     domain.MediaKind `json:"media_kind,omitempty"`
+	BindingID     string           `json:"binding_id,omitempty"`
+	TaskTraceID   string           `json:"task_trace_id,omitempty"`
 	// 提交时已知的上游扣费，零积分也必须明确标记。
 	CreditCost      float64 `json:"credit_cost,omitempty"`
 	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`

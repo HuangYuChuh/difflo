@@ -14,6 +14,8 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -57,7 +59,7 @@ func NewStagingPersister(
 	store staging.AssetStore,
 	baseURLFn func() string,
 	httpClient *http.Client,
-) func(ctx context.Context, mediaURLs []string) ([]string, error) {
+) engine.MediaPersister {
 	return NewStagingPersisterWithOptions(store, baseURLFn, httpClient, MediaPersistOptions{})
 }
 
@@ -67,7 +69,7 @@ func NewStagingPersisterWithOptions(
 	baseURLFn func() string,
 	httpClient *http.Client,
 	opts MediaPersistOptions,
-) func(ctx context.Context, mediaURLs []string) ([]string, error) {
+) engine.MediaPersister {
 	if store == nil {
 		return nil
 	}
@@ -78,7 +80,7 @@ func NewStagingPersisterWithOptions(
 	klingCN := newKlingMediaClient(kling.RegionCN, opts.KlingBypassProxy)
 	klingGlobal := newKlingMediaClient(kling.RegionGlobal, opts.KlingBypassProxy)
 
-	return func(ctx context.Context, mediaURLs []string) ([]string, error) {
+	return func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -91,7 +93,14 @@ func NewStagingPersisterWithOptions(
 			if trimmed == "" {
 				continue
 			}
-			if isAlreadyStagedAssetURL(trimmed) {
+			if id, ok := stagedAssetID(trimmed); ok {
+				meta, err := store.Stat(ctx, id)
+				if err != nil {
+					return nil, fmt.Errorf("media[%d] read staged asset: %w", idx, err)
+				}
+				if !strings.HasPrefix(meta.MimeType, string(kind)+"/") {
+					return nil, fmt.Errorf("media[%d]: expected %s asset, got %s", idx, kind, meta.MimeType)
+				}
 				persisted = append(persisted, trimmed)
 				continue
 			}
@@ -109,6 +118,13 @@ func NewStagingPersisterWithOptions(
 				}
 				return nil, fmt.Errorf("media[%d]: %s", idx, vault.Redact(err.Error()))
 			}
+			mime, err := staging.DetectMimeType(data)
+			if err != nil {
+				return nil, fmt.Errorf("media[%d] detect type: %w", idx, err)
+			}
+			if !strings.HasPrefix(mime, string(kind)+"/") {
+				return nil, fmt.Errorf("media[%d]: expected %s asset, got %s", idx, kind, mime)
+			}
 			meta, err := store.Save(ctx, filename, declaredCT, data)
 			if err != nil {
 				return nil, fmt.Errorf("media[%d] save to staging: %w", idx, err)
@@ -124,20 +140,13 @@ func NewStagingPersisterWithOptions(
 	}
 }
 
-func isAlreadyStagedAssetURL(raw string) bool {
-	if strings.HasPrefix(raw, assetURLPathPrefix) {
-		id := strings.TrimPrefix(raw, assetURLPathPrefix)
-		return staging.IsValidAssetID(id)
-	}
+func stagedAssetID(raw string) (string, bool) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return false
+		return "", false
 	}
-	if strings.HasPrefix(parsed.Path, assetURLPathPrefix) {
-		id := strings.TrimPrefix(parsed.Path, assetURLPathPrefix)
-		return staging.IsValidAssetID(id)
-	}
-	return false
+	id, ok := strings.CutPrefix(parsed.Path, assetURLPathPrefix)
+	return id, ok && staging.IsValidAssetID(id)
 }
 
 // 引擎为每次查询和订阅返回独立快照。先更新快照，再从同一组链接构造两个响应字段。

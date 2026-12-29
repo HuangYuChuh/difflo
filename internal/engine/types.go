@@ -33,6 +33,9 @@ const (
 	defaultSubscriberBufferSize = 64
 )
 
+// MediaPersister 保存符合任务类型的媒体，并返回可长期访问的地址。
+type MediaPersister func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error)
+
 // Config 定义状态机超时、轮询间隔、租约与时钟等运行参数。
 type Config struct {
 	// JournalProviders 即使配置暂时缺失也须保留原任务，等待恢复提交日志。
@@ -57,7 +60,7 @@ type Config struct {
 	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
 	OnHealthRecordError func(jobID string, accountID string, err error)
 	// MediaPersister 在任务进入 Succeeded 前将上游临时媒体落盘并替换为稳定访问地址。
-	MediaPersister func(ctx context.Context, mediaURLs []string) ([]string, error)
+	MediaPersister MediaPersister
 }
 
 // DefaultConfig 返回带安全超时与回退阈值的默认配置。

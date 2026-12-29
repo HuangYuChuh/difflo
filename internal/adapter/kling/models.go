@@ -58,6 +58,13 @@ var generationKinds = map[string]domain.MediaKind{
 	"omni_ref_video": domain.MediaVideo,
 }
 
+func outputKind(tool string) domain.MediaKind {
+	if tool == finalTool {
+		return domain.MediaVideo
+	}
+	return generationKinds[tool]
+}
+
 // PlanTool 在上传素材前按账号的实时模型参数和素材槽位校验任务。
 func (c ModelCatalog) PlanTool(tool string, spec domain.JobSpec, refs map[string]domain.MediaKind) (ToolPlan, error) {
 	kind, ok := generationKinds[tool]

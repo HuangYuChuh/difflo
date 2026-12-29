@@ -82,7 +82,7 @@ func TestLiveKlingReconcile(t *testing.T) {
 	if status.Phase != domain.PhaseSucceeded || len(status.MediaURLs) == 0 {
 		t.Fatalf("原任务尚无可用作品，状态为 %s", status.Phase)
 	}
-	saved, err := app.NewStagingPersister(assets, nil, nil)(ctx, status.MediaURLs)
+	saved, err := app.NewStagingPersister(assets, nil, nil)(ctx, receipt.MediaKind, status.MediaURLs)
 	if err != nil || len(saved) != len(status.MediaURLs) {
 		t.Fatal("作品未完整保存", err)
 	}

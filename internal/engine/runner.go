@@ -588,7 +588,7 @@ func (e *Engine) settleIfTerminal(
 		mediaURLs := status.MediaURLs
 		if e.cfg.MediaPersister != nil && len(mediaURLs) > 0 {
 			persistCtx, cancel := context.WithTimeout(e.bgCtx, e.cfg.PersistTimeout)
-			persisted, pErr := e.cfg.MediaPersister(persistCtx, mediaURLs)
+			persisted, pErr := e.cfg.MediaPersister(persistCtx, job.Spec.Kind, mediaURLs)
 			cancel()
 			if pErr != nil {
 				if resumable {

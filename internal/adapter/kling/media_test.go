@@ -3,8 +3,10 @@ package kling
 import (
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 )
@@ -37,7 +39,7 @@ func TestObservedPendingTasks(t *testing.T) {
 	} {
 		var task queryResponse
 		fixture(t, RegionCN, sample, &task)
-		state, err := c.status(task, nil)
+		state, err := c.status(task, adapter.UpstreamReceipt{})
 		if err != nil || state.Phase != phase || len(state.MediaURLs) != 0 || state.CreditCostKnown {
 			t.Fatal("进行中的任务不应返回成品或猜测费用", sample, err)
 		}
@@ -106,7 +108,11 @@ func TestObservedGenerationContracts(t *testing.T) {
 		if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.Path != "" || !slices.Contains(verifiedHosts[RegionCN].result, u.Host) {
 			t.Fatal("脱敏域名不在中国站清单内", tool)
 		}
-		if _, err := c.status(task, nil); err == nil {
+		if _, err := c.status(task, adapter.UpstreamReceipt{MediaKind: domain.MediaAudio}); err == nil ||
+			!strings.Contains(err.Error(), "work type") {
+			t.Fatal("音频任务不能接收图像或视频", err)
+		}
+		if _, err := c.status(task, adapter.UpstreamReceipt{MediaKind: outputKind(tool)}); err == nil {
 			t.Fatal("脱敏样本没有作品路径，不可直接下载")
 		}
 	}

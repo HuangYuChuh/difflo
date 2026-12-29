@@ -178,7 +178,7 @@ func TestCancelBeforeRecoverRecordsJournalDebit(t *testing.T) {
 	}
 }
 
-func saveLocalWork(ctx context.Context, paths []string) ([]string, error) {
+func saveLocalWork(ctx context.Context, _ domain.MediaKind, paths []string) ([]string, error) {
 	store := staging.NewMemoryAssetStore()
 	var ids []string
 	for _, path := range paths {

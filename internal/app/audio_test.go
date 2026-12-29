@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 )
@@ -23,6 +24,10 @@ func TestAudioAssetsRoundTrip(t *testing.T) {
 	server := httptest.NewServer(gateway.NewServer("", "", gateway.WithAssetStore(store)).Handler())
 	defer server.Close()
 	save := NewStagingPersister(store, nil, nil)
+	image := "data:audio/mpeg;base64," + base64.StdEncoding.EncodeToString(makeTestPNG(t))
+	if _, err := save(t.Context(), domain.MediaAudio, []string{image}); err == nil {
+		t.Fatal("不能以声明的音频类型取代文件签名校验")
+	}
 	for ext, mime := range map[string]string{"mp3": staging.MimeMP3, "wav": staging.MimeWAV} {
 		t.Run(ext, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "staging", "testdata", "noise."+ext))
@@ -30,9 +35,15 @@ func TestAudioAssetsRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			uri := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
-			urls, err := save(t.Context(), []string{uri})
+			if _, err := save(t.Context(), domain.MediaVideo, []string{uri}); err == nil {
+				t.Fatal("视频任务不能返回音频")
+			}
+			urls, err := save(t.Context(), domain.MediaAudio, []string{uri})
 			if err != nil || len(urls) != 1 {
 				t.Fatal("音频落盘失败", err)
+			}
+			if _, err := save(t.Context(), domain.MediaImage, urls); err == nil {
+				t.Fatal("已有音频不能作为图片返回")
 			}
 			resp, err := server.Client().Get(server.URL + urls[0])
 			if err != nil {
