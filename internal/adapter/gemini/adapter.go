@@ -23,6 +23,8 @@ const (
 	paramRequestBody    = "request_body"
 	paramTargetURL      = "target_url"
 	paramIdempotencyKey = "idempotency_key"
+
+	defaultMaxTerminalRecords = 1024
 )
 
 // Adapter 实现标准 Google Gemini /v1beta generateContent 官方生图适配器。
@@ -36,14 +38,18 @@ type Adapter struct {
 	refLoader    ReferenceLoader
 	clock        func() time.Time
 
+	maxTerminalRecords int
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
+	bgWG       sync.WaitGroup
 
-	seq      atomic.Uint64
-	mu       sync.RWMutex
-	byJob    map[jobKey]*jobRecord
-	byIdem   map[idemKey]*jobRecord
-	inFlight map[idemKey]*inFlightCall
+	seq           atomic.Uint64
+	mu            sync.RWMutex
+	byJob         map[jobKey]*jobRecord
+	byIdem        map[idemKey]*jobRecord
+	terminalOrder []jobKey
+	inFlight      map[idemKey]*inFlightCall
 }
 
 // New 创建标准 Gemini 官方生图适配器实例。
@@ -52,13 +58,7 @@ func New(cfg Config) *Adapter {
 	if name == "" {
 		name = DefaultProviderName
 	}
-	caps := cloneCapabilities(cfg.Capabilities)
-	if len(caps.MediaKinds) == 0 {
-		caps.MediaKinds = []domain.MediaKind{domain.MediaImage}
-	}
-	if caps.MaxReferences == 0 {
-		caps.MaxReferences = DefaultMaxReferences
-	}
+	caps := normalizeCapabilities(cfg.Capabilities)
 	defaultModel := strings.TrimSpace(cfg.DefaultModel)
 	if defaultModel == "" && len(caps.Models) > 0 {
 		defaultModel = caps.Models[0]
@@ -66,6 +66,7 @@ func New(cfg Config) *Adapter {
 	if defaultModel == "" {
 		defaultModel = DefaultModel
 	}
+	providerBaseURL := strings.TrimSpace(cfg.BaseURL)
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{}
@@ -78,38 +79,70 @@ func New(cfg Config) *Adapter {
 	accounts := make(map[string]AccountConfig, len(cfg.Accounts))
 	for id, acc := range cfg.Accounts {
 		copied := acc
+		copied.BaseURL = strings.TrimSpace(acc.BaseURL)
+		if copied.BaseURL == "" {
+			copied.BaseURL = providerBaseURL
+		}
 		if len(acc.Headers) > 0 {
 			copied.Headers = maps.Clone(acc.Headers)
 		}
-		if len(acc.ModelMap) > 0 {
-			copied.ModelMap = maps.Clone(acc.ModelMap)
+		copied.ModelMap = mergeModelMaps(cfg.ModelMap, acc.ModelMap)
+		if acc.Capabilities != nil {
+			normAccCaps := normalizeCapabilities(*acc.Capabilities)
+			copied.Capabilities = &normAccCaps
 		}
 		accounts[id] = copied
 	}
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Adapter{
-		name:         name,
-		vault:        cfg.Vault,
-		accounts:     accounts,
-		capabilities: caps,
-		defaultModel: defaultModel,
-		httpClient:   httpClient,
-		refLoader:    cfg.ReferenceLoader,
-		clock:        clock,
-		baseCtx:      baseCtx,
-		baseCancel:   baseCancel,
-		byJob:        make(map[jobKey]*jobRecord),
-		byIdem:       make(map[idemKey]*jobRecord),
-		inFlight:     make(map[idemKey]*inFlightCall),
+		name:               name,
+		vault:              cfg.Vault,
+		accounts:           accounts,
+		capabilities:       caps,
+		defaultModel:       defaultModel,
+		httpClient:         httpClient,
+		refLoader:          cfg.ReferenceLoader,
+		clock:              clock,
+		maxTerminalRecords: defaultMaxTerminalRecords,
+		baseCtx:            baseCtx,
+		baseCancel:         baseCancel,
+		byJob:              make(map[jobKey]*jobRecord),
+		byIdem:             make(map[idemKey]*jobRecord),
+		inFlight:           make(map[idemKey]*inFlightCall),
 	}
 }
 
-// Close 取消所有仍在后台等待响应的上游请求。
+func normalizeCapabilities(in domain.CapabilitySet) domain.CapabilitySet {
+	caps := cloneCapabilities(in)
+	if len(caps.MediaKinds) == 0 {
+		caps.MediaKinds = []domain.MediaKind{domain.MediaImage}
+	}
+	if caps.MaxReferences == 0 {
+		caps.MaxReferences = DefaultMaxReferences
+	}
+	return caps
+}
+
+func mergeModelMaps(base, override map[string]string) map[string]string {
+	if len(base) == 0 && len(override) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(base)+len(override))
+	maps.Copy(merged, base)
+	maps.Copy(merged, override)
+	return merged
+}
+
+// Close 取消所有仍在后台等待响应的上游请求并等待后台协程退出。
 func (a *Adapter) Close() error {
-	if a != nil && a.baseCancel != nil {
+	if a == nil {
+		return nil
+	}
+	if a.baseCancel != nil {
 		a.baseCancel()
 	}
+	a.bgWG.Wait()
 	return nil
 }
 
@@ -140,7 +173,11 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 		return adapter.PreparedPayload{}, err
 	}
 
-	model, reqBody, err := buildRequest(ctx, a.capabilities, acc, a.defaultModel, a.refLoader, spec)
+	caps := a.capabilities
+	if acc.Capabilities != nil {
+		caps = *acc.Capabilities
+	}
+	model, reqBody, err := buildRequest(ctx, caps, acc, a.defaultModel, a.refLoader, spec)
 	if err != nil {
 		return adapter.PreparedPayload{}, err
 	}
@@ -166,6 +203,9 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return adapter.UpstreamReceipt{}, err
+	}
 	acc, err := a.accountConfig(prepared.AccountID)
 	if err != nil {
 		return adapter.UpstreamReceipt{}, err
@@ -186,10 +226,17 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	idem, _ := prepared.Params[paramIdempotencyKey].(string)
 	idem = strings.TrimSpace(idem)
 
+	reqTimeout := acc.Timeout
+	if reqTimeout <= 0 {
+		reqTimeout = DefaultTimeout
+	}
+
 	var (
-		call     *inFlightCall
-		iKey     idemKey
-		isLeader bool
+		call       *inFlightCall
+		iKey       idemKey
+		isLeader   bool
+		httpCtx    context.Context
+		httpCancel context.CancelFunc
 	)
 	if idem != "" {
 		iKey = idemKey{AccountID: prepared.AccountID, IdempotencyKey: idem}
@@ -200,9 +247,14 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 			return receipt, nil
 		}
 		if inflight, active := a.inFlight[iKey]; active {
+			inflight.waiters++
 			call = inflight
 			a.mu.Unlock()
 		} else {
+			if err := a.baseCtx.Err(); err != nil {
+				a.mu.Unlock()
+				return adapter.UpstreamReceipt{}, err
+			}
 			jobID := a.deterministicJobID(prepared.AccountID, idem)
 			rec := &jobRecord{
 				Receipt: adapter.UpstreamReceipt{
@@ -213,12 +265,19 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 				IdemKey: idem,
 				done:    make(chan struct{}),
 			}
-			call = &inFlightCall{done: rec.done, rec: rec}
+			httpCtx, httpCancel = context.WithTimeout(a.baseCtx, reqTimeout)
+			call = &inFlightCall{done: rec.done, rec: rec, waiters: 1, httpCancel: httpCancel}
 			a.inFlight[iKey] = call
+			a.bgWG.Add(1)
 			isLeader = true
 			a.mu.Unlock()
 		}
 	} else {
+		a.mu.Lock()
+		if err := a.baseCtx.Err(); err != nil {
+			a.mu.Unlock()
+			return adapter.UpstreamReceipt{}, err
+		}
 		jobID := a.deterministicJobID(prepared.AccountID, "")
 		rec := &jobRecord{
 			Receipt: adapter.UpstreamReceipt{
@@ -228,18 +287,14 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 			},
 			done: make(chan struct{}),
 		}
-		call = &inFlightCall{done: rec.done, rec: rec}
+		httpCtx, httpCancel = context.WithTimeout(a.baseCtx, reqTimeout)
+		call = &inFlightCall{done: rec.done, rec: rec, waiters: 1, httpCancel: httpCancel}
+		a.bgWG.Add(1)
 		isLeader = true
+		a.mu.Unlock()
 	}
 
-	var httpCancel context.CancelFunc
 	if isLeader {
-		reqTimeout := acc.Timeout
-		if reqTimeout <= 0 {
-			reqTimeout = DefaultTimeout
-		}
-		var httpCtx context.Context
-		httpCtx, httpCancel = context.WithTimeout(a.baseCtx, reqTimeout)
 		go a.runGenerateInBackground(httpCtx, httpCancel, prepared.AccountID, acc, targetURL, apiKey, idem, iKey, reqBody, call)
 	}
 
@@ -248,28 +303,69 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 
 	select {
 	case <-call.done:
-		a.mu.RLock()
-		submitErr := call.submitErr
-		receipt := call.rec.Receipt
-		a.mu.RUnlock()
-		if submitErr != nil {
-			return adapter.UpstreamReceipt{}, submitErr
-		}
-		return receipt, nil
+		return a.finishCall(call)
 
 	case <-handoffCh:
 		return a.handoffOrFinish(prepared.AccountID, idem, iKey, call)
 
 	case <-ctx.Done():
+		select {
+		case <-call.done:
+			return a.finishCall(call)
+		default:
+		}
 		if errors.Is(ctx.Err(), context.Canceled) {
-			if isLeader && httpCancel != nil {
-				httpCancel()
-				<-call.done
-			}
-			return adapter.UpstreamReceipt{}, ctx.Err()
+			return a.cancelWaiter(ctx.Err(), call)
 		}
 		return a.handoffOrFinish(prepared.AccountID, idem, iKey, call)
 	}
+}
+
+func (a *Adapter) finishCall(call *inFlightCall) (adapter.UpstreamReceipt, error) {
+	a.mu.RLock()
+	submitErr := call.submitErr
+	receipt := call.rec.Receipt
+	a.mu.RUnlock()
+	if submitErr != nil {
+		return adapter.UpstreamReceipt{}, submitErr
+	}
+	return receipt, nil
+}
+
+func (a *Adapter) cancelWaiter(cancelErr error, call *inFlightCall) (adapter.UpstreamReceipt, error) {
+	a.mu.Lock()
+	if call.submitErr != nil {
+		err := call.submitErr
+		a.mu.Unlock()
+		return adapter.UpstreamReceipt{}, err
+	}
+	if call.rec.Result != nil {
+		receipt := call.rec.Receipt
+		a.mu.Unlock()
+		return receipt, nil
+	}
+	call.waiters--
+	shouldAbortHTTP := call.waiters <= 0 && !call.rec.handedOff && call.httpCancel != nil
+	abortFn := call.httpCancel
+	a.mu.Unlock()
+
+	if shouldAbortHTTP {
+		abortFn()
+		<-call.done
+		a.mu.RLock()
+		if call.submitErr != nil {
+			err := call.submitErr
+			a.mu.RUnlock()
+			return adapter.UpstreamReceipt{}, err
+		}
+		if call.rec.Result != nil {
+			receipt := call.rec.Receipt
+			a.mu.RUnlock()
+			return receipt, nil
+		}
+		a.mu.RUnlock()
+	}
+	return adapter.UpstreamReceipt{}, cancelErr
 }
 
 func (a *Adapter) runGenerateInBackground(
@@ -284,14 +380,19 @@ func (a *Adapter) runGenerateInBackground(
 	reqBody generateContentRequest,
 	call *inFlightCall,
 ) {
+	defer a.bgWG.Done()
 	defer httpCancel()
 
 	resolved, submitErr := a.executeGenerateContent(httpCtx, acc, targetURL, apiKey, reqBody)
 
 	a.mu.Lock()
 	rec := call.rec
+	jKey := jobKey{AccountID: accountID, UpstreamJobID: rec.Receipt.UpstreamJobID}
 	if submitErr != nil {
-		if rec.handedOff || isTerminalNonFailoverError(submitErr) {
+		// 仅在明确确认请求未被上游受理时允许提交前故障转移；
+		// 取消信号可能在 POST 发出后才到达，必须记录终态以防止重试导致重复扣费。
+		preCommitFailover := !rec.handedOff && errors.Is(submitErr, adapter.ErrSubmitRejectedBeforeCommit)
+		if !preCommitFailover {
 			rec.Result = &resolvedJobState{
 				Phase:      domain.PhaseFailed,
 				Progress:   100,
@@ -299,19 +400,13 @@ func (a *Adapter) runGenerateInBackground(
 				ErrorText:  redactWithSecrets(submitErr.Error(), apiKey),
 				CreditCost: 0,
 			}
-			a.byJob[jobKey{AccountID: accountID, UpstreamJobID: rec.Receipt.UpstreamJobID}] = rec
-			if idem != "" {
-				a.byIdem[iKey] = rec
-			}
+			a.recordTerminalLocked(jKey, idem, iKey, rec)
 		} else {
 			call.submitErr = submitErr
 		}
 	} else {
 		rec.Result = resolved
-		a.byJob[jobKey{AccountID: accountID, UpstreamJobID: rec.Receipt.UpstreamJobID}] = rec
-		if idem != "" {
-			a.byIdem[iKey] = rec
-		}
+		a.recordTerminalLocked(jKey, idem, iKey, rec)
 	}
 	if idem != "" {
 		if cur, ok := a.inFlight[iKey]; ok && cur == call {
@@ -320,6 +415,34 @@ func (a *Adapter) runGenerateInBackground(
 	}
 	close(call.done)
 	a.mu.Unlock()
+}
+
+func (a *Adapter) recordTerminalLocked(jKey jobKey, idem string, iKey idemKey, rec *jobRecord) {
+	a.byJob[jKey] = rec
+	if idem != "" {
+		a.byIdem[iKey] = rec
+	}
+	a.terminalOrder = append(a.terminalOrder, jKey)
+	limit := a.maxTerminalRecords
+	if limit <= 0 {
+		limit = defaultMaxTerminalRecords
+	}
+	for len(a.terminalOrder) > limit {
+		oldKey := a.terminalOrder[0]
+		a.terminalOrder[0] = jobKey{}
+		a.terminalOrder = a.terminalOrder[1:]
+		oldRec, ok := a.byJob[oldKey]
+		if !ok || oldRec.Result == nil {
+			continue
+		}
+		delete(a.byJob, oldKey)
+		if oldRec.IdemKey != "" {
+			oldIKey := idemKey{AccountID: oldKey.AccountID, IdempotencyKey: oldRec.IdemKey}
+			if cur, exists := a.byIdem[oldIKey]; exists && cur == oldRec {
+				delete(a.byIdem, oldIKey)
+			}
+		}
+	}
 }
 
 func (a *Adapter) handoffOrFinish(
@@ -396,9 +519,17 @@ func (a *Adapter) Reconcile(ctx context.Context, accountID string, idempotencyKe
 		return adapter.UpstreamStatus{}, fmt.Errorf("%w: idempotency_key is required for reconcile", ErrInvalidParameter)
 	}
 
+	iKey := idemKey{AccountID: accountID, IdempotencyKey: idem}
 	a.mu.RLock()
-	rec, found := a.byIdem[idemKey{AccountID: accountID, IdempotencyKey: idem}]
+	rec, found := a.byIdem[iKey]
 	if !found {
+		if _, active := a.inFlight[iKey]; active {
+			a.mu.RUnlock()
+			return adapter.UpstreamStatus{
+				Phase:    domain.PhaseRunning,
+				Progress: 50,
+			}, nil
+		}
 		a.mu.RUnlock()
 		return adapter.UpstreamStatus{}, fmt.Errorf("%w: account=%s idempotency_key=%s", ErrTaskNotFound, accountID, idem)
 	}
@@ -458,13 +589,6 @@ func (a *Adapter) deterministicJobID(accountID string, idem string) string {
 	}
 	n := a.seq.Add(1)
 	return "gemini-" + accountID + "-" + strconv.FormatUint(n, 10)
-}
-
-func isTerminalNonFailoverError(err error) bool {
-	if errors.Is(err, adapter.ErrSubmitRejectedBeforeCommit) {
-		return false
-	}
-	return errors.Is(err, ErrContentBlocked) || errors.Is(err, ErrBadRequest)
 }
 
 func submitHandoffTimer(ctx context.Context) (<-chan time.Time, func()) {

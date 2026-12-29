@@ -38,7 +38,7 @@ func (a *Adapter) executeGenerateContent(
 	reqBody generateContentRequest,
 ) (*resolvedJobState, error) {
 	var resp generateContentResponse
-	if err := a.doJSON(ctx, acc, targetURL, apiKey, reqBody, &resp); err != nil {
+	if err := a.doJSON(ctx, acc, http.MethodPost, targetURL, apiKey, reqBody, &resp); err != nil {
 		return nil, err
 	}
 	return parseGenerateContentResponse(acc, resp, a.clock(), apiKey)
@@ -47,32 +47,37 @@ func (a *Adapter) executeGenerateContent(
 func (a *Adapter) doJSON(
 	ctx context.Context,
 	acc AccountConfig,
+	method string,
 	targetURL string,
 	apiKey string,
-	reqBody generateContentRequest,
-	out *generateContentResponse,
+	reqBody any,
+	out any,
 ) error {
-	encoded, err := json.Marshal(reqBody)
-	if err != nil {
-		return fmt.Errorf("gemini: encode request: %s", redactWithSecrets(err.Error(), apiKey))
+	var bodyReader io.Reader
+	if reqBody != nil {
+		encoded, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("gemini: encode request: %s", redactWithSecrets(err.Error(), apiKey))
+		}
+		bodyReader = bytes.NewReader(encoded)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(encoded))
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if err != nil {
 		return fmt.Errorf("gemini: build request: %s", redactWithSecrets(err.Error(), apiKey))
 	}
 
 	req.Header.Set("x-goog-api-key", apiKey)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	for k, v := range acc.Headers {
-		if strings.TrimSpace(k) == "" {
+		cleanKey := strings.TrimSpace(k)
+		if cleanKey == "" || strings.EqualFold(cleanKey, "x-goog-api-key") || strings.EqualFold(cleanKey, "authorization") {
 			continue
 		}
-		if strings.EqualFold(k, "x-goog-api-key") {
-			continue
-		}
-		req.Header.Set(k, v)
+		req.Header.Set(cleanKey, v)
 	}
 
 	resp, err := a.httpClient.Do(req)
@@ -103,18 +108,21 @@ func (a *Adapter) doJSON(
 	}
 
 	if len(bytes.TrimSpace(raw)) == 0 {
+		// 仅 GET/HEAD 等幂等请求在 2xx 空响应体时可安全重试；POST 可能已被上游受理计费。
 		return &APIError{
 			Kind:                 ErrUpstreamTransient,
-			RejectedBeforeCommit: true,
+			RejectedBeforeCommit: method == http.MethodGet || method == http.MethodHead,
 			StatusCode:           resp.StatusCode,
 			Message:              "upstream returned empty response body",
 		}
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return &APIError{
-			Kind:       ErrUpstreamTransient,
-			StatusCode: resp.StatusCode,
-			Message:    "decode response: " + redactWithSecrets(err.Error(), apiKey),
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return &APIError{
+				Kind:       ErrUpstreamTransient,
+				StatusCode: resp.StatusCode,
+				Message:    "decode response: " + redactWithSecrets(err.Error(), apiKey),
+			}
 		}
 	}
 	return nil
@@ -405,20 +413,20 @@ func extractNumericStatusCode(code any) int {
 	}
 }
 
-func resolveGenerateContentURL(baseURL string, model string) (string, error) {
+func parseNormalizedV1BetaBase(baseURL string) (*url.URL, string, error) {
 	base := strings.TrimSpace(baseURL)
 	if base == "" {
 		base = DefaultBaseURL
 	}
 	parsed, err := url.Parse(base)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("%w: invalid base_url %q", ErrInvalidParameter, vault.Redact(base))
+		return nil, "", fmt.Errorf("%w: invalid base_url %q", ErrInvalidParameter, vault.Redact(base))
 	}
-
-	cleanModel := strings.TrimSpace(model)
-	cleanModel = strings.TrimPrefix(cleanModel, "models/")
-	if cleanModel == "" || strings.ContainsAny(cleanModel, "/?#\\") || strings.Contains(cleanModel, "..") {
-		return "", fmt.Errorf("%w: invalid model %q", ErrInvalidParameter, model)
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return nil, "", fmt.Errorf("%w: base_url must not include credentials, query parameters, or fragments", ErrInvalidParameter)
+	}
+	if strings.Contains(parsed.Path, "..") || strings.Contains(parsed.RawPath, "..") || strings.Contains(parsed.Path, "\\") {
+		return nil, "", fmt.Errorf("%w: invalid base_url path", ErrInvalidParameter)
 	}
 
 	trimmedPath := strings.TrimRight(parsed.Path, "/")
@@ -426,31 +434,92 @@ func resolveGenerateContentURL(baseURL string, model string) (string, error) {
 	if strings.HasSuffix(trimmedPath, "/v1beta") || strings.HasSuffix(trimmedPath, "/v1") {
 		prefix = ""
 	}
-	parsed.Path = trimmedPath + prefix + "/models/" + url.PathEscape(cleanModel) + ":generateContent"
+	return parsed, trimmedPath + prefix, nil
+}
+
+func isValidModelIdentifier(id string) bool {
+	if id == "" || id == "." || strings.Contains(id, "..") {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.', r == '@', r == '+':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func resolveGenerateContentURL(baseURL string, model string) (string, error) {
+	parsed, versionedPath, err := parseNormalizedV1BetaBase(baseURL)
+	if err != nil {
+		return "", err
+	}
+
+	cleanModel := strings.TrimSpace(model)
+	cleanModel = strings.TrimPrefix(cleanModel, "models/")
+	if !isValidModelIdentifier(cleanModel) {
+		return "", fmt.Errorf("%w: invalid model %q", ErrInvalidParameter, model)
+	}
+
+	parsed.Path = versionedPath + "/models/" + url.PathEscape(cleanModel) + ":generateContent"
 	parsed.RawPath = ""
 	return parsed.String(), nil
 }
 
+func lookupModelMap(modelMap map[string]string, key string) string {
+	if len(modelMap) == 0 || key == "" {
+		return ""
+	}
+	if mapped, ok := modelMap[key]; ok && strings.TrimSpace(mapped) != "" {
+		return strings.TrimSpace(mapped)
+	}
+	stripped := strings.TrimPrefix(key, "models/")
+	if stripped != key {
+		if mapped, ok := modelMap[stripped]; ok && strings.TrimSpace(mapped) != "" {
+			return strings.TrimSpace(mapped)
+		}
+	}
+	return ""
+}
+
 func resolveModel(caps domain.CapabilitySet, acc AccountConfig, defaultModel string, requested string) (string, error) {
-	model := strings.TrimSpace(requested)
-	if model == "" || strings.EqualFold(model, "auto") {
-		model = strings.TrimSpace(acc.DefaultModel)
+	rawReq := strings.TrimSpace(requested)
+	if rawReq == "" || strings.EqualFold(rawReq, "auto") {
+		if rawReq != "" {
+			if mappedAuto := lookupModelMap(acc.ModelMap, rawReq); mappedAuto != "" {
+				return mappedAuto, nil
+			}
+			if mappedAuto := lookupModelMap(acc.ModelMap, "auto"); mappedAuto != "" {
+				return mappedAuto, nil
+			}
+		}
+		model := strings.TrimSpace(acc.DefaultModel)
+		if model == "" {
+			model = strings.TrimSpace(defaultModel)
+		}
+		if model == "" {
+			model = DefaultModel
+		}
+		if mapped := lookupModelMap(acc.ModelMap, model); mapped != "" {
+			model = mapped
+		}
+		return model, nil
 	}
-	if model == "" {
-		model = strings.TrimSpace(defaultModel)
-	}
-	if model == "" {
-		model = DefaultModel
-	}
-	if len(caps.Models) > 0 && !strings.EqualFold(strings.TrimSpace(requested), "auto") && strings.TrimSpace(requested) != "" {
-		if !slices.Contains(caps.Models, model) {
+
+	model := rawReq
+	if len(caps.Models) > 0 {
+		stripped := strings.TrimPrefix(model, "models/")
+		if !slices.Contains(caps.Models, model) && !slices.Contains(caps.Models, stripped) {
 			return "", fmt.Errorf("%w: unsupported model %q", ErrInvalidParameter, model)
 		}
 	}
-	if len(acc.ModelMap) > 0 {
-		if mapped, ok := acc.ModelMap[model]; ok && strings.TrimSpace(mapped) != "" {
-			model = strings.TrimSpace(mapped)
-		}
+	if mapped := lookupModelMap(acc.ModelMap, model); mapped != "" {
+		model = mapped
 	}
 	return model, nil
 }
@@ -553,8 +622,34 @@ func normalizeImageSize(raw string) string {
 	switch strings.ToUpper(trimmed) {
 	case "1K", "2K", "4K", "8K":
 		return strings.ToUpper(trimmed)
+	}
+	if tier, ok := mapPixelDimensionsToImageSize(trimmed); ok {
+		return tier
+	}
+	return trimmed
+}
+
+func mapPixelDimensionsToImageSize(raw string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	wStr, hStr, found := strings.Cut(lower, "x")
+	if !found || strings.Contains(hStr, "x") {
+		return "", false
+	}
+	w, wErr := strconv.Atoi(strings.TrimSpace(wStr))
+	h, hErr := strconv.Atoi(strings.TrimSpace(hStr))
+	if wErr != nil || hErr != nil || w <= 0 || h <= 0 {
+		return "", false
+	}
+	maxDim := max(w, h)
+	switch {
+	case maxDim >= 6144:
+		return "8K", true
+	case maxDim >= 3200:
+		return "4K", true
+	case maxDim >= 2000:
+		return "2K", true
 	default:
-		return trimmed
+		return "1K", true
 	}
 }
 

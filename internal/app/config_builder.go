@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -157,6 +158,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	if apiToken == "" {
 		apiToken = config.ResolveAPIToken(cfg)
 	}
+	bypassHosts, bypassPrivate := collectMediaBypassTargets(cfg, resolvedAccounts)
 
 	rt, err := buildRuntime(ctx, Config{
 		InspectOnly:      opts.InspectOnly,
@@ -170,6 +172,8 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		PersistOutputs:   true,
 		MediaHTTPClient:  opts.MediaHTTPClient,
 		KlingBypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
+		BypassProxyHosts: bypassHosts,
+		BypassPrivateIPs: bypassPrivate,
 		Adapters:         adapters,
 	}, false)
 	if err != nil {
@@ -285,13 +289,13 @@ func buildConfiguredAdapters(
 			}
 		case gemini.DefaultProviderName:
 			pc := cfg.Providers[gemini.DefaultProviderName]
-			baseURL := acc.BaseURL
+			baseURL := strings.TrimSpace(acc.BaseURL)
 			if baseURL == "" {
-				baseURL = pc.Endpoint
+				baseURL = strings.TrimSpace(pc.Endpoint)
 			}
-			defaultModel := acc.DefaultModel
+			defaultModel := strings.TrimSpace(acc.DefaultModel)
 			if defaultModel == "" {
-				defaultModel = pc.DefaultModel
+				defaultModel = strings.TrimSpace(pc.DefaultModel)
 			}
 			modelMap := mergeModelMaps(pc.ModelMap, acc.ModelMap)
 			geminiAccounts[acc.ID] = gemini.AccountConfig{
@@ -300,6 +304,7 @@ func buildConfiguredAdapters(
 				CostPerImage: acc.CostPerImage,
 				DefaultModel: defaultModel,
 				ModelMap:     modelMap,
+				Capabilities: acc.Capabilities,
 			}
 		case "libtv":
 			libtvAccounts[acc.ID] = libtv.AccountConfig{
@@ -390,10 +395,12 @@ func buildConfiguredAdapters(
 			}
 			adapters[gemini.DefaultProviderName] = gemini.New(gemini.Config{
 				Name:            gemini.DefaultProviderName,
+				BaseURL:         pc.Endpoint,
 				Vault:           v,
 				Accounts:        geminiAccounts,
 				Capabilities:    caps,
 				DefaultModel:    pc.DefaultModel,
+				ModelMap:        pc.ModelMap,
 				HTTPClient:      geminiHTTP,
 				ReferenceLoader: refLoader,
 			})
@@ -484,10 +491,46 @@ func selectOwners(configured, existing []domain.AccountState) []domain.AccountSt
 	return out
 }
 
+func collectMediaBypassTargets(cfg config.Config, accounts []config.AccountConfig) ([]string, bool) {
+	var hosts []string
+	bypassPrivate := false
+	addHost := func(raw string) {
+		parsed, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return
+		}
+		if h := strings.ToLower(strings.TrimSpace(parsed.Hostname())); h != "" && !slices.Contains(hosts, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	for _, provName := range []string{gemini.DefaultProviderName, payg.DefaultProviderName} {
+		pc, ok := cfg.Providers[provName]
+		if !ok || !pc.IsEnabled() || !pc.ShouldBypassProxy(provName) {
+			continue
+		}
+		bypassPrivate = true
+		addHost(pc.Endpoint)
+		for _, acc := range accounts {
+			if acc.Provider == provName {
+				addHost(acc.BaseURL)
+			}
+		}
+	}
+	return hosts, bypassPrivate
+}
+
 func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domain.AccountState {
 	caps := domain.CapabilitySet{}
 	if acc.Capabilities != nil {
 		caps = *acc.Capabilities
+		if acc.Provider == gemini.DefaultProviderName {
+			if len(caps.MediaKinds) == 0 {
+				caps.MediaKinds = []domain.MediaKind{domain.MediaImage}
+			}
+			if caps.MaxReferences == 0 {
+				caps.MaxReferences = gemini.DefaultMaxReferences
+			}
+		}
 	} else if adp != nil {
 		caps = adp.Capabilities()
 	}
@@ -506,7 +549,11 @@ func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domai
 
 	maxConc := acc.MaxConcurrency
 	if maxConc <= 0 {
-		maxConc = 1
+		if acc.Provider == gemini.DefaultProviderName {
+			maxConc = gemini.DefaultMaxConcurrency
+		} else {
+			maxConc = 1
+		}
 	}
 
 	return domain.AccountState{

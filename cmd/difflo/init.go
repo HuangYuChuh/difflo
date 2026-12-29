@@ -176,7 +176,7 @@ func defaultInitConfigTemplate(resolvedDir string) initConfigTemplate {
 						Alias:          "Gemini Official API Example",
 						Enabled:        false,
 						Priority:       5,
-						MaxConcurrency: 4,
+						MaxConcurrency: 2,
 						VaultKey:       "gemini/default",
 						CostPerImage:   0.04,
 						Buckets: []initBucketTemplate{

@@ -15,7 +15,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/app/`: Runtime wiring (`Build`, `BuildFromConfig`, `Runtime`, `StartBackground`, `DoctorReport`, `QuotaReport`) and `EngineJobService` bridge between `internal/engine` and `internal/gateway`, plus end-to-end integration tests.
 - `internal/config/`: JSON configuration loader, account resolution, and `master.key` / `DIFFLO_MASTER_KEY` resolution.
 - `internal/domain/`: Core types for jobs, media assets, accounts, credit buckets, capabilities, and route modes.
-- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`dreamina/`, `kling/`, `libtv/`, `payg/`).
+- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`dreamina/`, `gemini/`, `kling/`, `libtv/`, `payg/`).
 - `internal/staging/`: Content-addressed local/memory reference media store with magic-byte validation and size guards.
 - `internal/router/`: Deterministic route planner (`smart_burn`, `smart_value`, `smart_fast`, `order`).
 - `internal/ledger/`: Memory and pure-Go SQLite shadow credit ledger, concurrency slot locks, lease reclamation, EWMA health writeback, and cooldown tracking.

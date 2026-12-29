@@ -21,8 +21,12 @@ const (
 	DefaultModel = "gemini-3.1-flash-image-preview"
 	// DefaultTimeout 是单次 generateContent 生图请求的默认超时。
 	DefaultTimeout = 180 * time.Second
+	// DefaultProbeTimeout 是 GET /v1beta/models 零扣费连通性探活的默认超时。
+	DefaultProbeTimeout = 15 * time.Second
 	// DefaultMaxReferences 是未显式声明能力时允许的最大参考图数量。
 	DefaultMaxReferences = 14
+	// DefaultMaxConcurrency 是未显式指定时推荐的单账号默认并发上限。
+	DefaultMaxConcurrency = 2
 )
 
 var (
@@ -113,15 +117,18 @@ type AccountConfig struct {
 	ModelMap     map[string]string
 	Headers      map[string]string
 	Timeout      time.Duration
+	Capabilities *domain.CapabilitySet
 }
 
 // Config 描述 Gemini 适配器的初始化参数。
 type Config struct {
 	Name            string
+	BaseURL         string
 	Vault           vault.Vault
 	Accounts        map[string]AccountConfig
 	Capabilities    domain.CapabilitySet
 	DefaultModel    string
+	ModelMap        map[string]string
 	HTTPClient      *http.Client
 	ReferenceLoader ReferenceLoader
 	Clock           func() time.Time
@@ -146,9 +153,11 @@ type jobRecord struct {
 }
 
 type inFlightCall struct {
-	done      chan struct{}
-	rec       *jobRecord
-	submitErr error
+	done       chan struct{}
+	rec        *jobRecord
+	submitErr  error
+	waiters    int
+	httpCancel context.CancelFunc
 }
 
 type resolvedJobState struct {
@@ -242,4 +251,23 @@ type googleErrorBody struct {
 	Code    any    `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 	Status  string `json:"status,omitempty"`
+}
+
+// ProbeResult 描述 GET /v1beta/models 零扣费连通性探活结果。
+type ProbeResult struct {
+	AccountID string   `json:"account_id"`
+	Endpoint  string   `json:"endpoint"`
+	Models    []string `json:"models"`
+}
+
+type listModelsResponse struct {
+	Models        []modelEntry     `json:"models,omitempty"`
+	NextPageToken string           `json:"nextPageToken,omitempty"`
+	Error         *googleErrorBody `json:"error,omitempty"`
+}
+
+type modelEntry struct {
+	Name                       string   `json:"name,omitempty"`
+	DisplayName                string   `json:"displayName,omitempty"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods,omitempty"`
 }

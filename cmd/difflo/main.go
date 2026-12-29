@@ -240,6 +240,8 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
 	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	probe := fs.Bool("probe", false, "Opt-in zero-credit upstream connectivity probe (default offline)")
+	accountID := fs.String("account", "", "Optional target account ID when --probe is enabled")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -248,6 +250,11 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 	if fs.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "unexpected arguments for doctor: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
+		return 2
+	}
+	trimmedAccount := strings.TrimSpace(*accountID)
+	if trimmedAccount != "" && !*probe {
+		_, _ = fmt.Fprintln(stderr, "difflo doctor flag error: --account requires --probe")
 		return 2
 	}
 
@@ -273,7 +280,10 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 		return 1
 	}
 
-	report, docErr := rt.Doctor(ctx)
+	report, docErr := rt.DoctorWithOptions(ctx, app.DoctorOptions{
+		Probe:     *probe,
+		AccountID: trimmedAccount,
+	})
 
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	closeErr := rt.Close(closeCtx)
@@ -396,7 +406,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  difflo init [--data-dir dir] [--force]                                      Initialize difflo.json and master.key")
 	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]\n", app.DefaultAddr)
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
-	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")
+	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path] [--probe] [--account id] Inspect runtime readiness")
 	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]     Show account quota snapshot")
 	_, _ = fmt.Fprintln(w, "  difflo auth <set-key|list|delete|libtv-login|kling-login> [flags]           Manage encrypted credentials & OAuth")
 	_, _ = fmt.Fprintln(w, "  difflo version                                                              Print Difflo version")

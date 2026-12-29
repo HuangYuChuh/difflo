@@ -6,13 +6,19 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/app"
+	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
 type pipeAddr string
@@ -246,5 +252,129 @@ func TestCLIServeHealthAndGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("serve did not shut down promptly after signal cancellation")
+	}
+}
+
+func TestCLIDoctorDefaultOfflineAndExplicitProbe(t *testing.T) {
+	setIsolatedHome(t)
+	t.Setenv(config.MasterKeyEnvVar, "")
+	dataDir := filepath.Join(t.TempDir(), "cli-gemini-probe")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatalf("mkdir dataDir: %v", err)
+	}
+
+	const apiKey = "AIzaCLIDoctorSecret1234567890ABCD"
+	var hits atomic.Int32
+	var statusCode atomic.Int32
+	statusCode.Store(http.StatusOK)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/v1beta/models" {
+			http.Error(w, "bad path", http.StatusNotFound)
+			return
+		}
+		code := int(statusCode.Load())
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		if code == http.StatusOK {
+			_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-3.1-flash-image-preview"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":{"code":401,"status":"UNAUTHENTICATED","message":"bad key ` + apiKey + `"}}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:3426",
+		Providers: map[string]config.ProviderConfig{
+			"gemini": {
+				Channel:  domain.ChannelOfficialAPI,
+				Endpoint: srv.URL,
+				Accounts: []config.AccountConfig{
+					{
+						ID:       "gem-cli",
+						Enabled:  true,
+						VaultKey: "gemini/cli",
+						Buckets: []config.BucketConfig{
+							{Kind: domain.BucketMonthlySub, DailySoftLimit: 10},
+						},
+					},
+				},
+			},
+		},
+	}
+	cfgBytes, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal cfg: %v", err)
+	}
+	cfgPath := filepath.Join(dataDir, "difflo.json")
+	if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+		t.Fatalf("write cfg: %v", err)
+	}
+
+	// Store API key via `difflo auth set-key` CLI.
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"auth", "set-key", "--data-dir", dataDir, "--key", "gemini/cli", "--stdin"}, strings.NewReader(apiKey+"\n"), &stdout, &stderr, serveHooks{})
+	if code != 0 {
+		t.Fatalf("auth set-key failed: code=%d stderr=%s", code, stderr.String())
+	}
+
+	// 1. Default `difflo doctor` must remain strictly offline.
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"doctor", "--config", cfgPath}, strings.NewReader(""), &stdout, &stderr, serveHooks{})
+	if code != 0 {
+		t.Fatalf("offline doctor exit=%d stderr=%s", code, stderr.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("default difflo doctor made %d external HTTP requests (must be 0)", hits.Load())
+	}
+	var offlineRep app.DoctorReport
+	if err := json.Unmarshal(stdout.Bytes(), &offlineRep); err != nil {
+		t.Fatalf("decode offline doctor: %v", err)
+	}
+	if !offlineRep.Ready || !slices.Contains(offlineRep.Adapters, "gemini") || len(offlineRep.Probes) != 0 {
+		t.Fatalf("unexpected offline doctor report: %+v", offlineRep)
+	}
+
+	// 2. `--account` without `--probe` must fail argument validation with code 2.
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"doctor", "--config", cfgPath, "--account", "gem-cli"}, strings.NewReader(""), &stdout, &stderr, serveHooks{})
+	if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("expected code=2 on --account without --probe, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// 3. Explicit `difflo doctor --probe` calls GET /v1beta/models and reports available models.
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"doctor", "--config", cfgPath, "--probe"}, strings.NewReader(""), &stdout, &stderr, serveHooks{})
+	if code != 0 {
+		t.Fatalf("doctor --probe exit=%d stderr=%s stdout=%s", code, stderr.String(), stdout.String())
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 GET /v1beta/models hit on --probe, got %d", hits.Load())
+	}
+	var probeRep app.DoctorReport
+	if err := json.Unmarshal(stdout.Bytes(), &probeRep); err != nil {
+		t.Fatalf("decode probe doctor: %v", err)
+	}
+	if !probeRep.Ready || len(probeRep.Probes) != 1 || probeRep.Probes[0].Status != "ok" ||
+		!slices.Equal(probeRep.Probes[0].Models, []string{"gemini-3.1-flash-image-preview"}) {
+		t.Fatalf("unexpected probe report: %+v", probeRep)
+	}
+
+	// 4. Upstream 401 failure returns exit code 1 and never leaks raw API key.
+	statusCode.Store(http.StatusUnauthorized)
+	stdout.Reset()
+	stderr.Reset()
+	code = run(context.Background(), []string{"doctor", "--config", cfgPath, "--probe", "--account", "gem-cli"}, strings.NewReader(""), &stdout, &stderr, serveHooks{})
+	if code != 1 {
+		t.Fatalf("expected exit code 1 on failed 401 probe, got %d", code)
+	}
+	if strings.Contains(stdout.String(), apiKey) || strings.Contains(stderr.String(), apiKey) {
+		t.Fatalf("raw API key leaked in CLI output: stdout=%s stderr=%s", stdout.String(), stderr.String())
 	}
 }

@@ -89,7 +89,7 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 		triedAccountBuckets[abKey] = true
 		triedCount++
 
-		cand, blacklistAccount, code, attemptErr, ok := e.tryPrepareCandidate(jobCtx, entry, decision)
+		cand, blacklistAccount, code, attemptErr, ok := e.tryPrepareCandidate(jobCtx, entry, decision, accounts)
 		if !ok {
 			if e.shouldAbortRun(jobCtx, entry) {
 				e.abortOrCancel(jobCtx, entry, -1, "job canceled during candidate failover")
@@ -139,10 +139,31 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 	_ = e.persistJob(entry)
 }
 
+func (e *Engine) estimateReservationCost(spec domain.JobSpec, decision domain.RouteDecision, accounts []domain.AccountState) float64 {
+	if e.cfg.CostEstimator == nil {
+		if decision.UseRelax || decision.BucketKind == domain.BucketRelaxFree {
+			return 0
+		}
+		for _, acc := range accounts {
+			if acc.ID != decision.AccountID {
+				continue
+			}
+			for _, b := range acc.Buckets {
+				if b.Kind == decision.BucketKind && !b.KnownExact && b.Remaining <= 0 {
+					return 0
+				}
+			}
+			break
+		}
+	}
+	return e.estimateCost(spec, decision)
+}
+
 func (e *Engine) tryPrepareCandidate(
 	jobCtx context.Context,
 	entry *jobEntry,
 	decision domain.RouteDecision,
+	accounts []domain.AccountState,
 ) (cand preparedCandidate, blacklistAccount bool, errCode string, attemptErr error, ok bool) {
 	attemptStartedAt := e.now()
 	attemptIdx := entry.startAttempt(decision, attemptStartedAt)
@@ -157,7 +178,7 @@ func (e *Engine) tryPrepareCandidate(
 	}
 
 	spec := entry.specSnapshot()
-	estimatedCost := e.estimateCost(spec, decision)
+	estimatedCost := e.estimateReservationCost(spec, decision, accounts)
 	res, acqErr := e.ledger.AcquireSlot(jobCtx, decision.AccountID, decision.BucketKind, estimatedCost, e.cfg.LeaseTTL)
 	if acqErr != nil {
 		if e.shouldAbortRun(jobCtx, entry) {

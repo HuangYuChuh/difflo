@@ -465,20 +465,26 @@ func TestResolveGenerateContentURLValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	want := "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent"
+	want := DefaultBaseURL + "/v1beta/models/gemini-3.1-flash-image-preview:generateContent"
 	if u != want {
 		t.Fatalf("got %q, want %q", u, want)
 	}
 
-	u2, err := resolveGenerateContentURL("http://127.0.0.1:38000/v1beta/", "gemini-3.1-flash-image")
+	u2, err := resolveGenerateContentURL(DefaultBaseURL+"/v1beta/", "gemini-3.1-flash-image")
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if u2 != "http://127.0.0.1:38000/v1beta/models/gemini-3.1-flash-image:generateContent" {
+	if u2 != DefaultBaseURL+"/v1beta/models/gemini-3.1-flash-image:generateContent" {
 		t.Fatalf("unexpected normalized v1beta url: %q", u2)
 	}
 
-	if _, err := resolveGenerateContentURL("http://127.0.0.1:38000", "../etc/passwd"); !errors.Is(err, ErrInvalidParameter) {
-		t.Fatalf("expected ErrInvalidParameter for path traversal model, got %v", err)
+	for _, badModel := range []string{"../etc/passwd", "foo%2fbar", "foo:streamGenerateContent", "bad model"} {
+		if _, err := resolveGenerateContentURL(DefaultBaseURL, badModel); !errors.Is(err, ErrInvalidParameter) {
+			t.Fatalf("expected ErrInvalidParameter for %q, got %v", badModel, err)
+		}
+	}
+
+	if _, err := resolveGenerateContentURL(DefaultBaseURL+"?key=AIzaShouldNeverBeInQuery12345", "gemini-3.1-flash-image"); !errors.Is(err, ErrInvalidParameter) {
+		t.Fatalf("expected ErrInvalidParameter when base_url includes query parameters, got %v", err)
 	}
 }

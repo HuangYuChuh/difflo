@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,4 +249,442 @@ func TestBuildFromConfigGeminiEndToEndWithFailoverAndReference(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for Gemini job to succeed")
+}
+
+func TestBuildFromConfigGeminiOpenAIImagesGenerationsEndToEnd(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	dataDir := filepath.Join(t.TempDir(), "difflo-openai-e2e")
+	outPNG := makeSmallPNG(t)
+	outB64 := base64.StdEncoding.EncodeToString(outPNG)
+
+	var (
+		mu      sync.Mutex
+		gotPath string
+		gotKey  string
+		gotBody map[string]any
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var decoded map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&decoded)
+		mu.Lock()
+		gotPath = r.URL.Path
+		gotKey = r.Header.Get("x-goog-api-key")
+		gotBody = decoded
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{
+					"finishReason": "STOP",
+					"content": map[string]any{
+						"parts": []map[string]any{
+							{"inlineData": map[string]any{"mimeType": "image/png", "data": outB64}},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	bypass := true
+	cfg := config.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Providers: map[string]config.ProviderConfig{
+			"gemini": {
+				Channel:      domain.ChannelOfficialAPI,
+				BypassProxy:  &bypass,
+				Endpoint:     upstream.URL,
+				DefaultModel: "gemini-3.1-flash-image-preview",
+				ModelMap: map[string]string{
+					"gemini-3.1-flash-image-preview": "gemini-3.1-flash-image",
+				},
+				Accounts: []config.AccountConfig{
+					{
+						ID:             "gem-openai",
+						Enabled:        true,
+						Priority:       1,
+						VaultKey:       "gemini/openai",
+						DailySoftLimit: 20,
+						Buckets: []config.BucketConfig{
+							{Kind: domain.BucketMonthlySub, DailySoftLimit: 20},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	rt, err := BuildFromConfig(ctx, cfg, BuildOptions{Version: "0.2.0-test"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(ctx) }()
+
+	if err := rt.Vault.Set("gemini/openai", vault.NewSecretString("openai-bridge-gemini-key")); err != nil {
+		t.Fatalf("vault set: %v", err)
+	}
+
+	ts := httptest.NewServer(rt.HTTPServer.Handler)
+	defer ts.Close()
+
+	rt.PublicBaseURL = ts.URL
+
+	reqBody := `{"model":"auto","prompt":"minimalist desk lamp","size":"1792x1024"}`
+	resp, err := ts.Client().Post(ts.URL+"/v1/images/generations", "application/json", strings.NewReader(reqBody))
+	if err != nil {
+		t.Fatalf("POST /v1/images/generations: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("OpenAI status=%d body=%s", resp.StatusCode, string(raw))
+	}
+
+	var oaiResp struct {
+		Created int64 `json:"created"`
+		Data    []struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&oaiResp); err != nil {
+		t.Fatalf("decode openai response: %v", err)
+	}
+	if len(oaiResp.Data) != 1 || !strings.HasPrefix(oaiResp.Data[0].URL, ts.URL+"/v1/media/assets/") {
+		t.Fatalf("expected persisted asset URL under gateway, got %+v", oaiResp)
+	}
+
+	mu.Lock()
+	pathSnap := gotPath
+	keySnap := gotKey
+	bodySnap := gotBody
+	mu.Unlock()
+
+	if pathSnap != "/v1beta/models/gemini-3.1-flash-image:generateContent" {
+		t.Fatalf("unexpected upstream path: %q", pathSnap)
+	}
+	if keySnap != "openai-bridge-gemini-key" {
+		t.Fatalf("unexpected x-goog-api-key: %q", keySnap)
+	}
+	genCfg, _ := bodySnap["generationConfig"].(map[string]any)
+	imgCfg, _ := genCfg["imageConfig"].(map[string]any)
+	if imgCfg["aspectRatio"] != "16:9" || imgCfg["imageSize"] != "1K" {
+		t.Fatalf("expected size 1792x1024 mapped to aspectRatio=16:9 imageSize=1K, got %+v", imgCfg)
+	}
+
+	imgResp, err := ts.Client().Get(oaiResp.Data[0].URL)
+	if err != nil {
+		t.Fatalf("download persisted image: %v", err)
+	}
+	imgBytes, _ := io.ReadAll(imgResp.Body)
+	_ = imgResp.Body.Close()
+	if imgResp.StatusCode != http.StatusOK || !bytes.Equal(imgBytes, outPNG) {
+		t.Fatalf("persisted image mismatch: status=%d len=%d", imgResp.StatusCode, len(imgBytes))
+	}
+}
+
+func TestBuildFromConfigGeminiMCPGenerateImageEndToEnd(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	dataDir := filepath.Join(t.TempDir(), "difflo-mcp-e2e")
+	refPNG := makeSmallPNG(t)
+	outPNG := makeSmallPNG(t)
+	outB64 := base64.StdEncoding.EncodeToString(outPNG)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models/gemini-3.1-flash-image-preview:generateContent" {
+			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("x-goog-api-key") != "mcp-gemini-key" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{
+					"finishReason": "STOP",
+					"content": map[string]any{
+						"parts": []map[string]any{
+							{"inlineData": map[string]any{"mimeType": "image/png", "data": outB64}},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	bypass := true
+	cfg := config.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Providers: map[string]config.ProviderConfig{
+			"gemini": {
+				Channel:      domain.ChannelOfficialAPI,
+				BypassProxy:  &bypass,
+				Endpoint:     upstream.URL,
+				DefaultModel: "gemini-3.1-flash-image-preview",
+				Accounts: []config.AccountConfig{
+					{
+						ID:       "gem-mcp",
+						Enabled:  true,
+						VaultKey: "gemini/mcp",
+						Buckets: []config.BucketConfig{
+							{Kind: domain.BucketMonthlySub, DailySoftLimit: 10},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	rt, err := BuildFromConfig(ctx, cfg, BuildOptions{Version: "0.2.0-test"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(ctx) }()
+
+	if err := rt.Vault.Set("gemini/mcp", vault.NewSecretString("mcp-gemini-key")); err != nil {
+		t.Fatalf("vault set: %v", err)
+	}
+
+	ts := httptest.NewServer(rt.HTTPServer.Handler)
+	defer ts.Close()
+	rt.PublicBaseURL = ts.URL
+
+	// Stage reference image asset.
+	meta, err := rt.AssetStore.Save(ctx, "ref.png", "image/png", refPNG)
+	if err != nil {
+		t.Fatalf("AssetStore.Save: %v", err)
+	}
+
+	mcpCall := `{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"generate_image","_meta":{"progressToken":"tok-gem-1"},"arguments":{"prompt":"architectural sketch","model":"auto","aspect_ratio":"16:9","resolution":"2K","reference_ids":["` + meta.AssetID + `"]}}}`
+	mcpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", strings.NewReader(mcpCall))
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpReq.Header.Set("Accept", "application/json, text/event-stream")
+
+	mcpResp, err := ts.Client().Do(mcpReq)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	rawMCP, _ := io.ReadAll(mcpResp.Body)
+	_ = mcpResp.Body.Close()
+	if mcpResp.StatusCode != http.StatusOK {
+		t.Fatalf("MCP status=%d body=%s", mcpResp.StatusCode, string(rawMCP))
+	}
+
+	// Extract final JSON-RPC response object (supports either direct JSON or SSE data lines).
+	var rpcPayload []byte
+	if strings.Contains(mcpResp.Header.Get("Content-Type"), "text/event-stream") {
+		for _, line := range strings.Split(string(rawMCP), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if after, ok := strings.CutPrefix(trimmed, "data:"); ok {
+				candidate := strings.TrimSpace(after)
+				if strings.Contains(candidate, `"id":42`) {
+					rpcPayload = []byte(candidate)
+				}
+			}
+		}
+	} else {
+		rpcPayload = rawMCP
+	}
+	if len(rpcPayload) == 0 {
+		t.Fatalf("missing JSON-RPC id=42 response in MCP payload: %s", string(rawMCP))
+	}
+
+	var rpcResp struct {
+		Result struct {
+			IsError           bool `json:"isError"`
+			StructuredContent struct {
+				Provider  string          `json:"provider"`
+				AccountID string          `json:"account_id"`
+				Phase     domain.JobPhase `json:"phase"`
+				MediaURLs []string        `json:"media_urls"`
+				Assets    []struct {
+					AssetID string `json:"asset_id"`
+					URL     string `json:"url"`
+				} `json:"assets"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rpcPayload, &rpcResp); err != nil {
+		t.Fatalf("decode MCP JSON-RPC result: %v (raw=%s)", err, string(rpcPayload))
+	}
+	sc := rpcResp.Result.StructuredContent
+	if rpcResp.Result.IsError || sc.Phase != domain.PhaseSucceeded || sc.Provider != "gemini" || sc.AccountID != "gem-mcp" {
+		t.Fatalf("unexpected MCP generate_image result: %+v", rpcResp.Result)
+	}
+	if len(sc.MediaURLs) != 1 || len(sc.Assets) != 1 || !strings.HasPrefix(sc.Assets[0].URL, ts.URL+"/v1/media/assets/") {
+		t.Fatalf("expected persisted media asset in MCP output, got %+v", sc)
+	}
+
+	assetResp, err := ts.Client().Get(sc.Assets[0].URL)
+	if err != nil {
+		t.Fatalf("fetch MCP asset: %v", err)
+	}
+	assetBytes, _ := io.ReadAll(assetResp.Body)
+	_ = assetResp.Body.Close()
+	if assetResp.StatusCode != http.StatusOK || !bytes.Equal(assetBytes, outPNG) {
+		t.Fatalf("persisted MCP asset bytes mismatch: status=%d len=%d", assetResp.StatusCode, len(assetBytes))
+	}
+}
+
+func TestBuildFromConfigGeminiQuoteDryRunAndDoctorOfflineVsProbe(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	dataDir := filepath.Join(t.TempDir(), "difflo-quote-probe")
+	const secret = "AIzaDoctorProbeSecret9988776655"
+
+	var upstreamHits atomic.Int32
+	var probeStatus atomic.Int32
+	probeStatus.Store(http.StatusOK)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if r.Method == http.MethodGet && r.URL.Path == "/v1beta/models" {
+			code := int(probeStatus.Load())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			if code == http.StatusOK {
+				_, _ = w.Write([]byte(`{"models":[{"name":"models/gemini-3.1-flash-image-preview"},{"name":"models/gemini-2.5-flash-image"}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"error":{"code":401,"status":"UNAUTHENTICATED","message":"invalid key ` + secret + `"}}`))
+			}
+			return
+		}
+		http.Error(w, "unexpected request", http.StatusNotFound)
+	}))
+	defer upstream.Close()
+
+	cfg := config.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Providers: map[string]config.ProviderConfig{
+			"gemini": {
+				Channel:  domain.ChannelOfficialAPI,
+				Endpoint: upstream.URL,
+				Accounts: []config.AccountConfig{
+					{
+						ID:             "gem-sub",
+						Enabled:        true,
+						Priority:       1,
+						VaultKey:       "gemini/sub",
+						DailySoftLimit: 25,
+						Buckets: []config.BucketConfig{
+							{Kind: domain.BucketMonthlySub, DailySoftLimit: 25},
+						},
+					},
+					{
+						ID:           "gem-payg",
+						Enabled:      true,
+						Priority:     2,
+						VaultKey:     "gemini/payg",
+						CostPerImage: 0.04,
+						Buckets: []config.BucketConfig{
+							{Kind: domain.BucketPaygCash, Remaining: 50, KnownExact: true},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	rt, err := BuildFromConfig(ctx, cfg, BuildOptions{Version: "0.2.0-test"})
+	if err != nil {
+		t.Fatalf("BuildFromConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(ctx) }()
+
+	_ = rt.Vault.Set("gemini/sub", vault.NewSecretString(secret))
+	_ = rt.Vault.Set("gemini/payg", vault.NewSecretString(secret))
+
+	ts := httptest.NewServer(rt.HTTPServer.Handler)
+	defer ts.Close()
+
+	// 1. POST /v1/media/quote dry-run with 3 reference IDs (within default MaxReferences=14).
+	quoteBody := `{"kind":"image","model":"auto","prompt":"poster concept","aspect_ratio":"16:9","resolution":"2K","reference_ids":["r1","r2","r3"],"route_mode":"smart_burn"}`
+	qResp, err := ts.Client().Post(ts.URL+"/v1/media/quote", "application/json", strings.NewReader(quoteBody))
+	if err != nil {
+		t.Fatalf("POST /v1/media/quote: %v", err)
+	}
+	defer func() { _ = qResp.Body.Close() }()
+	if qResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(qResp.Body)
+		t.Fatalf("quote status=%d body=%s", qResp.StatusCode, string(raw))
+	}
+	var quoted struct {
+		Candidates []struct {
+			Provider   string            `json:"provider"`
+			AccountID  string            `json:"account_id"`
+			BucketKind domain.BucketKind `json:"bucket_kind"`
+		} `json:"candidates"`
+	}
+	if err := json.NewDecoder(qResp.Body).Decode(&quoted); err != nil {
+		t.Fatalf("decode quote: %v", err)
+	}
+	if len(quoted.Candidates) != 2 ||
+		quoted.Candidates[0].AccountID != "gem-sub" || quoted.Candidates[0].BucketKind != domain.BucketMonthlySub ||
+		quoted.Candidates[1].AccountID != "gem-payg" || quoted.Candidates[1].BucketKind != domain.BucketPaygCash {
+		t.Fatalf("unexpected dry-run quote ranking: %+v", quoted.Candidates)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("quote dry-run must make zero upstream requests, got %d", upstreamHits.Load())
+	}
+
+	// Verify default conservative MaxConcurrency=2 and zero credit deduction.
+	quotaSnap, err := rt.Quota(ctx, false)
+	if err != nil {
+		t.Fatalf("Quota: %v", err)
+	}
+	for _, acc := range quotaSnap.Accounts {
+		if acc.MaxConcurrency != 2 {
+			t.Fatalf("expected default gemini MaxConcurrency=2 for %s, got %d", acc.ID, acc.MaxConcurrency)
+		}
+		if acc.ID == "gem-payg" && acc.Buckets[0].Remaining != 50 {
+			t.Fatalf("quote dry-run mutated balance: %+v", acc.Buckets)
+		}
+	}
+
+	// 2. Default Doctor(ctx) must remain strictly offline (zero upstream requests).
+	docOffline, err := rt.Doctor(ctx)
+	if err != nil || !docOffline.Ready || len(docOffline.Probes) != 0 {
+		t.Fatalf("unexpected offline doctor: %+v err=%v", docOffline, err)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("default offline Doctor made %d upstream call(s)", upstreamHits.Load())
+	}
+
+	// 3. Explicit DoctorWithOptions(Probe: true) probes GET /v1beta/models.
+	docProbed, err := rt.DoctorWithOptions(ctx, DoctorOptions{Probe: true, AccountID: "gem-sub"})
+	if err != nil || !docProbed.Ready || len(docProbed.Probes) != 1 {
+		t.Fatalf("expected healthy probe report, got %+v err=%v", docProbed, err)
+	}
+	if docProbed.Probes[0].Status != "ok" || !slices.Equal(docProbed.Probes[0].Models, []string{"gemini-3.1-flash-image-preview", "gemini-2.5-flash-image"}) {
+		t.Fatalf("unexpected probe models: %+v", docProbed.Probes[0])
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("expected 1 probe request, got %d", upstreamHits.Load())
+	}
+
+	// 4. Failing 401 probe marks Ready=false and redacts raw secret.
+	probeStatus.Store(http.StatusUnauthorized)
+	docFailed, err := rt.DoctorWithOptions(ctx, DoctorOptions{Probe: true, AccountID: "gem-sub"})
+	if err == nil || docFailed.Ready || docFailed.Status != "degraded" {
+		t.Fatalf("expected degraded probe failure, got %+v err=%v", docFailed, err)
+	}
+	rawJSON, _ := json.Marshal(docFailed)
+	if strings.Contains(string(rawJSON), secret) || strings.Contains(err.Error(), secret) {
+		t.Fatalf("probe failure leaked raw secret: json=%s err=%v", string(rawJSON), err)
+	}
 }

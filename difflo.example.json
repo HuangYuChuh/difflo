@@ -39,7 +39,7 @@
           "alias": "Gemini Official API Example",
           "enabled": false,
           "priority": 5,
-          "max_concurrency": 4,
+          "max_concurrency": 2,
           "vault_key": "gemini/default",
           "cost_per_image": 0.04,
           "buckets": [

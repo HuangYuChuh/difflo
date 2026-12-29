@@ -52,6 +52,8 @@ type Config struct {
 	PersistOutputs    bool
 	MediaHTTPClient   *http.Client
 	KlingBypassProxy  *bool
+	BypassProxyHosts  []string
+	BypassPrivateIPs  bool
 	Adapters          map[string]adapter.ProviderAdapter
 	EngineConfig      engine.Config
 	GatewayOptions    []gateway.Option
@@ -60,17 +62,18 @@ type Config struct {
 }
 
 type DoctorReport struct {
-	Status        string   `json:"status"`
-	Ready         bool     `json:"ready"`
-	Version       string   `json:"version"`
-	DataDir       string   `json:"data_dir,omitempty"`
-	VaultSource   string   `json:"vault_source,omitempty"`
-	LedgerBackend string   `json:"ledger_backend"`
-	DBPath        string   `json:"db_path,omitempty"`
-	AccountCount  int      `json:"account_count"`
-	AdapterCount  int      `json:"adapter_count"`
-	Adapters      []string `json:"adapters"`
-	Error         string   `json:"error,omitempty"`
+	Status        string               `json:"status"`
+	Ready         bool                 `json:"ready"`
+	Version       string               `json:"version"`
+	DataDir       string               `json:"data_dir,omitempty"`
+	VaultSource   string               `json:"vault_source,omitempty"`
+	LedgerBackend string               `json:"ledger_backend"`
+	DBPath        string               `json:"db_path,omitempty"`
+	AccountCount  int                  `json:"account_count"`
+	AdapterCount  int                  `json:"adapter_count"`
+	Adapters      []string             `json:"adapters"`
+	Probes        []AccountProbeResult `json:"probes,omitempty"`
+	Error         string               `json:"error,omitempty"`
 }
 
 type Runtime struct {
@@ -242,7 +245,11 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
 		// 任务只保存素材路径。响应时再使用当前网关地址，避免把端口或代理前缀永久写入新任务。
 		engineCfg.MediaPersister = NewStagingPersisterWithOptions(assetStore, nil,
-			cfg.MediaHTTPClient, MediaPersistOptions{KlingBypassProxy: cfg.KlingBypassProxy})
+			cfg.MediaHTTPClient, MediaPersistOptions{
+				KlingBypassProxy: cfg.KlingBypassProxy,
+				BypassProxyHosts: slices.Clone(cfg.BypassProxyHosts),
+				BypassPrivateIPs: cfg.BypassPrivateIPs,
+			})
 	}
 
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)

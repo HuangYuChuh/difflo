@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +31,8 @@ const (
 // MediaPersistOptions configures transient retry behavior when downloading upstream media.
 type MediaPersistOptions struct {
 	KlingBypassProxy *bool
+	BypassProxyHosts []string
+	BypassPrivateIPs bool
 	MaxAttempts      int
 	Backoff          func(attempt int) time.Duration
 }
@@ -73,7 +77,7 @@ func NewStagingPersisterWithOptions(
 	}
 	client := httpClient
 	if client == nil {
-		client = newMediaDownloadHTTPClient()
+		client = newMediaDownloadHTTPClientWithOptions(opts)
 	}
 	klingClient := newKlingMediaClient(opts.KlingBypassProxy)
 
@@ -348,14 +352,37 @@ func newKlingMediaClient(bypass *bool) *http.Client {
 }
 
 func newMediaDownloadHTTPClient() *http.Client {
+	return newMediaDownloadHTTPClientWithOptions(MediaPersistOptions{})
+}
+
+func newMediaDownloadHTTPClientWithOptions(opts MediaPersistOptions) *http.Client {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return &http.Client{Timeout: defaultMediaDownloadTimeout}
 	}
+	hostSet := make([]string, 0, len(opts.BypassProxyHosts))
+	for _, h := range opts.BypassProxyHosts {
+		if clean := strings.ToLower(strings.TrimSpace(h)); clean != "" && !slices.Contains(hostSet, clean) {
+			hostSet = append(hostSet, clean)
+		}
+	}
+	bypassPrivate := opts.BypassPrivateIPs
+
 	tr := base.Clone()
 	tr.Proxy = func(req *http.Request) (*url.URL, error) {
-		if req != nil && req.URL != nil && shouldBypassMediaDownloadProxy(req.URL.Hostname()) {
-			return nil, nil
+		if req != nil && req.URL != nil {
+			host := strings.ToLower(strings.TrimSpace(req.URL.Hostname()))
+			if shouldBypassMediaDownloadProxy(host) || slices.Contains(hostSet, host) {
+				return nil, nil
+			}
+			if bypassPrivate {
+				if ip, err := netip.ParseAddr(host); err == nil {
+					unmapped := ip.Unmap()
+					if unmapped.IsLoopback() || unmapped.IsPrivate() || unmapped.IsLinkLocalUnicast() {
+						return nil, nil
+					}
+				}
+			}
 		}
 		return http.ProxyFromEnvironment(req)
 	}
