@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -44,6 +46,16 @@ func TestLivePublicDiscovery(t *testing.T) {
 
 // 仅查询已登录账号，不申请新授权，不写入第二份账号凭据。
 func TestLiveKlingReadOnly(t *testing.T) {
+	client, region, account := existingKlingLogin(t)
+	report, err := client.Check(t.Context(), account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLiveReport(t, client, region, account, report)
+}
+
+func existingKlingLogin(t *testing.T) (*Client, Region, string) {
+	t.Helper()
 	region := Region(os.Getenv("DIFFLO_KLING_REGION"))
 	if region == "" {
 		region = RegionCN
@@ -70,10 +82,11 @@ func TestLiveKlingReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := client.Check(t.Context(), account)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return client, region, account
+}
+
+func checkLiveReport(t *testing.T, client *Client, region Region, account string, report Report) {
+	t.Helper()
 	if report.Account != account || report.Region != region || slices.Contains(report.DuplicateLogins, account) {
 		t.Fatal("账号或区域校验失败")
 	}
@@ -96,4 +109,43 @@ func TestLiveKlingReadOnly(t *testing.T) {
 	t.Logf("已核对身份及积分，资源 %s，模型数 %d，草稿转成片 %t，文生音频 %t",
 		report.Resource, report.ModelCount, slices.Contains(report.GenerationTools, "draft_to_final_video"),
 		slices.Contains(report.GenerationTools, "text_to_audio"))
+}
+
+// 仅运行准备阶段，验证权限和真实参数。即使账号已开通，也绝不调用 Submit。
+func TestLiveKlingAudioPrepare(t *testing.T) {
+	client, region, account := existingKlingLogin(t)
+	ctx := t.Context()
+	report, err := client.Check(ctx, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProvider(ctx, Config{
+		Vault: client.store, JournalPath: ":memory:",
+		Accounts: map[string]AccountConfig{account: {Region: region}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { checkBinding(t, p.Close()) })
+	spec := domain.JobSpec{
+		Kind: domain.MediaAudio, IdempotencyKey: t.Name(), Model: "kling-audio-v1_0",
+		Prompt: "窗外的雨声", Extra: map[string]string{"mode": "fast"},
+	}
+	prepared, err := p.Prepare(ctx, account, spec)
+	supported := slices.Contains(report.GenerationTools, "text_to_audio") &&
+		slices.Contains(report.AvailableModels["text_to_audio"].Models, spec.Model)
+	if !report.CanGenerate || !supported {
+		if err == nil || prepared.Params != nil {
+			t.Fatal("账号未授权时生成了可提交的音频参数")
+		}
+		if report.CanGenerate && !errors.Is(err, adapter.ErrCandidateIneligible) {
+			t.Fatal("未开通的账号应在提交前被拒绝", err)
+		}
+		t.Log("已在准备阶段拒绝音频，未调用生成工具")
+		return
+	}
+	if err != nil || prepared.Params == nil {
+		t.Fatal("无法按现有账号声明准备文生音频请求", err)
+	}
+	t.Log("音频参数已核验，未调用生成工具")
 }

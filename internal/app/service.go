@@ -313,6 +313,10 @@ func inferMimeType(rawURL string) string {
 		return "image/gif"
 	case ".mp4":
 		return "video/mp4"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".wav":
+		return "audio/wav"
 	case ".webm":
 		return "video/webm"
 	case ".mov":

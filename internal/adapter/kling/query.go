@@ -18,6 +18,8 @@ type work struct {
 	ContentType   string `json:"contentType"`
 	URL           string `json:"url"`
 	WatermarkFree string `json:"urlWithoutWatermark"`
+	AudioMP3      string `json:"audio_mp3"`
+	AudioWAV      string `json:"audio_wav"`
 }
 
 type queryResponse struct {
@@ -173,7 +175,7 @@ func (c accountClient) status(r queryResponse, cost *float64) (adapter.UpstreamS
 				continue
 			}
 			raw, valid := item.resultURL(c.region, c.watermarkFree)
-			if !valid || (item.ContentType != "image" && item.ContentType != "video") {
+			if !valid {
 				return adapter.UpstreamStatus{}, errors.New("kling: missing or untrusted work URL")
 			}
 			status.MediaURLs = append(status.MediaURLs, raw)

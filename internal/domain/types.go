@@ -8,6 +8,7 @@ type MediaKind string
 const (
 	MediaImage MediaKind = "image"
 	MediaVideo MediaKind = "video"
+	MediaAudio MediaKind = "audio"
 )
 
 // RouteMode 标识网关智能路由策略。

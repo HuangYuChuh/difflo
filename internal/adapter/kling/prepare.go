@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,9 @@ func selectTool(spec domain.JobSpec, refs map[string]domain.MediaKind) (string, 
 			return "image_to_image", spec
 		}
 		return "text_to_image", spec
+	}
+	if spec.Kind == domain.MediaAudio {
+		return "text_to_audio", spec
 	}
 	if spec.Extra["motionDirection"] != "" || spec.Extra["motionId"] != "" {
 		return "motion_control", spec
@@ -92,6 +96,9 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if strings.TrimSpace(spec.IdempotencyKey) == "" {
 		return empty, errors.New("kling: missing idempotency key")
 	}
+	if err := spec.ValidateAudio(); err != nil {
+		return empty, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
+	}
 	refs, err := p.references(ctx, spec.ReferenceIDs)
 	if err != nil {
 		return empty, err
@@ -111,8 +118,11 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if c.binding == "" || c.binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, fmt.Errorf("%w: reload newly linked account before generation", adapter.ErrCandidateIneligible)
 	}
-	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i",
-		map[string]any{"tools": []string{tool}, "taskTraceId": trace.String()})
+	discovery := map[string]any{"taskTraceId": trace.String()}
+	if spec.Kind != domain.MediaAudio {
+		discovery["tools"] = []string{tool}
+	}
+	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i", discovery)
 	if err != nil {
 		return empty, err
 	}
@@ -120,6 +130,11 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if err := json.Unmarshal(raw, &id); err != nil || id.User.ID <= 0 ||
 		strconv.FormatInt(id.User.ID, 10) != b.Subject.Expose() || id.Models == nil {
 		return empty, errors.New("kling: invalid model catalog or changed account")
+	}
+	if spec.Kind == domain.MediaAudio {
+		if err := b.requireTool(ctx, account, tool, id.Models); err != nil {
+			return empty, err
+		}
 	}
 	plan, err := id.Models.PlanTool(tool, spec, refs)
 	if err != nil {
@@ -165,4 +180,15 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	return adapter.PreparedPayload{
 		Provider: ProviderName, AccountID: account, Params: map[string]any{"task": task},
 	}, nil
+}
+
+func (b authorization) requireTool(ctx context.Context, account, name string, catalog ModelCatalog) error {
+	tools, err := b.remote.ListTools(ctx, account, b.AccessToken)
+	if err != nil {
+		return errors.New("kling: cannot verify current tool list")
+	}
+	if !slices.Contains(catalog.generationTools(tools), name) {
+		return fmt.Errorf("%w: kling account does not have %s", adapter.ErrCandidateIneligible, name)
+	}
+	return nil
 }

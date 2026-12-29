@@ -97,7 +97,7 @@ func ClampProgress(p int) int {
 }
 
 func IsValidMediaKind(kind domain.MediaKind) bool {
-	return kind == domain.MediaImage || kind == domain.MediaVideo
+	return kind == domain.MediaImage || kind == domain.MediaVideo || kind == domain.MediaAudio
 }
 
 func IsValidRouteMode(mode domain.RouteMode) bool {

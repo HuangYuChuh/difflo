@@ -18,6 +18,7 @@ import (
 const (
 	ToolGenerateImage  = "generate_image"
 	ToolSubmitVideoJob = "submit_video_job"
+	ToolSubmitAudioJob = "submit_audio_job"
 	ToolGetMediaJob    = "get_media_job"
 )
 
@@ -118,15 +119,16 @@ func coreToolDefinitions() []ToolDefinition {
 				"additionalProperties": false,
 			},
 		},
+		audioDefinition(routeModeSchema),
 		{
 			Name:        ToolGetMediaJob,
-			Description: "Query the normalized status, progress (0-100), media URLs, and structured error of an image or video job.",
+			Description: "Query the status, progress, media URLs and error of an image, video or audio job.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"job_id": map[string]any{
 						"type":        "string",
-						"description": "Job identifier returned by submit_video_job or POST /v1/media/jobs.",
+						"description": "Job identifier returned by an asynchronous submission.",
 					},
 				},
 				"required":             []string{"job_id"},
@@ -178,7 +180,9 @@ type GenerateImageOutput struct {
 	Error      *gateway.JobError        `json:"error,omitempty"`
 }
 
-type SubmitVideoOutput struct {
+type SubmitVideoOutput = SubmitJobOutput
+
+type SubmitJobOutput struct {
 	JobID     string           `json:"job_id"`
 	Kind      domain.MediaKind `json:"kind"`
 	Model     string           `json:"model"`
@@ -306,6 +310,8 @@ func (s *Server) executeToolCall(ctx context.Context, params CallToolParams, emi
 		return s.callGenerateImage(ctx, params, emit)
 	case ToolSubmitVideoJob:
 		return s.callSubmitVideoJob(ctx, params)
+	case ToolSubmitAudioJob:
+		return s.callSubmitAudioJob(ctx, params)
 	case ToolGetMediaJob:
 		return s.callGetMediaJob(ctx, params)
 	default:
@@ -509,10 +515,6 @@ func (s *Server) callSubmitVideoJob(ctx context.Context, params CallToolParams) 
 		}
 	}
 
-	if s.jobs == nil {
-		return formatServiceToolError("", gateway.ErrServiceUnavailable), nil
-	}
-
 	spec := domain.JobSpec{
 		IdempotencyKey: strings.TrimSpace(args.IdempotencyKey),
 		Kind:           domain.MediaVideo,
@@ -525,7 +527,13 @@ func (s *Server) callSubmitVideoJob(ctx context.Context, params CallToolParams) 
 		RouteMode:      routeMode,
 		AllowRelax:     args.AllowRelax,
 	}
+	return s.submitAsync(ctx, spec)
+}
 
+func (s *Server) submitAsync(ctx context.Context, spec domain.JobSpec) (CallToolResult, *RPCError) {
+	if s.jobs == nil {
+		return formatServiceToolError("", gateway.ErrServiceUnavailable), nil
+	}
 	rec, err := s.jobs.SubmitJob(ctx, spec)
 	if err != nil {
 		return formatServiceToolError("", err), nil
@@ -541,12 +549,12 @@ func (s *Server) callSubmitVideoJob(ctx context.Context, params CallToolParams) 
 	}
 	resolvedModel := clean.Model
 	if resolvedModel == "" {
-		resolvedModel = model
+		resolvedModel = spec.Model
 	}
 
-	out := SubmitVideoOutput{
+	out := SubmitJobOutput{
 		JobID:     clean.JobID,
-		Kind:      domain.MediaVideo,
+		Kind:      spec.Kind,
 		Model:     resolvedModel,
 		Provider:  clean.Provider,
 		AccountID: clean.AccountID,

@@ -44,6 +44,14 @@ func TestChooseToolForMedia(t *testing.T) {
 	for _, kind := range p.Capabilities().MediaKinds {
 		spec := domain.JobSpec{Kind: kind}
 		textTool, _ := selectTool(spec, nil)
+		if kind == domain.MediaAudio {
+			spec.ReferenceIDs = []string{image}
+			spec.Prompt, spec.Model = "小雨", "kling-audio-v1_0"
+			if textTool != "text_to_audio" || spec.ValidateAudio() == nil {
+				t.Fatal("文生音频不能接受图片")
+			}
+			continue
+		}
 		withRef, _ := selectTool(spec, refs)
 		if textTool != "text_to_"+string(kind) || withRef != "image_to_"+string(kind) {
 			t.Fatal("素材类型选择错误", textTool, withRef)

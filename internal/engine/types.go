@@ -244,6 +244,10 @@ func isFiniteNonNegative(v float64) bool {
 func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	switch spec.Kind {
 	case domain.MediaImage, domain.MediaVideo:
+	case domain.MediaAudio:
+		if err := spec.ValidateAudio(); err != nil {
+			return domain.JobSpec{}, fmt.Errorf("%w: %w", ErrInvalidJobSpec, err)
+		}
 	default:
 		return domain.JobSpec{}, fmt.Errorf("%w: unsupported media kind %q", ErrInvalidJobSpec, spec.Kind)
 	}

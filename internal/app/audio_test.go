@@ -1,0 +1,48 @@
+package app
+
+import (
+	"bytes"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/HuangYuChuh/difflo/internal/gateway"
+	"github.com/HuangYuChuh/difflo/internal/staging"
+)
+
+// 两个文件由 FFmpeg 编码同一段 100 毫秒的白噪声。
+func TestAudioAssetsRoundTrip(t *testing.T) {
+	store, err := staging.NewFileAssetStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(gateway.NewServer("", "", gateway.WithAssetStore(store)).Handler())
+	defer server.Close()
+	save := NewStagingPersister(store, nil, nil)
+	for ext, mime := range map[string]string{"mp3": staging.MimeMP3, "wav": staging.MimeWAV} {
+		t.Run(ext, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "staging", "testdata", "noise."+ext))
+			if err != nil {
+				t.Fatal(err)
+			}
+			uri := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+			urls, err := save(t.Context(), []string{uri})
+			if err != nil || len(urls) != 1 {
+				t.Fatal("音频落盘失败", err)
+			}
+			resp, err := server.Client().Get(server.URL + urls[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			payload, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != mime || !bytes.Equal(data, payload) {
+				t.Fatal("读取音频的格式或内容不符", err)
+			}
+		})
+	}
+}

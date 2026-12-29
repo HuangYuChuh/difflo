@@ -156,6 +156,26 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 充足余额并不保证单次任务所需积分。只有可灵明确返回 `TASK.PointNotEnough` 且没有受理或扣费信号时，网关才允许尝试下一个账号。该拒绝条件取自官方客户端的错误约定，尚未用真实扣费请求验证。
 
+## 文生音频
+
+先执行 `difflo auth kling-login --account studio --check`。需要 `can_generate=true`、`generation_tools` 包含 `text_to_audio`，且 `available_models.text_to_audio.models` 包含所选模型。可灵按账号开放音频。Difflo 每次准备任务时重新查询工具和模型。没有权限时不会上传文件或发送生成请求。路由报价只检查本地配置与余额。
+
+以下 REST 请求会提交一次付费生成。使用 `POST /v1/media/jobs`，通过 `GET /v1/media/jobs/{job_id}` 查看作品和积分。请为每次新创作指定独立的 `idempotency_key`，重试沿用原值。
+
+```json
+{
+  "kind": "audio",
+  "model": "kling-audio-v1_0",
+  "prompt": "轻雨落在屋檐上，远处偶尔传来鸟叫。",
+  "extra": { "mode": "fast" },
+  "idempotency_key": "rain-001"
+}
+```
+
+MCP 使用 `submit_audio_job`，参数为 `model`、`prompt` 和可选的 `mode`、`route_mode`、`idempotency_key`，通过 `get_media_job` 查询。
+
+每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。支持 MP3 或 WAV 单文件，最大 100 MiB。只接受已核验的区域作品域名。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。音频成品字段、域名和积分尚缺有权限账号的实测。未接入参考音色、编辑或分轨压缩包。
+
 ## 中国站实测
 
 本次图生图使用一张 1280 × 800 的 PNG。图生视频直接引用可灵返回的图片网址。两次请求均设置 `imageCount=1`。表中积分来自提交回执，并与每次提交前后的可用余额差额一致。价格和可用模型以当前账号为准。

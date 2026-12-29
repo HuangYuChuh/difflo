@@ -47,6 +47,7 @@ var generationKinds = map[string]domain.MediaKind{
 	"text_to_image":  domain.MediaImage,
 	"image_to_image": domain.MediaImage,
 	"text_to_video":  domain.MediaVideo,
+	"text_to_audio":  domain.MediaAudio,
 	"image_to_video": domain.MediaVideo,
 	"motion_control": domain.MediaVideo,
 	"omni_ref_video": domain.MediaVideo,
@@ -71,6 +72,16 @@ func (c ModelCatalog) PlanTool(tool string, spec domain.JobSpec, refs map[string
 		return ToolPlan{}, fmt.Errorf("%w: kling model unavailable for %s", adapter.ErrCandidateIneligible, tool)
 	}
 	model := def.Models[idx]
+	if kind == domain.MediaAudio {
+		if err := spec.ValidateAudio(); err != nil {
+			return ToolPlan{}, err
+		}
+		mode := spec.Extra["mode"]
+		if mode == "" {
+			mode = "fast"
+		}
+		spec.Extra = map[string]string{"mode": mode, "count": "1"}
+	}
 	args, err := model.bindArguments(spec)
 	if err != nil {
 		return ToolPlan{}, err
@@ -79,7 +90,7 @@ func (c ModelCatalog) PlanTool(tool string, spec domain.JobSpec, refs map[string
 	if err != nil {
 		return ToolPlan{}, err
 	}
-	if len(model.Inputs) != 0 && len(inputs) == 0 {
+	if kind != domain.MediaAudio && len(model.Inputs) != 0 && len(inputs) == 0 {
 		return ToolPlan{}, errors.New("kling: reference media required")
 	}
 	return ToolPlan{Tool: tool, Model: name, arguments: args, inputs: inputs}, nil

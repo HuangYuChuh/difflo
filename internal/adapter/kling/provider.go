@@ -89,7 +89,7 @@ func (p *Provider) BindingID(account string) string {
 
 func (p *Provider) Capabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{
-		MediaKinds:    []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
+		MediaKinds:    []domain.MediaKind{domain.MediaImage, domain.MediaVideo, domain.MediaAudio},
 		MaxReferences: 15,
 	}
 }
