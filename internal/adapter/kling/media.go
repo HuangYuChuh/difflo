@@ -21,6 +21,12 @@ var verifiedHosts = map[Region]mediaHosts{
 	},
 }
 
+// GenerationReady 统一约束生成登录、路由、上传和提交。尚未核验的区域只允许查询。
+func (r Region) GenerationReady() bool {
+	hosts := verifiedHosts[r]
+	return len(hosts.result) > 0 && len(hosts.upload) > 0 && len(hosts.reference) > 0
+}
+
 func trustedMediaURL(raw string, hosts []string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.User == nil && u.Fragment == "" &&

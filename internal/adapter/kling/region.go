@@ -103,10 +103,18 @@ func New(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
 }
 
 func NewGenerationClient(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
-	if region != RegionCN {
-		return nil, errors.New("kling: generation is only enabled for cn")
+	if !region.GenerationReady() {
+		return nil, errors.New("kling: regional media hosts are not verified, only read access is available")
 	}
 	return newClient(region, store, bypassProxy, GenerationScopes)
+}
+
+// BypassProxy 使同一区域的授权、上传和成品下载使用一致的代理策略。
+func (r Region) BypassProxy(override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	return r == RegionCN
 }
 
 func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes string) (*Client, error) {
@@ -117,19 +125,15 @@ func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes strin
 	if store == nil {
 		return nil, mcpclient.ErrMissingVault
 	}
-	direct := region == RegionCN
-	if bypassProxy != nil {
-		direct = *bypassProxy
-	}
+	direct := region.BypassProxy(bypassProxy)
 	client := mcpclient.NewHTTPClient(30*time.Second, direct)
 	client.Transport = &regionalTransport{origin: origin, base: client.Transport}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	prefix := TokenPrefix + string(region) + "/"
 	layout := mcpclient.PrefixKeyLayout(prefix, PendingPrefix+string(region)+"/")
-	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}}
+	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}, "query_tasks": {}}
 	allowed := read
-	if scopes == GenerationScopes && region == RegionCN {
-		read["query_tasks"] = struct{}{}
+	if scopes == GenerationScopes && region.GenerationReady() {
 		allowed = maps.Clone(read)
 		allowed["file_upload"] = struct{}{}
 		allowed[finalTool] = struct{}{}

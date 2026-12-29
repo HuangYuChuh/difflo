@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/rand"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -19,6 +20,24 @@ func checkAccount(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestKlingRedirectStaysInRegion(t *testing.T) {
+	t.Parallel()
+	req, err := http.NewRequest(http.MethodGet, "https://p4-fdl.klingai.com/robots.txt", nil)
+	checkAccount(t, err)
+	req.Header.Set("Referer", "https://klingai.com/mcp/plugin")
+	cn := newKlingMediaClient(kling.RegionCN, nil)
+	global := newKlingMediaClient(kling.RegionGlobal, nil)
+	checkAccount(t, cn.CheckRedirect(req, nil))
+	if req.Header.Get("Referer") != "" || global.CheckRedirect(req, nil) == nil {
+		t.Fatal("海外下载不能跳到中国站，站内跳转也不能发送来源地址")
+	}
+	req, err = http.NewRequest(http.MethodGet, "https://kling.ai/mcp/plugin", nil)
+	checkAccount(t, err)
+	if cn.CheckRedirect(req, nil) == nil || global.CheckRedirect(req, nil) == nil {
+		t.Fatal("非作品地址不能用来下载媒体")
 	}
 }
 
@@ -75,7 +94,7 @@ func TestKlingRegionAndRemovedAccountsCannotSupplyRoutes(t *testing.T) {
 	if b := rows[0].Buckets[0]; b.Remaining != 0 || b.KnownExact || !rows[0].Capabilities.QueryOnly || rows[1].Enabled {
 		t.Fatal("切区继承了旧余额或已移除的账号仍启用")
 	}
-	for _, kind := range []domain.MediaKind{domain.MediaVideo, domain.MediaImage} {
+	for _, kind := range []domain.MediaKind{domain.MediaVideo, domain.MediaImage, domain.MediaAudio} {
 		if len(router.Plan(time.Now(), domain.JobSpec{Kind: kind}, rows, nil)) != 0 {
 			t.Fatal("海外站和已移除的账号不得参与生成")
 		}

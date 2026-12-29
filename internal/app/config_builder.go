@@ -377,7 +377,7 @@ func configuredStates(accounts []config.AccountConfig, adapters map[string]adapt
 		state := toAccountState(acc, adp)
 		if p, ok := adp.(*kling.Provider); ok {
 			state.BindingID = p.BindingID(acc.ID)
-			state.Capabilities.QueryOnly = acc.Region != string(kling.RegionCN)
+			state.Capabilities.QueryOnly = state.Capabilities.QueryOnly || !kling.Region(acc.Region).GenerationReady()
 		}
 		states = append(states, state)
 	}

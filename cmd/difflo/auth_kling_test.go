@@ -42,6 +42,7 @@ func TestKlingAuthRejectsInvalidArgsBeforeOpeningVault(t *testing.T) {
 		{"kling-login", "--account", "cn", "--check", "--callback-stdin"},
 		{"kling-login", "--account", "cn", "--browser", "--callback-stdin"},
 		{"kling-login", "--account", "cn", "--callback-stdin"},
+		{"kling-login", "--account", "cn", "--check-task-stdin"},
 		{"kling-login", "--account", "cn", "--callback-url", secret},
 	} {
 		out, diag := runKlingAuth(t, dir, nil, 2, args...)
@@ -56,6 +57,13 @@ func TestKlingAuthRejectsInvalidArgsBeforeOpeningVault(t *testing.T) {
 	}
 	for _, input := range []string{"  \r\n", strings.Repeat(secret, maxStdinSecretBytes/len(secret)+1)} {
 		runKlingAuth(t, dir, strings.NewReader(input), 2, "kling-login", "--account", "cn", "--callback-stdin")
+	}
+	for _, action := range []string{"--allow-generation", "--check", "--callback-stdin", "--listen", "--browser"} {
+		runKlingAuth(t, dir, strings.NewReader(secret), 2, "kling-login", "--account", "cn", "--check-task-stdin", action)
+	}
+	for _, input := range []string{" ", strings.Repeat(secret, 16), "https://kling.ai/?id=" + secret} {
+		out, diag := runKlingAuth(t, dir, strings.NewReader(input), 2, "kling-login", "--account", "cn", "--check-task-stdin")
+		assertNoSecretLeak(t, "invalid generation ID", out+diag, secret)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("参数错误时不能创建凭据库")
@@ -121,5 +129,20 @@ func TestKlingCallbackStdinAndPendingKeyPrivacy(t *testing.T) {
 	_, diag = runKlingAuth(t, dir, nil, 1, "kling-login", "--account", name, "--check")
 	if !strings.Contains(diag, "no matching login") {
 		t.Fatal("没有授权时应报告未登录")
+	}
+}
+
+func TestCheckTaskRequiresSavedLogin(t *testing.T) {
+	setIsolatedHome(t)
+	t.Setenv(config.MasterKeyEnvVar, "")
+	dir := t.TempDir()
+	id := rand.Text()
+	for _, region := range []string{"cn", "global"} {
+		out, diag := runKlingAuth(t, dir, strings.NewReader(id+"\r\n"), 1,
+			"kling-login", "--account", t.Name(), "--region", region, "--check-task-stdin")
+		assertNoSecretLeak(t, "check task", out+diag, id)
+		if out != "" || !strings.Contains(diag, "no matching login") || len(openDataDirVault(t, dir).List()) != 0 {
+			t.Fatal("核验现有任务不能启动新授权")
+		}
 	}
 }

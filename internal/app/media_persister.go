@@ -75,7 +75,8 @@ func NewStagingPersisterWithOptions(
 	if client == nil {
 		client = newMediaDownloadHTTPClient()
 	}
-	klingClient := newKlingMediaClient(opts.KlingBypassProxy)
+	klingCN := newKlingMediaClient(kling.RegionCN, opts.KlingBypassProxy)
+	klingGlobal := newKlingMediaClient(kling.RegionGlobal, opts.KlingBypassProxy)
 
 	return func(ctx context.Context, mediaURLs []string) ([]string, error) {
 		if ctx == nil {
@@ -97,11 +98,13 @@ func NewStagingPersisterWithOptions(
 
 			download := client
 			if kling.RegionCN.ValidResultURL(trimmed) {
-				download = klingClient
+				download = klingCN
+			} else if kling.RegionGlobal.ValidResultURL(trimmed) {
+				download = klingGlobal
 			}
 			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, download, trimmed, idx, opts)
 			if err != nil {
-				if download == klingClient {
+				if download == klingCN || download == klingGlobal {
 					return nil, fmt.Errorf("media[%d]: failed to download Kling work", idx)
 				}
 				return nil, fmt.Errorf("media[%d]: %s", idx, vault.Redact(err.Error()))
@@ -334,12 +337,12 @@ func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
 	return fmt.Sprintf("output_%d", idx), mimeType, decoded, nil
 }
 
-func newKlingMediaClient(bypass *bool) *http.Client {
-	direct := bypass == nil || *bypass
+func newKlingMediaClient(region kling.Region, bypass *bool) *http.Client {
+	direct := region.BypassProxy(bypass)
 	return mcpclient.NewSafeMediaHTTPClient(defaultMediaDownloadTimeout,
 		func(*url.URL) bool { return direct },
 		func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !kling.RegionCN.ValidResultURL(req.URL.String()) {
+			if len(via) >= 5 || !region.ValidResultURL(req.URL.String()) {
 				return errors.New("kling: refused media redirect")
 			}
 			req.Header.Del("Referer")

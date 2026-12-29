@@ -30,11 +30,8 @@ func (r queryResponse) currentDraft() (string, error) {
 }
 
 func completed(status string) bool {
-	switch strings.ToLower(status) {
-	case "completed", "succeed", "succeeded", "success":
-		return true
-	}
-	return false
+	phase, err := taskPhase(status)
+	return err == nil && phase == domain.PhaseSucceeded && !strings.EqualFold(status, "partial_completed")
 }
 
 // 确认后从原账号重查作品，workRef 只保留到本次提交。

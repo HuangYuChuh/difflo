@@ -30,18 +30,19 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	listen := fs.Bool("listen", false, "Print the local login page without launching a browser")
 	callback := fs.Bool("callback-stdin", false, "Read the callback URL from stdin")
 	check := fs.Bool("check", false, "Check the saved account and credits")
+	task := fs.Bool("check-task-stdin", false, "Read an existing generation ID from stdin and report only task status and media hosts")
 	create := fs.Bool("allow-generation", false, "Also request Kling generation permission")
 	if code, ok := parseAuthFlagSet(fs, "kling-login", args, stdout, stderr); !ok {
 		return code
 	}
 	account := strings.TrimSpace(*name)
 	actions := 0
-	for _, selected := range []bool{*browser, *listen, *callback, *check} {
+	for _, selected := range []bool{*browser, *listen, *callback, *check, *task} {
 		if selected {
 			actions++
 		}
 	}
-	if account == "" || actions > 1 {
+	if account == "" || actions > 1 || (*task && *create) {
 		_, _ = fmt.Fprintln(stderr, "difflo auth kling-login: specify an account and at most one action")
 		return 2
 	}
@@ -50,16 +51,16 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	var callbackURL string
-	if *callback {
+	var input string
+	if *callback || *task {
 		if stdin != nil {
 			reader := bufio.NewScanner(stdin)
-			if reader.Scan() {
-				callbackURL = strings.TrimSpace(reader.Text())
+			if reader.Scan() && reader.Err() == nil {
+				input = strings.TrimSpace(reader.Text())
 			}
 		}
-		if callbackURL == "" {
-			_, _ = fmt.Fprintln(stderr, "difflo auth kling-login: missing or unreadable callback")
+		if input == "" || (*task && !kling.ValidGenerationID(input)) {
+			_, _ = fmt.Fprintln(stderr, "difflo auth kling-login: missing or invalid input on stdin")
 			return 2
 		}
 	}
@@ -87,6 +88,12 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	}
 	var report kling.Report
 	switch {
+	case *task:
+		var snapshot kling.TaskReport
+		snapshot, err = client.CheckTask(ctx, account, input)
+		if err == nil {
+			return writeAuthJSON(stdout, stderr, snapshot)
+		}
 	case *check:
 		report, err = client.Check(ctx, account)
 		if errors.Is(err, mcpclient.ErrTokenMissing) {
@@ -101,7 +108,7 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 	case *browser || *listen:
 		report, err = browserKlingLogin(ctx, client, account, stderr, *browser)
 	case *callback:
-		report, err = client.CompleteLogin(ctx, account, callbackURL)
+		report, err = client.CompleteLogin(ctx, account, input)
 	default:
 		redirect := "http://" + defaultLoopbackHost + defaultOAuthCallbackPath
 		var login *kling.LoginRequest
@@ -122,7 +129,7 @@ func runAuthKlingLogin(ctx context.Context, args []string, stdin io.Reader, stdo
 		}
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo auth kling-login: %s\n", scrubSecrets(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo auth kling-login: %s\n", scrubSecrets(err.Error(), input))
 		return 1
 	}
 	if len(report.DuplicateLogins) > 0 {

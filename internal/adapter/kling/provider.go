@@ -50,7 +50,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 			return nil, err
 		}
 		create := New
-		if a.Region == RegionCN {
+		if a.Region.GenerationReady() {
 			create = NewGenerationClient
 		}
 		client, err := create(a.Region, cfg.Vault, cfg.BypassProxy)

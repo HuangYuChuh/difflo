@@ -256,7 +256,7 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 }
 
 func (c *Client) canGenerate(token mcpclient.TokenBundle) bool {
-	return c.region == RegionCN && hasScopes(token.RequestedScope, GenerationScopes) && hasScopes(token.Scope, GenerationScopes)
+	return c.region.GenerationReady() && hasScopes(token.RequestedScope, GenerationScopes) && hasScopes(token.Scope, GenerationScopes)
 }
 
 func hasScopes(granted, required string) bool {

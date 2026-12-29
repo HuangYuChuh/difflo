@@ -132,7 +132,7 @@ func (p *Provider) Poll(ctx context.Context, r adapter.UpstreamReceipt) (adapter
 
 func (c accountClient) query(ctx context.Context, account, binding string, args map[string]any, cost *float64) (adapter.UpstreamStatus, error) {
 	var empty adapter.UpstreamStatus
-	if c.region != RegionCN || (c.binding != "" && binding != c.binding) {
+	if c.binding != "" && binding != c.binding {
 		return empty, ErrJournalAffinity
 	}
 	b, err := c.accessFor(ctx, account, "generation.read")
@@ -170,18 +170,36 @@ func (b authorization) queryTask(ctx context.Context, account string, args map[s
 	return r, nil
 }
 
+func taskPhase(status string) (domain.JobPhase, error) {
+	switch strings.ToLower(status) {
+	case "submitted", "pending", "queuing", "queueing":
+		return domain.PhaseQueued, nil
+	case "processing", "running":
+		return domain.PhaseRunning, nil
+	case "succeed", "succeeded", "success", "completed", "partial_completed":
+		return domain.PhaseSucceeded, nil
+	case "failed", "fail", "error", "rejected":
+		return domain.PhaseFailed, nil
+	case "canceled", "cancelled":
+		return domain.PhaseCanceled, nil
+	default:
+		return "", errors.New("kling: unrecognized task status")
+	}
+}
+
 func (c accountClient) status(r queryResponse, cost *float64) (adapter.UpstreamStatus, error) {
 	var status adapter.UpstreamStatus
+	phase, err := taskPhase(r.Status)
+	if err != nil {
+		return status, err
+	}
+	status.Phase = phase
 	if cost != nil {
 		status.CreditCostKnown = true
 		status.CreditCost = *cost
 	}
-	switch strings.ToLower(r.Status) {
-	case "submitted", "pending", "queuing", "queueing":
-		status.Phase = domain.PhaseQueued
-	case "processing", "running":
-		status.Phase = domain.PhaseRunning
-	case "succeed", "succeeded", "success", "completed", "partial_completed":
+	switch phase {
+	case domain.PhaseSucceeded:
 		for _, item := range r.Works {
 			if strings.EqualFold(r.Status, "partial_completed") && strings.EqualFold(item.Status, "failed") {
 				continue
@@ -195,16 +213,10 @@ func (c accountClient) status(r queryResponse, cost *float64) (adapter.UpstreamS
 		if len(status.MediaURLs) == 0 {
 			return adapter.UpstreamStatus{}, errors.New("kling: no works for completed task")
 		}
-		status.Phase = domain.PhaseSucceeded
 		status.Progress = 100
-	case "failed", "fail", "error", "rejected":
-		status.Phase = domain.PhaseFailed
+	case domain.PhaseFailed:
 		status.ErrorCode = "kling_generation_failed"
 		status.ErrorText = "Kling reported a failed generation"
-	case "canceled", "cancelled":
-		status.Phase = domain.PhaseCanceled
-	default:
-		return adapter.UpstreamStatus{}, errors.New("kling: unrecognized task status")
 	}
 	return status, nil
 }

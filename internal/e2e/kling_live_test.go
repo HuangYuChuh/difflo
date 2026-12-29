@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,9 +44,13 @@ func TestLiveKlingReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	region := kling.Region(os.Getenv("DIFFLO_KLING_REGION"))
+	if region == "" {
+		region = kling.RegionCN
+	}
 	assets := staging.NewMemoryAssetStore()
 	p, err := kling.NewProvider(ctx, kling.Config{
-		Accounts: map[string]kling.AccountConfig{account: {Region: kling.RegionCN}},
+		Accounts: map[string]kling.AccountConfig{account: {Region: region}},
 		Vault:    store, Assets: assets, JournalPath: db,
 	})
 	if err != nil {
@@ -56,6 +61,20 @@ func TestLiveKlingReconcile(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	receipt, err := p.RestoreReceipt(ctx, account, request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := kling.New(region, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimPrefix(receipt.UpstreamJobID, string(region)+":")
+	report, err := c.CheckTask(ctx, account, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTaskPrivacy(t, id, report)
 	status, err := p.Reconcile(ctx, account, request)
 	if err != nil {
 		t.Fatal(err)
@@ -78,5 +97,22 @@ func TestLiveKlingReconcile(t *testing.T) {
 			}
 		}
 		t.Logf("已核验 %s，%d 字节", asset.Meta.MimeType, len(asset.Data))
+	}
+}
+
+func checkTaskPrivacy(t *testing.T, id string, report kling.TaskReport) {
+	t.Helper()
+	raw, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(raw), id) || strings.ContainsAny(string(raw), "?#@") ||
+		strings.Contains(string(raw), "workRef") || strings.Count(string(raw), "https://") != 1 {
+		t.Fatal("任务摘要中出现任务编号、作品引用或下载地址")
+	}
+	if len(report.Works) == 0 {
+		t.Fatal("完成的任务没有作品")
+	}
+	for _, w := range report.Works {
+		if !w.Trusted || len(w.Hosts) == 0 {
+			t.Fatal("原任务缺少已核验的下载域名")
+		}
 	}
 }

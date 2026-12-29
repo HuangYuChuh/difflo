@@ -90,7 +90,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if err != nil {
 		return empty, err
 	}
-	if c.region != RegionCN || len(verifiedHosts[c.region].result) == 0 {
+	if !c.region.GenerationReady() {
 		return empty, fmt.Errorf("%w: kling generation unavailable in this region", adapter.ErrCandidateIneligible)
 	}
 	if strings.TrimSpace(spec.IdempotencyKey) == "" {

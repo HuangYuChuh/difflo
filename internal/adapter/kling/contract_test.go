@@ -102,7 +102,7 @@ func TestKlingReadOnlyTools(t *testing.T) {
 		t.Fatalf("工具数量 %d", len(tools))
 	}
 	for _, tool := range tools {
-		read := tool.Name == "who_am_i" || tool.Name == "query_membership_and_credits"
+		read := tool.Name == "who_am_i" || tool.Name == "query_membership_and_credits" || tool.Name == "query_tasks"
 		if client.mcp.IsAllowedTool(tool.Name) != read {
 			t.Fatalf("工具权限错误 %s", tool.Name)
 		}
