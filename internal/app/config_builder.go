@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/gemini"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/adapter/libtv"
 	"github.com/HuangYuChuh/difflo/internal/adapter/payg"
@@ -269,6 +271,7 @@ func buildConfiguredAdapters(
 	adapters := make(map[string]adapter.ProviderAdapter)
 
 	dreaminaAccounts := make(map[string]dreamina.AccountConfig)
+	geminiAccounts := make(map[string]gemini.AccountConfig)
 	libtvAccounts := make(map[string]libtv.AccountConfig)
 	paygAccounts := make(map[string]payg.AccountConfig)
 
@@ -279,6 +282,24 @@ func buildConfiguredAdapters(
 				HomeDir:        acc.HomeDir,
 				ExpectedUserID: acc.ExpectedUserID,
 				ExtraEnv:       acc.ExtraEnv,
+			}
+		case gemini.DefaultProviderName:
+			pc := cfg.Providers[gemini.DefaultProviderName]
+			baseURL := acc.BaseURL
+			if baseURL == "" {
+				baseURL = pc.Endpoint
+			}
+			defaultModel := acc.DefaultModel
+			if defaultModel == "" {
+				defaultModel = pc.DefaultModel
+			}
+			modelMap := mergeModelMaps(pc.ModelMap, acc.ModelMap)
+			geminiAccounts[acc.ID] = gemini.AccountConfig{
+				BaseURL:      baseURL,
+				VaultKey:     acc.VaultKey,
+				CostPerImage: acc.CostPerImage,
+				DefaultModel: defaultModel,
+				ModelMap:     modelMap,
 			}
 		case "libtv":
 			libtvAccounts[acc.ID] = libtv.AccountConfig{
@@ -343,6 +364,42 @@ func buildConfiguredAdapters(
 		}
 	}
 
+	if pc, hasGemini := cfg.Providers[gemini.DefaultProviderName]; (hasGemini && pc.IsEnabled()) || len(geminiAccounts) > 0 {
+		if cfg.ProviderEnabled(gemini.DefaultProviderName) {
+			var caps domain.CapabilitySet
+			if pc.Capabilities != nil {
+				caps = *pc.Capabilities
+			}
+			var refLoader gemini.ReferenceLoader
+			if assetStore != nil {
+				refLoader = func(ctx context.Context, refID string) (gemini.ReferenceAsset, error) {
+					loaded, err := assetStore.Load(ctx, refID)
+					if err != nil {
+						return gemini.ReferenceAsset{}, err
+					}
+					return gemini.ReferenceAsset{
+						Filename:    loaded.Meta.Filename,
+						ContentType: loaded.Meta.MimeType,
+						Data:        loaded.Data,
+					}, nil
+				}
+			}
+			var geminiHTTP *http.Client
+			if pc.ShouldBypassProxy(gemini.DefaultProviderName) {
+				geminiHTTP = mcpclient.NewHTTPClient(0, true)
+			}
+			adapters[gemini.DefaultProviderName] = gemini.New(gemini.Config{
+				Name:            gemini.DefaultProviderName,
+				Vault:           v,
+				Accounts:        geminiAccounts,
+				Capabilities:    caps,
+				DefaultModel:    pc.DefaultModel,
+				HTTPClient:      geminiHTTP,
+				ReferenceLoader: refLoader,
+			})
+		}
+	}
+
 	if pc, hasPayg := cfg.Providers[payg.DefaultProviderName]; (hasPayg && pc.IsEnabled()) || len(paygAccounts) > 0 {
 		if cfg.ProviderEnabled(payg.DefaultProviderName) {
 			var caps domain.CapabilitySet
@@ -364,6 +421,16 @@ func buildConfiguredAdapters(
 	}
 
 	return adapters
+}
+
+func mergeModelMaps(providerMap, accountMap map[string]string) map[string]string {
+	if len(providerMap) == 0 && len(accountMap) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(providerMap)+len(accountMap))
+	maps.Copy(merged, providerMap)
+	maps.Copy(merged, accountMap)
+	return merged
 }
 
 func sameAccount(a, b domain.AccountState) bool {

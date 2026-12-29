@@ -465,6 +465,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, bgDrainErr)
 			}
 		}
+		for name, adp := range r.adaptersByName {
+			closer, ok := adp.(io.Closer)
+			if !ok || closer == r.klingCloser {
+				continue
+			}
+			if err := closer.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close adapter %s: %w", name, err))
+			}
+		}
 		if r.klingCloser != nil {
 			if err := r.klingCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close kling submit journal: %w", err))

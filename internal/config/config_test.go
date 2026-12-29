@@ -355,7 +355,7 @@ func TestLoadRepositoryExampleConfig(t *testing.T) {
 	if cfg.ListenAddr != DefaultListenAddr {
 		t.Fatalf("expected listen_addr=%q, got %q", DefaultListenAddr, cfg.ListenAddr)
 	}
-	providers := []string{"dreamina", "kling", "libtv", "payg"}
+	providers := []string{"dreamina", "gemini", "kling", "libtv", "payg"}
 	for _, name := range providers {
 		accounts := cfg.Providers[name].Accounts
 		if len(accounts) != 1 || accounts[0].Enabled {
@@ -364,6 +364,10 @@ func TestLoadRepositoryExampleConfig(t *testing.T) {
 	}
 	if got := len(cfg.ResolvedAccounts()); got != len(providers) {
 		t.Fatalf("示例配置应包含 %d 个账号，实际为 %d 个", len(providers), got)
+	}
+	geminiCfg := cfg.Providers["gemini"]
+	if geminiCfg.Channel != domain.ChannelOfficialAPI || geminiCfg.Endpoint == "" {
+		t.Fatal("Gemini 示例应使用官方 API 通道并配置默认端点")
 	}
 	kling := cfg.Providers["kling"]
 	if kling.Channel != domain.ChannelOfficialMCP || kling.Accounts[0].Region != "cn" {

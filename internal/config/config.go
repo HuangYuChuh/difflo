@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
@@ -55,6 +56,8 @@ type ProviderConfig struct {
 	BypassProxy  *bool                 `json:"bypass_proxy,omitempty"`
 	Binary       string                `json:"binary,omitempty"`
 	Endpoint     string                `json:"endpoint,omitempty"`
+	DefaultModel string                `json:"default_model,omitempty"`
+	ModelMap     map[string]string     `json:"model_map,omitempty"`
 	Channel      domain.ChannelKind    `json:"channel,omitempty"`
 	Capabilities *domain.CapabilitySet `json:"capabilities,omitempty"`
 	Accounts     []AccountConfig       `json:"accounts,omitempty"`
@@ -102,6 +105,8 @@ type AccountConfig struct {
 	BaseURL        string                `json:"base_url,omitempty"`
 	VaultKey       string                `json:"vault_key,omitempty"`
 	CostPerImage   float64               `json:"cost_per_image,omitempty"`
+	DefaultModel   string                `json:"default_model,omitempty"`
+	ModelMap       map[string]string     `json:"model_map,omitempty"`
 	QuotaURL       string                `json:"quota_url,omitempty"`
 	ProjectPrefix  string                `json:"project_prefix,omitempty"`
 	ExpectedMember bool                  `json:"expected_member,omitempty"`
@@ -224,6 +229,10 @@ func resolveAccount(acc AccountConfig, defaultProvider string, defaultChannel do
 	}
 	out.BaseURL = strings.TrimSpace(out.BaseURL)
 	out.VaultKey = strings.TrimSpace(out.VaultKey)
+	out.DefaultModel = strings.TrimSpace(out.DefaultModel)
+	if len(acc.ModelMap) > 0 {
+		out.ModelMap = maps.Clone(acc.ModelMap)
+	}
 	out.QuotaURL = strings.TrimSpace(out.QuotaURL)
 	out.ProjectPrefix = strings.TrimSpace(out.ProjectPrefix)
 	if len(acc.ExtraEnv) > 0 {

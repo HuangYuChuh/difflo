@@ -32,10 +32,11 @@ type initConfigTemplate struct {
 }
 
 type initProviderTemplate struct {
-	Channel  domain.ChannelKind    `json:"channel"`
-	Binary   string                `json:"binary,omitempty"`
-	Endpoint string                `json:"endpoint,omitempty"`
-	Accounts []initAccountTemplate `json:"accounts"`
+	Channel      domain.ChannelKind    `json:"channel"`
+	Binary       string                `json:"binary,omitempty"`
+	Endpoint     string                `json:"endpoint,omitempty"`
+	DefaultModel string                `json:"default_model,omitempty"`
+	Accounts     []initAccountTemplate `json:"accounts"`
 }
 
 type initAccountTemplate struct {
@@ -160,6 +161,29 @@ func defaultInitConfigTemplate(resolvedDir string) initConfigTemplate {
 								Remaining:      0,
 								KnownExact:     false,
 								DailySoftLimit: 20,
+							},
+						},
+					},
+				},
+			},
+			"gemini": {
+				Channel:      domain.ChannelOfficialAPI,
+				Endpoint:     "https://generativelanguage.googleapis.com",
+				DefaultModel: "gemini-3.1-flash-image-preview",
+				Accounts: []initAccountTemplate{
+					{
+						ID:             "gemini-example",
+						Alias:          "Gemini Official API Example",
+						Enabled:        false,
+						Priority:       5,
+						MaxConcurrency: 4,
+						VaultKey:       "gemini/default",
+						CostPerImage:   0.04,
+						Buckets: []initBucketTemplate{
+							{
+								Kind:       domain.BucketPaygCash,
+								Remaining:  0,
+								KnownExact: true,
 							},
 						},
 					},
