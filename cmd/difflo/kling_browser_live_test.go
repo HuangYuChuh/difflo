@@ -39,7 +39,17 @@ func (s *klingLoopback) disconnectBeforeVerification(req *http.Request) error {
 
 // 真实注册只读应用，检查本机跳转及拒绝路径，不打开官网，也不申请生成。
 func TestLiveKlingBrowserHandshake(t *testing.T) {
-	s := newKlingLoopback(t)
+	t.Run("cn", func(t *testing.T) {
+		checkKlingBrowserHandshake(t, kling.RegionCN, "klingai.com")
+	})
+	t.Run("global", func(t *testing.T) {
+		checkKlingBrowserHandshake(t, kling.RegionGlobal, "kling.ai")
+	})
+}
+
+func checkKlingBrowserHandshake(t *testing.T, region kling.Region, host string) {
+	t.Helper()
+	s := newKlingLoopbackWith(t, region, kling.New)
 	s.visit(t, "GET", "/", "", 200)
 	stream := s.progressReader(t)
 	body, h := s.visit(t, "POST", "/begin", s.origin, 303)
@@ -48,12 +58,15 @@ func TestLiveKlingBrowserHandshake(t *testing.T) {
 	}
 	link := h.Get("Location")
 	u, err := url.Parse(link)
-	if err != nil || u.Scheme != "https" || u.Host != "klingai.com" || u.Path != "/auth/authorize" {
-		t.Fatal("未跳转到可灵中国站")
+	if err != nil || u.Scheme != "https" || u.Host != host || u.Path != "/auth/authorize" {
+		t.Fatal("未跳转到所选区域的可灵授权页")
 	}
 	q := u.Query()
+	if q.Get("resource") != "https://"+host+"/mcp/plugin" {
+		t.Fatal("新授权必须绑定所选区域的插件地址")
+	}
 	if q.Get("redirect_uri") != s.origin+defaultOAuthCallbackPath || q.Get("scope") != "generation.read account.credit.read" ||
-		q.Get("state") == "" || q.Get("code_challenge_method") != "S256" {
+		q.Get("state") == "" || q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" {
 		t.Fatal("授权范围、回调地址或 PKCE 异常")
 	}
 	_, again := s.visit(t, "POST", "/begin", s.origin, 303)
