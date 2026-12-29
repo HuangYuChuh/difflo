@@ -256,7 +256,7 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	}
 	if d := spec.Draft; d != nil {
 		if d.JobID == "" || d.TraceID == "" || d.AccountID == "" || spec.IdempotencyKey != d.FinalKey() ||
-			spec.Kind != domain.MediaVideo || spec.Model == "" || spec.Prompt != "" ||
+			spec.Kind != domain.MediaVideo || spec.Model != domain.KlingPreviewModel || spec.Prompt != "" ||
 			len(spec.Extra) != 0 || len(spec.ReferenceIDs) != 0 || spec.Resolution != "" ||
 			spec.DurationSec != 0 || spec.AspectRatio != "" || spec.AllowRelax {
 			return domain.JobSpec{}, fmt.Errorf("%w: invalid draft finalization", ErrInvalidJobSpec)

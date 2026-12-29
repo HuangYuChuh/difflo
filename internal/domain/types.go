@@ -118,6 +118,8 @@ type JobSpec struct {
 	Extra          map[string]string `json:"extra,omitempty"`
 }
 
+const KlingPreviewModel = "kling-video-v4_5_preview"
+
 type DraftSource struct {
 	JobID     string `json:"job_id"`
 	AccountID string `json:"account_id"`

@@ -101,6 +101,45 @@ func TestKlingRegionAndRemovedAccountsCannotSupplyRoutes(t *testing.T) {
 	}
 }
 
+func TestKlingDraftAndAudioRouting(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	ctx := t.Context()
+	cfg := config.Config{DataDir: t.TempDir(), Accounts: []config.AccountConfig{
+		klingAccount("first"), klingAccount("second"), klingAccount("overseas"),
+		{ID: "libtv", Provider: "libtv", Enabled: true},
+	}}
+	cfg.Accounts[2].Region = "global"
+	rt, err := BuildFromConfig(ctx, cfg, BuildOptions{})
+	checkAccount(t, err)
+	defer rt.Close(ctx)
+	accounts, err := rt.Ledger.Snapshot(ctx)
+	checkAccount(t, err)
+	checkRoute := func(spec domain.JobSpec, want ...string) {
+		t.Helper()
+		var ids []string
+		for _, route := range router.Plan(time.Now(), spec, accounts, nil) {
+			ids = append(ids, route.AccountID)
+		}
+		slices.Sort(ids)
+		if !slices.Equal(ids, want) {
+			t.Fatalf("可选账号 %v，应为 %v", ids, want)
+		}
+	}
+	spec := domain.JobSpec{Kind: domain.MediaVideo, Model: kling.PreviewModel, Resolution: "480p"}
+	checkRoute(spec, "first", "second")
+	for _, a := range accounts {
+		if a.Provider == "libtv" && router.MatchesTarget(spec, a) {
+			t.Fatal("其他渠道不能接手可灵草稿")
+		}
+	}
+	spec.Resolution = ""
+	spec.Draft = &domain.DraftSource{AccountID: "second"}
+	checkRoute(spec, "second")
+	spec.Draft.AccountID = "overseas"
+	checkRoute(spec)
+	checkRoute(domain.JobSpec{Kind: domain.MediaAudio, Model: "kling-audio-v1_0"}, "first", "second")
+}
+
 func assertSingleKlingOwner(t *testing.T, cfg config.Config) {
 	t.Helper()
 	ctx := t.Context()

@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	PreviewModel = "kling-video-v4_5_preview"
+	PreviewModel = domain.KlingPreviewModel
 	finalTool    = "draft_to_final_video"
 )
 
