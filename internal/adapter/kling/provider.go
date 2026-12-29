@@ -123,8 +123,8 @@ func (p *Provider) Quota(ctx context.Context, account string) (adapter.QuotaSnap
 	}, nil
 }
 
-func (c accountClient) balance(ctx context.Context, account string, b mcpclient.TokenBundle) (float64, error) {
-	raw, err := c.mcp.CallTool(ctx, account, b.AccessToken, "query_membership_and_credits", nil)
+func (c accountClient) balance(ctx context.Context, account string, b authorization) (float64, error) {
+	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "query_membership_and_credits", nil)
 	if err != nil {
 		var h *mcpclient.HTTPError
 		if errors.As(err, &h) && h.StatusCode == http.StatusForbidden {

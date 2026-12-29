@@ -18,14 +18,15 @@ import (
 
 // 仅在内存中保存准备结果，调用方无法替换素材地址或更改任务的账号。
 type preparedTask struct {
-	before  balanceObservation
-	binding string
-	account string
-	key     string
-	tool    string
-	model   string
-	trace   uuid.UUID
-	payload map[string]any
+	resource string
+	before   balanceObservation
+	binding  string
+	account  string
+	key      string
+	tool     string
+	model    string
+	trace    uuid.UUID
+	payload  map[string]any
 }
 
 func selectTool(spec domain.JobSpec, refs map[string]domain.MediaKind) (string, domain.JobSpec) {
@@ -110,7 +111,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if c.binding == "" || c.binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, fmt.Errorf("%w: reload newly linked account before generation", adapter.ErrCandidateIneligible)
 	}
-	raw, err := c.mcp.CallTool(ctx, account, b.AccessToken, "who_am_i",
+	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i",
 		map[string]any{"tools": []string{tool}, "taskTraceId": trace.String()})
 	if err != nil {
 		return empty, err
@@ -145,7 +146,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		if err != nil {
 			return empty, err
 		}
-		urls[ref], err = c.upload(ctx, account, b.AccessToken, trace, asset)
+		urls[ref], err = c.upload(ctx, account, b, trace, asset)
 		if err != nil {
 			return empty, err
 		}
@@ -155,9 +156,10 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		return empty, err
 	}
 	task := preparedTask{
-		before:  before,
-		binding: c.binding,
-		account: account, key: spec.IdempotencyKey, tool: plan.Tool,
+		resource: b.Resource,
+		before:   before,
+		binding:  c.binding,
+		account:  account, key: spec.IdempotencyKey, tool: plan.Tool,
 		model: plan.Model, trace: trace, payload: payload,
 	}
 	return adapter.PreparedPayload{

@@ -68,9 +68,20 @@ func TestOfficialDiscovery(t *testing.T) {
 				t.Fatalf("%s 授权元数据错误 %v", region, err)
 			}
 		}
-		doc.Meta.Resource = doc.Endpoints[0].Resource.Resource
+		doc.Meta.Resource = doc.Endpoints[1].Resource.Resource
 		if err := c.checkMetadata(doc.Meta); err != nil {
 			t.Fatal(err)
+		}
+		for i, expected := range []*mcpclient.Client{c.legacy, c.mcp} {
+			got, err := c.remote(doc.Endpoints[i].Resource.Resource)
+			if err != nil || got != expected {
+				t.Fatal("授权资源没有绑定到原端点", err)
+			}
+		}
+		legacy := doc.Meta
+		legacy.Resource = doc.Endpoints[0].Resource.Resource
+		if err := c.checkMetadata(legacy); err == nil {
+			t.Fatal("插件登录不能接受其他资源的发现结果")
 		}
 		doc.Meta.TokenEndpoint = doc.Meta.RegistrationEndpoint
 		if err := c.checkMetadata(doc.Meta); err == nil {

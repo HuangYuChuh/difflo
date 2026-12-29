@@ -369,6 +369,8 @@ func loginFailure(err error) (klingPage, error) {
 			page.Title = "未能向可灵换取凭据"
 		case "who_am_i":
 			page.Title = "未能核对账号与模型"
+		case "tools_list":
+			page.Title = "未能取得可灵工具目录"
 		case "query_membership_and_credits":
 			page.Title = "未能核对会员与积分"
 		case "save":

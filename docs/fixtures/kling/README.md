@@ -1,6 +1,8 @@
 # 可灵官方 Remote MCP 接口样本
 
-中国站使用 `https://klingai.com/mcp`，默认直连。海外站使用 `https://kling.ai/mcp`。两个区域的授权服务器和资源地址各自独立。
+新登录使用可灵官方插件地址。中国站为 `https://klingai.com/mcp/plugin`，默认直连。海外站为 `https://kling.ai/mcp/plugin`。两个区域的授权服务器和凭据各自独立。
+
+原有的 `/mcp` 授权和未过期的登录请求继续使用原地址。无需重新登录。两个地址分别维护 MCP 会话，共用同一客户端的请求间隔。登录、刷新、查账、上传、提交和查询均核对原始授权资源，失败不切换地址重发。
 
 ## 只读登录
 
@@ -23,7 +25,7 @@ difflo auth kling-login --account studio --region cn --check
 
 如果官网已跳到本机页面并提示无法连接，重启登录命令后先刷新原来连接失败的页面。仍无法连接时，可以在本机进度页展开「已跳回本机，但页面无法连接」，仅在这里提交浏览器里的完整本机回调地址。地址含一次性授权码，请勿发送给任何人。仅有官网成功提示且没有跳回本机时，无法通过补交完成授权。
 
-第二条命令可独立核验，返回会员类型、剩余积分、各工具可用模型和默认模型。重复绑定时，`duplicate_logins` 会列出同一区域共享积分的其他本地账号。
+第二条命令可独立核验，返回授权地址 `resource`、会员类型、剩余积分、各工具可用模型和默认模型。`generation_tools` 是服务端工具清单与当前账号可见模型的交集。显示在这里的工具仍需本地适配和生成授权。重复绑定时，`duplicate_logins` 会列出同一区域共享积分的其他本地账号。
 
 登录和复查的终端都会显示本机数据目录。若看到过成功页，但复查时找不到账号，请先比较目录、区域和本地账号名。复查遇到等待中的请求，会提示原截止时间。只在本机核对目录，无需分享完整路径。
 
@@ -48,7 +50,7 @@ difflo auth kling-login --account studio --region cn --check
 | `pending_load`、`superseded`、`callback_mismatch`、`expired` | 检查是否换了数据目录、重复登录或超过有效期 |
 | `denied`、`missing_code`、`exchange` | 官方回调返回错误、缺少唯一授权码或换取凭据失败 |
 | `permissions` | 两次命令申请的权限不一致，或官网授予的权限不足 |
-| `who_am_i`、`query_membership_and_credits` | 身份与模型查询或会员与积分查询失败 |
+| `who_am_i`、`query_membership_and_credits`、`tools_list` | 身份与模型、会员与积分或工具目录查询失败 |
 | `account_binding` | 核对同一地区已绑定的账号时失败 |
 | `save`、`readback`、`verified` | 保存失败、读回失败或已完成核验 |
 
@@ -174,7 +176,7 @@ go test -count=1 -tags klinglive -run '^TestLivePublicDiscovery$' ./internal/ada
 go test -count=1 -tags klinglive -run '^TestLiveKling(BrowserHandshake|BrowserDisconnect|SecondLoginKeepsOriginal|ManualReturn|CancelKeepsPending)$' ./cmd/difflo
 ```
 
-核验已登录的中国站账号前，将 `DIFFLO_KLING_DATA_DIR` 设为已有凭据目录的绝对路径，将 `DIFFLO_KLING_ACCOUNT` 设为本地账号名。以下命令只查询模型和积分，必要时刷新本地授权。
+核验已登录的账号前，将 `DIFFLO_KLING_DATA_DIR` 设为已有凭据目录的绝对路径，将 `DIFFLO_KLING_ACCOUNT` 设为本地账号名。默认核验中国站，海外站需设置 `DIFFLO_KLING_REGION=global`。以下命令只查询身份、工具、模型和积分，必要时刷新本地授权。
 
 ```sh
 go test -count=1 -tags klinglive -run '^TestLiveKlingReadOnly$' ./internal/adapter/kling

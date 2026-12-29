@@ -140,7 +140,7 @@ func (c accountClient) query(ctx context.Context, account, binding string, args 
 	if binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, ErrJournalAffinity
 	}
-	raw, err := c.mcp.CallTool(ctx, account, b.AccessToken, "query_tasks", args)
+	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "query_tasks", args)
 	if err != nil {
 		var h *mcpclient.HTTPError
 		if errors.As(err, &h) && (h.StatusCode == 401 || h.StatusCode == 403) {

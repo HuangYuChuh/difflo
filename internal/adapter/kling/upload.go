@@ -61,11 +61,11 @@ func validateReference(asset staging.AssetData) error {
 	}
 }
 
-func (c accountClient) upload(ctx context.Context, account string, token vault.SecretString, trace uuid.UUID, asset staging.AssetData) (string, error) {
+func (c accountClient) upload(ctx context.Context, account string, b authorization, trace uuid.UUID, asset staging.AssetData) (string, error) {
 	if err := validateReference(asset); err != nil {
 		return "", err
 	}
-	raw, err := c.mcp.CallTool(ctx, account, token, "file_upload", map[string]any{
+	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "file_upload", map[string]any{
 		"filename": asset.Meta.Filename, "contentType": asset.Meta.MimeType,
 		"size": asset.Meta.SizeBytes, "taskTraceId": trace.String(),
 	})

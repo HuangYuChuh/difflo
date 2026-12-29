@@ -4,6 +4,7 @@ package kling
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -21,19 +23,31 @@ func TestLivePublicDiscovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			meta, err := client.auth.DiscoverMetadata(t.Context(), client.mcp.Endpoint())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := client.checkMetadata(meta); err != nil {
-				t.Fatal(err)
+			for _, remote := range []*mcpclient.Client{client.mcp, client.legacy} {
+				_, err := remote.ListTools(t.Context(), t.Name(), vault.SecretString{})
+				var h *mcpclient.HTTPError
+				if !errors.As(err, &h) || h.StatusCode != 401 || len(h.WWWAuthenticate) == 0 {
+					t.Fatalf("%s 缺少 401 授权挑战 %T", remote.Endpoint(), err)
+				}
+				meta, err := client.auth.DiscoverMetadataWithChallenge(t.Context(), remote.Endpoint(), h.WWWAuthenticate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := client.checkResourceMetadata(meta, remote.Endpoint()); err != nil {
+					t.Fatal(err)
+				}
+				t.Log(meta.Resource)
 			}
 		})
 	}
 }
 
-// 只验证中国站已登录账号，不申请新授权，不写入第二份账号凭据。
+// 仅查询已登录账号，不申请新授权，不写入第二份账号凭据。
 func TestLiveKlingReadOnly(t *testing.T) {
+	region := Region(os.Getenv("DIFFLO_KLING_REGION"))
+	if region == "" {
+		region = RegionCN
+	}
 	dir := os.Getenv("DIFFLO_KLING_DATA_DIR")
 	account := os.Getenv("DIFFLO_KLING_ACCOUNT")
 	if !filepath.IsAbs(dir) || account == "" {
@@ -52,7 +66,7 @@ func TestLiveKlingReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := New(RegionCN, store, nil)
+	client, err := New(region, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +74,7 @@ func TestLiveKlingReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Account != account || report.Region != RegionCN || slices.Contains(report.DuplicateLogins, account) {
+	if report.Account != account || report.Region != region || slices.Contains(report.DuplicateLogins, account) {
 		t.Fatal("账号或区域校验失败")
 	}
 	bundle, err := client.auth.LoadTokenBundle(account)
@@ -76,5 +90,10 @@ func TestLiveKlingReadOnly(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), subject) {
 		t.Fatal("账号摘要序列化或脱敏失败")
 	}
-	t.Logf("已通过身份、积分及重复账号检查，模型数 %d", report.ModelCount)
+	if report.Resource != bundle.Resource || len(report.GenerationTools) == 0 {
+		t.Fatal("授权资源错误或未发现账号可用工具")
+	}
+	t.Logf("已核对身份及积分，资源 %s，模型数 %d，草稿转成片 %t，文生音频 %t",
+		report.Resource, report.ModelCount, slices.Contains(report.GenerationTools, "draft_to_final_video"),
+		slices.Contains(report.GenerationTools, "text_to_audio"))
 }

@@ -29,14 +29,14 @@ func (p *Provider) Submit(ctx context.Context, prepared adapter.PreparedPayload)
 	if err != nil {
 		return empty, err
 	}
-	if task.binding == "" || task.binding != c.binding || task.binding != c.store.BindingID(c.prefix, b.Subject) {
+	if task.resource != b.Resource || task.binding == "" || task.binding != c.binding || task.binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, ErrJournalAffinity
 	}
 	s, err := p.journal.claimWithBalance(ctx, c.region, task.account, task.key, task.tool, task.model, task.trace, task.binding, task.before)
 	if err != nil {
 		return empty, err
 	}
-	raw, text, callErr := c.mcp.CallSubmission(ctx, task.account, b.AccessToken, task.tool, task.payload)
+	raw, text, callErr := b.remote.CallSubmission(ctx, task.account, b.AccessToken, task.tool, task.payload)
 	if len(text) != 0 {
 		response, err := combineSubmit(text, raw)
 		return s.finish(ctx, response, err)

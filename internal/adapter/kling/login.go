@@ -36,10 +36,14 @@ func atLoginStage(stage string, err error) error {
 }
 
 func (c *Client) checkMetadata(m mcpclient.AuthServerMetadata) error {
+	return c.checkResourceMetadata(m, c.mcp.Endpoint())
+}
+
+func (c *Client) checkResourceMetadata(m mcpclient.AuthServerMetadata, expected string) error {
 	issuer := c.origin + "/auth"
-	if m.Issuer != issuer || m.AuthorizationEndpoint != issuer+"/authorize" ||
+	if _, err := c.remote(expected); err != nil || m.Issuer != issuer || m.AuthorizationEndpoint != issuer+"/authorize" ||
 		m.TokenEndpoint != issuer+"/token" || m.RegistrationEndpoint != issuer+"/register" ||
-		m.Resource != c.mcp.Endpoint() || !slices.Contains(m.CodeChallengeMethodsSupported, "S256") {
+		m.Resource != expected || !slices.Contains(m.CodeChallengeMethodsSupported, "S256") {
 		return errors.New("kling: unexpected OAuth server, resource or PKCE method")
 	}
 	for _, scope := range strings.Fields(c.scopes) {
@@ -123,7 +127,8 @@ func validRedirect(redirect string) bool {
 }
 
 func (c *Client) validatePending(account string, p mcpclient.PendingSession) error {
-	if p.AccountID != account || p.Endpoint != c.mcp.Endpoint() || p.Resource != p.Endpoint ||
+	_, err := c.remote(p.Endpoint)
+	if err != nil || p.AccountID != account || p.Resource != p.Endpoint ||
 		p.TokenEndpoint != c.origin+"/auth/token" || p.Verifier.IsEmpty() || p.ClientID == "" ||
 		p.State == "" || !validRedirect(p.RedirectURI) {
 		return atLoginStage("pending_load", errors.New("invalid pending login"))
@@ -229,7 +234,7 @@ func (c *Client) CompleteLogin(ctx context.Context, account, callback string) (R
 	if !hasScopes(token.Scope, c.scopes) {
 		return Report{}, atLoginStage("permissions", errors.New("required permissions were not granted"))
 	}
-	report, subject, err := c.inspect(ctx, account, token.AccessToken)
+	report, subject, err := c.inspect(ctx, account, token)
 	if err != nil {
 		return Report{}, err
 	}
