@@ -1,12 +1,12 @@
 # Difflo
 
-> **Difflo** is an open-source, self-hosted AI image and video generation gateway written in Go (`go 1.26.3`). Distributed as a zero-CGO single binary, it pools official creative subscriptions (Remote HTTP MCP servers with OAuth 2.1 and official vendor CLIs in isolated per-account sandboxes) alongside pay-as-you-go fallback APIs behind a unified asynchronous REST API, Server-Sent Events (SSE) stream, OpenAI-compatible image endpoint, and dual-mode Model Context Protocol (MCP) server (`stdio` and Streamable HTTP).
+> **Difflo** is an open-source, self-hosted AI image, video and audio generation gateway written in Go (`go 1.26.3`). Distributed as a zero-CGO single binary, it pools official creative subscriptions (Remote HTTP MCP servers with OAuth 2.1 and official vendor CLIs in isolated per-account sandboxes) alongside pay-as-you-go fallback APIs behind a unified asynchronous REST API, Server-Sent Events (SSE) stream, OpenAI-compatible image endpoint, and dual-mode Model Context Protocol (MCP) server (`stdio` and Streamable HTTP).
 
 Difflo is engineered for AI coding/design agents, creative studios, and internal media platforms (such as MuseFlow) bringing their own accounts (BYO-Account) without web scraping or reverse-engineered private web APIs.
 
 ## Key Capabilities
 
-- Difflo supports **Dreamina** through `official_cli`, **LibTV** and [**Kling**](docs/fixtures/kling/README.md) through `official_mcp` (OAuth 2.1 with RFC 9728 discovery, DCR and PKCE), and paid OpenAI-compatible APIs through `official_api`. Kling generation requires explicit permission and the China region. The global region supports login and credit checks only. Vidu is planned.
+- Difflo supports **Dreamina** through `official_cli`, **LibTV** and [**Kling**](docs/fixtures/kling/README.md) through `official_mcp` (OAuth 2.1 with RFC 9728 discovery, DCR and PKCE), and paid OpenAI-compatible APIs through `official_api`. Kling uses regional `/mcp/plugin` endpoints for new logins. Existing `/mcp` grants stay on the original resource. Generation requires explicit permission and verified regional media hosts. Global supports read-only inspection of existing tasks.
 - **Two-Phase Async Job State Machine & SQLite Crash Recovery**: Prevents double credit deductions by separating `preparing` (zero billing impact; safely retryable across candidate accounts) from `committed` (pinned to `(provider, account_id)` with `reconciling` timeout recovery instead of blind cross-account retries). Persists job snapshots, `SubmitAttempted`, and `UpstreamReceipt` in SQLite (`engine_jobs`) and runs `Engine.Recover` on startup to reconcile in-flight jobs on their original account. Phases: `queued`, `preparing`, `committed`, `running`, `reconciling`, `succeeded`, `failed`, `canceled`.
 - **Media Staging & Dry-Run Quoting (`internal/staging`)**: Content-addressed local/memory store with magic-byte validation (`POST /v1/media/assets`), persisted generated media serving (`GET /v1/media/assets/{asset_id}`), background GC pruning, and dry-run routing quotes (`POST /v1/media/quote`).
 - **Credit-Aware Deterministic Smart Routing (`internal/router`)**: Pure, zero-I/O planner scoring accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) using four routing strategies:
@@ -46,7 +46,8 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `POST /v1/media/assets`: Uploads or registers reference images/videos with magic-byte and size guards; returns `asset_id`.
 - `GET /v1/media/assets/{asset_id}`: Serves staged reference assets or persisted generated media outputs.
 - `POST /v1/media/quote`: Performs a dry-run capability check and ranked candidate quote without deducting credits.
-- `POST /v1/media/jobs`: Submits an async `image` or `video` generation job (`202 Accepted`). Accepts `kind`, `model`, `prompt`, `aspect_ratio`, `resolution`, `duration_sec`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key` (or `Idempotency-Key` header), and `extra`.
+- `POST /v1/media/jobs`: Submits an async `image`, `video` or `audio` generation job (`202 Accepted`). Accepts `kind`, `model`, `prompt`, `aspect_ratio`, `resolution`, `duration_sec`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key` (or `Idempotency-Key` header), and `extra`.
+- `POST /v1/media/jobs/{job_id}/finalize` accepts `{"confirm":true}` for an eligible local Kling 4.5 Preview draft. Obtain separate user approval for the charge.
 - `GET /v1/media/jobs/{job_id}`: Returns normalized job record (`phase`, `progress`, `provider`, `account_id`, `media_urls`, `assets`, `error`), persisted across restarts.
 - `GET /v1/media/jobs/{job_id}/events`: Streams `job.update` Server-Sent Events (`text/event-stream`) until a terminal phase is reached.
 - `POST /v1/media/jobs/{job_id}/cancel`: Cancels an in-flight job and releases its slot.
@@ -57,6 +58,8 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 
 - `generate_image`: Synchronous image generation tool streaming MCP `notifications/progress` (`0-100`) until completion (`prompt` required; optional `model`, `aspect_ratio`, `resolution`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key`).
 - `submit_video_job`: Non-blocking video submission tool returning `job_id` immediately to avoid 60s MCP client tool timeouts (`prompt`, `model` required; optional `aspect_ratio`, `resolution`, `duration_sec`, `reference_ids`, `route_mode`, `allow_relax`, `idempotency_key`).
+- `finalize_video_job` requires the local 480p draft `job_id` and `confirm=true` after the user approves payment. Reuse the draft ID on retry.
+- `submit_audio_job` requests one mix with `prompt`, `model` and optional `mode` (`fast` or `pro`), `route_mode` and `idempotency_key`. The account must have `text_to_audio` and the requested model.
 - `get_media_job` returns status, progress, current local media links and structured errors. Kling reports `accounting.status` as `official`, `estimated` or `pending_review`. Pending charges omit `amount`.
 
 ## Source Layout
