@@ -389,3 +389,157 @@ func TestProviderConfigShouldBypassProxy(t *testing.T) {
 		t.Fatal("explicit bypass_proxy=true must enable bypass for payg")
 	}
 }
+
+func TestFlowChannelAndAccountOptions(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "flow.json")
+	raw := `{
+		"providers": {
+			"flow": {
+				"endpoint": "https://flow.google.com",
+				"accounts": [
+					{
+						"id": "flow-1",
+						"enabled": true,
+						"priority": 1,
+						"proxy_url": "  socks5h://user:pass@127.0.0.1:1080  ",
+						"image_concurrency": 3,
+						"video_concurrency": 1,
+						"base_url": "  https://flow.google.com  "
+					}
+				]
+			}
+		},
+		"accounts": [
+			{
+				"id": "flow-top",
+				"provider": "flow",
+				"enabled": true,
+				"proxy_url": "http://127.0.0.1:8080",
+				"image_concurrency": 2,
+				"video_concurrency": 2
+			}
+		]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load flow config failed: %v", err)
+	}
+	accounts := cfg.ResolvedAccounts()
+	if len(accounts) != 2 {
+		t.Fatalf("expected 2 resolved flow accounts, got %d", len(accounts))
+	}
+
+	byID := make(map[string]AccountConfig, len(accounts))
+	for _, acc := range accounts {
+		byID[acc.ID] = acc
+	}
+
+	f1 := byID["flow-1"]
+	if f1.Provider != "flow" || f1.Channel != domain.ChannelWebSession {
+		t.Fatalf("expected flow-1 channel=web_session, got %+v", f1)
+	}
+	if f1.ProxyURL != "socks5h://user:pass@127.0.0.1:1080" {
+		t.Fatalf("expected trimmed proxy_url, got %q", f1.ProxyURL)
+	}
+	if f1.BaseURL != "https://flow.google.com" {
+		t.Fatalf("expected trimmed base_url, got %q", f1.BaseURL)
+	}
+	if f1.ImageConcurrency != 3 || f1.VideoConcurrency != 1 {
+		t.Fatalf("unexpected concurrency limits: image=%d video=%d", f1.ImageConcurrency, f1.VideoConcurrency)
+	}
+
+	fTop := byID["flow-top"]
+	if fTop.Provider != "flow" || fTop.Channel != domain.ChannelWebSession {
+		t.Fatalf("expected top-level flow account to default to web_session, got %+v", fTop)
+	}
+	if fTop.ProxyURL != "http://127.0.0.1:8080" || fTop.ImageConcurrency != 2 || fTop.VideoConcurrency != 2 {
+		t.Fatalf("unexpected top-level flow account options: %+v", fTop)
+	}
+}
+
+func TestFlowAndProxyValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	proxySecret := "SuperSecretProxyPass9988"
+	endpointSecret := "SuperSecretEndpointPass7766"
+
+	cases := []struct {
+		name         string
+		body         string
+		forbidSubstr string
+	}{
+		{
+			name: "unknown channel on provider with zero accounts",
+			body: `{"providers":{"custom":{"channel":"unknown_channel"}}}`,
+		},
+		{
+			name: "unknown channel on account",
+			body: `{"accounts":[{"id":"a1","provider":"payg","channel":"unknown_channel"}]}`,
+		},
+		{
+			name: "non-web_session channel on flow provider",
+			body: `{"providers":{"flow":{"channel":"official_api"}}}`,
+		},
+		{
+			name: "non-web_session channel on flow account",
+			body: `{"accounts":[{"id":"f1","provider":"flow","channel":"official_mcp"}]}`,
+		},
+		{
+			name: "negative image_concurrency",
+			body: `{"accounts":[{"id":"f1","provider":"flow","image_concurrency":-1}]}`,
+		},
+		{
+			name: "negative video_concurrency",
+			body: `{"accounts":[{"id":"f1","provider":"flow","video_concurrency":-2}]}`,
+		},
+		{
+			name:         "invalid proxy_url scheme does not leak password",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","proxy_url":"ftp://alice:` + proxySecret + `@proxy.example.com:8080"}]}`,
+			forbidSubstr: proxySecret,
+		},
+		{
+			name:         "invalid proxy_url missing host does not leak password",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","proxy_url":"http://alice:` + proxySecret + `@"}]}`,
+			forbidSubstr: proxySecret,
+		},
+		{
+			name:         "invalid proxy_url with whitespace does not leak password",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","proxy_url":"http://alice:` + proxySecret + `@proxy.example.com:8080/bad path"}]}`,
+			forbidSubstr: proxySecret,
+		},
+		{
+			name:         "invalid flow provider endpoint does not leak credentials",
+			body:         `{"providers":{"flow":{"endpoint":"ftp://bob:` + endpointSecret + `@flow.example.com"}}}`,
+			forbidSubstr: endpointSecret,
+		},
+		{
+			name:         "invalid flow account base_url does not leak credentials",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","base_url":"ftp://bob:` + endpointSecret + `@flow.example.com"}]}`,
+			forbidSubstr: endpointSecret,
+		},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			_, err := Load(p)
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("validation error leaked secret material: %v", err)
+			}
+		})
+	}
+}

@@ -44,13 +44,14 @@ const (
 	BucketPaygCash   BucketKind = "payg_cash"
 )
 
-// ChannelKind 标识官方接入方式（严禁网页逆向）。
+// ChannelKind 标识上游渠道的接入方式。
 type ChannelKind string
 
 const (
 	ChannelOfficialMCP ChannelKind = "official_mcp"
 	ChannelOfficialCLI ChannelKind = "official_cli"
 	ChannelOfficialAPI ChannelKind = "official_api"
+	ChannelWebSession  ChannelKind = "web_session"
 )
 
 // CreditBucket 描述账号内某一类额度的实时或影子状态。
