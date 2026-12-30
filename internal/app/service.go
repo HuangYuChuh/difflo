@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/engine"
@@ -352,8 +353,8 @@ func buildJobError(phase domain.JobPhase, provider, code, text string) *gateway.
 func isRetryableErrorCode(provider, code string) bool {
 	switch code {
 	case "reconcile_timeout", "reconcile_error":
-		// 可灵对账异常时，原任务仍可能在运行或已扣费。
-		return provider != kling.ProviderName
+		// 可灵与 Flow 对账异常时，原任务仍可能在运行或已扣费。
+		return provider != kling.ProviderName && provider != flow.ProviderName
 	case "slot_acquire_failed", "ledger_snapshot_error", "all_candidates_failed", "no_eligible_account":
 		return true
 	default:

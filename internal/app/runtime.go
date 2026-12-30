@@ -15,6 +15,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -100,6 +101,7 @@ type Runtime struct {
 	cancelHTTPBase context.CancelFunc
 	jobStoreCloser io.Closer
 	klingCloser    io.Closer
+	flowCloser     io.Closer
 	ledgerCloser   io.Closer
 	bg             backgroundState
 	closeOnce      sync.Once
@@ -181,6 +183,7 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 		engineCfg.JournalProviders = make(map[string]bool)
 	}
 	engineCfg.JournalProviders[kling.ProviderName] = true
+	engineCfg.JournalProviders[flow.ProviderName] = true
 	var jobStoreCloser io.Closer
 	if !cfg.InspectOnly && cleanDBPath != "" && engineCfg.Store == nil {
 		sqlJobStore, err := engine.NewSQLiteJobStore(cleanDBPath)
@@ -245,12 +248,22 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 			cfg.MediaHTTPClient, MediaPersistOptions{KlingBypassProxy: cfg.KlingBypassProxy})
 	}
 
+	mcpOpts := slices.Clone(cfg.MCPOptions)
+	gwUserOpts := slices.Clone(cfg.GatewayOptions)
+	if cleanAdapters[flow.ProviderName] != nil {
+		if engineCfg.SubmitTimeout <= 0 {
+			engineCfg.SubmitTimeout = flow.DefaultEngineSubmitTimeout
+		}
+		mcpOpts = append([]mcp.Option{mcp.WithImageTimeout(flow.DefaultImageSubmitTimeout)}, mcpOpts...)
+		gwUserOpts = append([]gateway.Option{gateway.WithSyncImageTimeout(flow.DefaultImageSubmitTimeout)}, gwUserOpts...)
+	}
+
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL
-	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
+	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+5)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+5)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
@@ -260,7 +273,7 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
 	}
-	gwOpts = append(gwOpts, cfg.GatewayOptions...)
+	gwOpts = append(gwOpts, gwUserOpts...)
 	gwSrv := gateway.NewServer(addr, version, gwOpts...)
 
 	httpBaseCtx, cancelHTTPBase := context.WithCancel(context.Background())
@@ -468,6 +481,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 		if r.klingCloser != nil {
 			if err := r.klingCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close kling submit journal: %w", err))
+			}
+		}
+		if r.flowCloser != nil {
+			if err := r.flowCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close flow submit journal: %w", err))
 			}
 		}
 		if r.jobStoreCloser != nil {
