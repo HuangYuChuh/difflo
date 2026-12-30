@@ -11,11 +11,13 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
@@ -89,25 +91,28 @@ type AccountConfig struct {
 	Region              string `json:"region,omitempty"`
 	PreferWatermarkFree *bool  `json:"prefer_watermark_free,omitempty"`
 
-	ID             string                `json:"id"`
-	Provider       string                `json:"provider,omitempty"`
-	Alias          string                `json:"alias,omitempty"`
-	Channel        domain.ChannelKind    `json:"channel,omitempty"`
-	Enabled        bool                  `json:"enabled"`
-	Priority       int                   `json:"priority,omitempty"`
-	MaxConcurrency int                   `json:"max_concurrency,omitempty"`
-	HomeDir        string                `json:"home_dir,omitempty"`
-	ExpectedUserID int64                 `json:"expected_user_id,omitempty"`
-	ExtraEnv       map[string]string     `json:"extra_env,omitempty"`
-	BaseURL        string                `json:"base_url,omitempty"`
-	VaultKey       string                `json:"vault_key,omitempty"`
-	CostPerImage   float64               `json:"cost_per_image,omitempty"`
-	QuotaURL       string                `json:"quota_url,omitempty"`
-	ProjectPrefix  string                `json:"project_prefix,omitempty"`
-	ExpectedMember bool                  `json:"expected_member,omitempty"`
-	Buckets        []BucketConfig        `json:"buckets,omitempty"`
-	DailySoftLimit int                   `json:"daily_soft_limit,omitempty"`
-	Capabilities   *domain.CapabilitySet `json:"capabilities,omitempty"`
+	ID               string                `json:"id"`
+	Provider         string                `json:"provider,omitempty"`
+	Alias            string                `json:"alias,omitempty"`
+	Channel          domain.ChannelKind    `json:"channel,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	Priority         int                   `json:"priority,omitempty"`
+	MaxConcurrency   int                   `json:"max_concurrency,omitempty"`
+	ImageConcurrency int                   `json:"image_concurrency,omitempty"`
+	VideoConcurrency int                   `json:"video_concurrency,omitempty"`
+	ProxyURL         string                `json:"proxy_url,omitempty"`
+	HomeDir          string                `json:"home_dir,omitempty"`
+	ExpectedUserID   int64                 `json:"expected_user_id,omitempty"`
+	ExtraEnv         map[string]string     `json:"extra_env,omitempty"`
+	BaseURL          string                `json:"base_url,omitempty"`
+	VaultKey         string                `json:"vault_key,omitempty"`
+	CostPerImage     float64               `json:"cost_per_image,omitempty"`
+	QuotaURL         string                `json:"quota_url,omitempty"`
+	ProjectPrefix    string                `json:"project_prefix,omitempty"`
+	ExpectedMember   bool                  `json:"expected_member,omitempty"`
+	Buckets          []BucketConfig        `json:"buckets,omitempty"`
+	DailySoftLimit   int                   `json:"daily_soft_limit,omitempty"`
+	Capabilities     *domain.CapabilitySet `json:"capabilities,omitempty"`
 }
 
 // DefaultDataDir returns the default per-user Difflo data directory.
@@ -223,6 +228,7 @@ func resolveAccount(acc AccountConfig, defaultProvider string, defaultChannel do
 		out.HomeDir = filepath.Clean(strings.TrimSpace(out.HomeDir))
 	}
 	out.BaseURL = strings.TrimSpace(out.BaseURL)
+	out.ProxyURL = strings.TrimSpace(out.ProxyURL)
 	out.VaultKey = strings.TrimSpace(out.VaultKey)
 	out.QuotaURL = strings.TrimSpace(out.QuotaURL)
 	out.ProjectPrefix = strings.TrimSpace(out.ProjectPrefix)
@@ -251,6 +257,8 @@ func DefaultChannelForProvider(provider string) domain.ChannelKind {
 		return domain.ChannelOfficialCLI
 	case "libtv", "kling":
 		return domain.ChannelOfficialMCP
+	case "flow":
+		return domain.ChannelWebSession
 	default:
 		return domain.ChannelOfficialAPI
 	}
@@ -285,6 +293,31 @@ func (c Config) validate() error {
 	if c.AssetMaxTotalMB > math.MaxInt64>>20 {
 		return fmt.Errorf("%w: asset_max_total_mb exceeds maximum bytes", ErrInvalidConfig)
 	}
+	if len(c.Providers) > 0 {
+		names := make([]string, 0, len(c.Providers))
+		for name := range c.Providers {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+
+		for _, name := range names {
+			prov := c.Providers[name]
+			if prov.Channel != "" && !isValidChannel(prov.Channel) {
+				return fmt.Errorf("%w: provider %q has unsupported channel %q", ErrInvalidConfig, name, prov.Channel)
+			}
+			if strings.EqualFold(strings.TrimSpace(name), "flow") {
+				if prov.Channel != "" && prov.Channel != domain.ChannelWebSession {
+					return fmt.Errorf("%w: flow requires web_session channel", ErrInvalidConfig)
+				}
+				if ep := strings.TrimSpace(prov.Endpoint); ep != "" {
+					if err := validateHTTPURL(ep); err != nil {
+						return fmt.Errorf("%w: provider %q has invalid endpoint", ErrInvalidConfig, name)
+					}
+				}
+			}
+		}
+	}
+
 	seenIDs := make(map[string]struct{})
 	for _, acc := range c.ResolvedAccounts() {
 		if acc.ID == "" {
@@ -309,8 +342,29 @@ func (c Config) validate() error {
 		if !isValidChannel(acc.Channel) {
 			return fmt.Errorf("%w: account %q has unsupported channel %q", ErrInvalidConfig, acc.ID, acc.Channel)
 		}
+		if strings.EqualFold(acc.Provider, "flow") {
+			if acc.Channel != domain.ChannelWebSession {
+				return fmt.Errorf("%w: account %q for flow requires web_session channel", ErrInvalidConfig, acc.ID)
+			}
+			if acc.BaseURL != "" {
+				if err := validateHTTPURL(acc.BaseURL); err != nil {
+					return fmt.Errorf("%w: account %q has invalid base_url", ErrInvalidConfig, acc.ID)
+				}
+			}
+		}
 		if acc.MaxConcurrency < 0 {
 			return fmt.Errorf("%w: account %q max_concurrency must be >= 0", ErrInvalidConfig, acc.ID)
+		}
+		if acc.ImageConcurrency < 0 {
+			return fmt.Errorf("%w: account %q image_concurrency must be >= 0", ErrInvalidConfig, acc.ID)
+		}
+		if acc.VideoConcurrency < 0 {
+			return fmt.Errorf("%w: account %q video_concurrency must be >= 0", ErrInvalidConfig, acc.ID)
+		}
+		if acc.ProxyURL != "" {
+			if err := validateProxyURL(acc.ProxyURL); err != nil {
+				return fmt.Errorf("%w: account %q has invalid proxy_url", ErrInvalidConfig, acc.ID)
+			}
 		}
 		if acc.DailySoftLimit < 0 {
 			return fmt.Errorf("%w: account %q daily_soft_limit must be >= 0", ErrInvalidConfig, acc.ID)
@@ -333,9 +387,50 @@ func (c Config) validate() error {
 	return nil
 }
 
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validateHTTPURL(raw string) error {
+	if raw == "" || hasWhitespaceOrControl(raw) {
+		return ErrInvalidConfig
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return ErrInvalidConfig
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return nil
+	default:
+		return ErrInvalidConfig
+	}
+}
+
+func validateProxyURL(raw string) error {
+	if raw == "" || hasWhitespaceOrControl(raw) {
+		return ErrInvalidConfig
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return ErrInvalidConfig
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return nil
+	default:
+		return ErrInvalidConfig
+	}
+}
+
 func isValidChannel(ch domain.ChannelKind) bool {
 	switch ch {
-	case domain.ChannelOfficialMCP, domain.ChannelOfficialCLI, domain.ChannelOfficialAPI:
+	case domain.ChannelOfficialMCP, domain.ChannelOfficialCLI, domain.ChannelOfficialAPI, domain.ChannelWebSession:
 		return true
 	default:
 		return false
