@@ -97,6 +97,7 @@ func runServe(
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
 	reclaimInterval := fs.Duration("reclaim-interval", app.DefaultReclaimInterval, "Background expired slot lease reclaim interval (<=0 to disable)")
 	quotaSyncInterval := fs.Duration("quota-sync-interval", app.DefaultQuotaSyncInterval, "Background live account quota sync interval (<=0 to disable)")
+	flowRotateInterval := fs.Duration("flow-cookie-rotate-interval", app.DefaultFlowCookieRotateInterval, "Background Flow session cookie rotation interval (<=0 to disable)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -108,7 +109,14 @@ func runServe(
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath, false)
+	flowRotateExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "flow-cookie-rotate-interval" {
+			flowRotateExplicit = true
+		}
+	})
+
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath, false, hooks.flowHTTPClient)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -149,6 +157,9 @@ func runServe(
 	bgCfg := rt.DefaultBackgroundConfig()
 	bgCfg.ReclaimInterval = *reclaimInterval
 	bgCfg.QuotaSyncInterval = *quotaSyncInterval
+	if flowRotateExplicit {
+		bgCfg.FlowCookieRotateInterval = *flowRotateInterval
+	}
 	rt.StartBackground(ctx, bgCfg)
 
 	actualAddr := ln.Addr().String()
@@ -212,7 +223,7 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, false)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, false, nil)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo mcp init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -253,7 +264,7 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 
 	trimmedDB := strings.TrimSpace(*dbPath)
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, trimmedDB, true)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, trimmedDB, true, nil)
 	if err != nil {
 		backend := app.LedgerBackendMemory
 		if trimmedDB != "" {
@@ -327,7 +338,7 @@ func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, true)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, true, nil)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo quota init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -356,7 +367,7 @@ func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 	return 0
 }
 
-func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool) (*app.Runtime, error) {
+func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool, flowHTTPClient *http.Client) (*app.Runtime, error) {
 	resolvedCfg, autoDiscovered := discoverConfigPath(cfgPath, dataDir)
 	trimmedDataDir := strings.TrimSpace(dataDir)
 	if resolvedCfg == "" && trimmedDataDir == "" {
@@ -382,11 +393,12 @@ func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath s
 		effectiveDataDir = filepath.Dir(resolvedCfg)
 	}
 	return app.BuildFromConfig(ctx, cfg, app.BuildOptions{
-		InspectOnly: inspectOnly,
-		Addr:        addr,
-		Version:     version,
-		DataDir:     effectiveDataDir,
-		DBPath:      dbPath,
+		InspectOnly:    inspectOnly,
+		Addr:           addr,
+		Version:        version,
+		DataDir:        effectiveDataDir,
+		DBPath:         dbPath,
+		FlowHTTPClient: flowHTTPClient,
 	})
 }
 
@@ -395,7 +407,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Usage:")
 	_, _ = fmt.Fprintln(w, "  difflo init [--data-dir dir] [--force]                                      Initialize difflo.json and master.key")
-	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]\n", app.DefaultAddr)
+	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m] [--flow-cookie-rotate-interval 30m]\n", app.DefaultAddr)
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
 	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")
 	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]     Show account quota snapshot")

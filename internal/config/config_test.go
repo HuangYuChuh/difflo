@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
@@ -542,4 +543,57 @@ func TestFlowAndProxyValidationErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProviderConfigCookieRotateInterval(t *testing.T) {
+	t.Parallel()
+
+	t.Run("parse_valid_and_empty", func(t *testing.T) {
+		var empty ProviderConfig
+		if d, ok, err := empty.ParseCookieRotateInterval(); err != nil || ok || d != 0 {
+			t.Fatalf("empty ParseCookieRotateInterval = (%v, %v, %v), want (0, false, nil)", d, ok, err)
+		}
+
+		p30 := ProviderConfig{CookieRotateInterval: " 30m "}
+		if d, ok, err := p30.ParseCookieRotateInterval(); err != nil || !ok || d != 30*time.Minute {
+			t.Fatalf("30m ParseCookieRotateInterval = (%v, %v, %v), want (30m, true, nil)", d, ok, err)
+		}
+
+		pZero := ProviderConfig{CookieRotateInterval: "0s"}
+		if d, ok, err := pZero.ParseCookieRotateInterval(); err != nil || !ok || d != 0 {
+			t.Fatalf("0s ParseCookieRotateInterval = (%v, %v, %v), want (0, true, nil)", d, ok, err)
+		}
+	})
+
+	t.Run("config_load_validates_cookie_rotate_interval", func(t *testing.T) {
+		dir := t.TempDir()
+		validPath := filepath.Join(dir, "valid.json")
+		if err := os.WriteFile(validPath, []byte(`{"providers":{"flow":{"cookie_rotate_interval":"15m"}}}`), 0o600); err != nil {
+			t.Fatalf("write valid config: %v", err)
+		}
+		cfg, err := Load(validPath)
+		if err != nil {
+			t.Fatalf("Load valid cookie_rotate_interval: %v", err)
+		}
+		d, ok, err := cfg.Providers["flow"].ParseCookieRotateInterval()
+		if err != nil || !ok || d != 15*time.Minute {
+			t.Fatalf("unexpected parsed interval: (%v, %v, %v)", d, ok, err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{name: "negative", raw: `{"providers":{"flow":{"cookie_rotate_interval":"-5m"}}}`},
+			{name: "invalid_syntax", raw: `{"providers":{"flow":{"cookie_rotate_interval":"every_half_hour"}}}`},
+		} {
+			p := filepath.Join(dir, tc.name+".json")
+			if err := os.WriteFile(p, []byte(tc.raw), 0o600); err != nil {
+				t.Fatalf("write %s config: %v", tc.name, err)
+			}
+			if _, err := Load(p); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("%s: expected ErrInvalidConfig, got %v", tc.name, err)
+			}
+		}
+	})
 }

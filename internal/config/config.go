@@ -53,13 +53,30 @@ type Config struct {
 
 // ProviderConfig configures an official provider channel and its pooled accounts.
 type ProviderConfig struct {
-	Enabled      *bool                 `json:"enabled,omitempty"`
-	BypassProxy  *bool                 `json:"bypass_proxy,omitempty"`
-	Binary       string                `json:"binary,omitempty"`
-	Endpoint     string                `json:"endpoint,omitempty"`
-	Channel      domain.ChannelKind    `json:"channel,omitempty"`
-	Capabilities *domain.CapabilitySet `json:"capabilities,omitempty"`
-	Accounts     []AccountConfig       `json:"accounts,omitempty"`
+	Enabled              *bool                 `json:"enabled,omitempty"`
+	BypassProxy          *bool                 `json:"bypass_proxy,omitempty"`
+	Binary               string                `json:"binary,omitempty"`
+	Endpoint             string                `json:"endpoint,omitempty"`
+	CookieRotateInterval string                `json:"cookie_rotate_interval,omitempty"`
+	Channel              domain.ChannelKind    `json:"channel,omitempty"`
+	Capabilities         *domain.CapabilitySet `json:"capabilities,omitempty"`
+	Accounts             []AccountConfig       `json:"accounts,omitempty"`
+}
+
+// ParseCookieRotateInterval parses the optional cookie_rotate_interval duration string.
+func (p ProviderConfig) ParseCookieRotateInterval() (time.Duration, bool, error) {
+	raw := strings.TrimSpace(p.CookieRotateInterval)
+	if raw == "" {
+		return 0, false, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: invalid cookie_rotate_interval %q", ErrInvalidConfig, raw)
+	}
+	if d < 0 {
+		return 0, false, fmt.Errorf("%w: cookie_rotate_interval must be >= 0", ErrInvalidConfig)
+	}
+	return d, true, nil
 }
 
 // IsEnabled reports whether the provider is enabled (defaults to true when omitted).
@@ -304,6 +321,9 @@ func (c Config) validate() error {
 			prov := c.Providers[name]
 			if prov.Channel != "" && !isValidChannel(prov.Channel) {
 				return fmt.Errorf("%w: provider %q has unsupported channel %q", ErrInvalidConfig, name, prov.Channel)
+			}
+			if _, _, err := prov.ParseCookieRotateInterval(); err != nil {
+				return fmt.Errorf("provider %q: %w", name, err)
 			}
 			if strings.EqualFold(strings.TrimSpace(name), "flow") {
 				if prov.Channel != "" && prov.Channel != domain.ChannelWebSession {

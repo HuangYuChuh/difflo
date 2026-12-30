@@ -15,6 +15,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -40,23 +41,25 @@ const (
 var ErrNonLoopbackRequiresAPIToken = errors.New("non-loopback listen address requires api_token or DIFFLO_API_TOKEN")
 
 type Config struct {
-	InspectOnly       bool
-	Addr              string
-	APIToken          string
-	PublicBaseURL     string
-	Version           string
-	DBPath            string
-	Ledger            ledger.Ledger
-	AssetStore        staging.AssetStore
-	AssetPrunePolicy  staging.PrunePolicy
-	PersistOutputs    bool
-	MediaHTTPClient   *http.Client
-	KlingBypassProxy  *bool
-	Adapters          map[string]adapter.ProviderAdapter
-	EngineConfig      engine.Config
-	GatewayOptions    []gateway.Option
-	MCPOptions        []mcp.Option
-	ReadHeaderTimeout time.Duration
+	InspectOnly              bool
+	Addr                     string
+	APIToken                 string
+	PublicBaseURL            string
+	Version                  string
+	DBPath                   string
+	Ledger                   ledger.Ledger
+	AssetStore               staging.AssetStore
+	AssetPrunePolicy         staging.PrunePolicy
+	PersistOutputs           bool
+	MediaHTTPClient          *http.Client
+	KlingBypassProxy         *bool
+	FlowSessions             *flow.SessionManager
+	FlowCookieRotateInterval *time.Duration
+	Adapters                 map[string]adapter.ProviderAdapter
+	EngineConfig             engine.Config
+	GatewayOptions           []gateway.Option
+	MCPOptions               []mcp.Option
+	ReadHeaderTimeout        time.Duration
 }
 
 type DoctorReport struct {
@@ -88,6 +91,7 @@ type Runtime struct {
 	inspection       []domain.AccountState
 	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
+	FlowSessions     *flow.SessionManager
 	AssetStore       staging.AssetStore
 	AssetPrunePolicy staging.PrunePolicy
 	Ledger           ledger.Ledger
@@ -97,13 +101,15 @@ type Runtime struct {
 	Gateway          *gateway.Server
 	HTTPServer       *http.Server
 
-	cancelHTTPBase context.CancelFunc
-	jobStoreCloser io.Closer
-	klingCloser    io.Closer
-	ledgerCloser   io.Closer
-	bg             backgroundState
-	closeOnce      sync.Once
-	closeErr       error
+	flowRotateInterval    time.Duration
+	flowRotateIntervalSet bool
+	cancelHTTPBase        context.CancelFunc
+	jobStoreCloser        io.Closer
+	klingCloser           io.Closer
+	ledgerCloser          io.Closer
+	bg                    backgroundState
+	closeOnce             sync.Once
+	closeErr              error
 }
 
 func DefaultAdapters() map[string]adapter.ProviderAdapter {
@@ -232,11 +238,16 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 		LedgerBackend:    backend,
 		Adapters:         adapterNames,
 		adaptersByName:   cleanAdapters,
+		FlowSessions:     cfg.FlowSessions,
 		AssetStore:       assetStore,
 		AssetPrunePolicy: cfg.AssetPrunePolicy,
 		Ledger:           activeLedger,
 		jobStoreCloser:   jobStoreCloser,
 		ledgerCloser:     closer,
+	}
+	if cfg.FlowCookieRotateInterval != nil {
+		rt.flowRotateInterval = *cfg.FlowCookieRotateInterval
+		rt.flowRotateIntervalSet = true
 	}
 
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {

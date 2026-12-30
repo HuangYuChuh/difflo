@@ -7,38 +7,45 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 )
 
 const (
-	DefaultReclaimInterval    = 30 * time.Second
-	DefaultQuotaSyncInterval  = 5 * time.Minute
-	DefaultAssetPruneInterval = 10 * time.Minute
-	minBackgroundDrainGrace   = 250 * time.Millisecond
+	DefaultReclaimInterval          = 30 * time.Second
+	DefaultQuotaSyncInterval        = 5 * time.Minute
+	DefaultAssetPruneInterval       = 10 * time.Minute
+	DefaultFlowCookieRotateInterval = flow.DefaultRotateInterval
+	minBackgroundDrainGrace         = 250 * time.Millisecond
 )
 
 type BackgroundConfig struct {
-	ReclaimInterval    time.Duration
-	QuotaSyncInterval  time.Duration
-	AssetPruneInterval time.Duration
-	AssetPrunePolicy   staging.PrunePolicy
-	Clock              func() time.Time
+	ReclaimInterval          time.Duration
+	QuotaSyncInterval        time.Duration
+	AssetPruneInterval       time.Duration
+	AssetPrunePolicy         staging.PrunePolicy
+	FlowCookieRotateInterval time.Duration
+	Clock                    func() time.Time
 }
 
 func DefaultBackgroundConfig() BackgroundConfig {
 	return BackgroundConfig{
-		ReclaimInterval:    DefaultReclaimInterval,
-		QuotaSyncInterval:  DefaultQuotaSyncInterval,
-		AssetPruneInterval: DefaultAssetPruneInterval,
+		ReclaimInterval:          DefaultReclaimInterval,
+		QuotaSyncInterval:        DefaultQuotaSyncInterval,
+		AssetPruneInterval:       DefaultAssetPruneInterval,
+		FlowCookieRotateInterval: DefaultFlowCookieRotateInterval,
 	}
 }
 
 // DefaultBackgroundConfig returns the default background maintenance configuration
-// populated with any AssetPrunePolicy wired into the Runtime (e.g. from BuildFromConfig).
+// populated with any AssetPrunePolicy and Flow rotation interval wired into the Runtime.
 func (r *Runtime) DefaultBackgroundConfig() BackgroundConfig {
 	cfg := DefaultBackgroundConfig()
 	if r != nil {
 		cfg.AssetPrunePolicy = r.AssetPrunePolicy
+		if r.flowRotateIntervalSet {
+			cfg.FlowCookieRotateInterval = r.flowRotateInterval
+		}
 	}
 	return cfg
 }
@@ -86,8 +93,9 @@ func (r *Runtime) StartBackground(ctx context.Context, cfg BackgroundConfig) {
 
 	pruner, canPrune := r.AssetStore.(staging.PrunableAssetStore)
 	pruneEnabled := canPrune && cfg.AssetPruneInterval > 0 && cfg.AssetPrunePolicy.Enabled()
+	flowRotateEnabled := r.FlowSessions != nil && cfg.FlowCookieRotateInterval > 0
 
-	if cfg.ReclaimInterval <= 0 && cfg.QuotaSyncInterval <= 0 && !pruneEnabled {
+	if cfg.ReclaimInterval <= 0 && cfg.QuotaSyncInterval <= 0 && !pruneEnabled && !flowRotateEnabled {
 		return
 	}
 
@@ -112,6 +120,9 @@ func (r *Runtime) StartBackground(ctx context.Context, cfg BackgroundConfig) {
 	if pruneEnabled {
 		workerCount++
 	}
+	if flowRotateEnabled {
+		workerCount++
+	}
 
 	bgCtx, bgCancel := context.WithCancel(ctx)
 	genDone := make(chan struct{})
@@ -134,6 +145,9 @@ func (r *Runtime) StartBackground(ctx context.Context, cfg BackgroundConfig) {
 	}
 	if pruneEnabled {
 		go r.runAssetPruneLoop(bgCtx, pruner, cfg.AssetPruneInterval, cfg.AssetPrunePolicy, clock, markWorkerDone)
+	}
+	if flowRotateEnabled {
+		go r.runFlowCookieRotateLoop(bgCtx, cfg.FlowCookieRotateInterval, clock, markWorkerDone)
 	}
 }
 
@@ -196,6 +210,16 @@ func (r *Runtime) runAssetPruneLoop(
 			_, _ = pruner.Prune(ctx, clock(), policy)
 		}
 	}
+}
+
+func (r *Runtime) runFlowCookieRotateLoop(
+	ctx context.Context,
+	interval time.Duration,
+	clock func() time.Time,
+	onDone func(),
+) {
+	defer onDone()
+	r.FlowSessions.RunWithInterval(ctx, interval, clock)
 }
 
 func (r *Runtime) cancelBackground() (chan struct{}, bool) {
