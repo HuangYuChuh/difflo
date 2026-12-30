@@ -597,3 +597,108 @@ func TestProviderConfigCookieRotateInterval(t *testing.T) {
 		}
 	})
 }
+
+func TestFlowCaptchaConfigValidation(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	t.Run("valid_yescaptcha_normalized", func(t *testing.T) {
+		p := filepath.Join(dir, "valid_captcha.json")
+		raw := `{
+			"providers": {
+				"flow": {
+					"captcha": {
+						"provider": "  YesCaptcha  ",
+						"api_key": "  yc-key-123  ",
+						"vault_key": "  flow/captcha/key  ",
+						"base_url": "  https://api.yescaptcha.com/  ",
+						"task_type": "  RecaptchaV3TaskProxylessM1S9  "
+					},
+					"accounts": [
+						{"id": "flow-1", "enabled": true}
+					]
+				}
+			}
+		}`
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load failed: %v", err)
+		}
+		capCfg := cfg.Providers["flow"].Captcha
+		if capCfg == nil {
+			t.Fatalf("expected non-nil captcha config")
+		}
+		if capCfg.Provider != "yescaptcha" ||
+			capCfg.APIKey != "yc-key-123" ||
+			capCfg.VaultKey != "flow/captcha/key" ||
+			capCfg.BaseURL != "https://api.yescaptcha.com" ||
+			capCfg.TaskType != "RecaptchaV3TaskProxylessM1S9" {
+			t.Fatalf("unexpected normalized captcha config: %+v", capCfg)
+		}
+	})
+
+	t.Run("empty_provider_allowed", func(t *testing.T) {
+		p := filepath.Join(dir, "empty_captcha_provider.json")
+		raw := `{
+			"providers": {
+				"flow": {
+					"captcha": {
+						"api_key": "yc-key-456"
+					}
+				}
+			}
+		}`
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load failed: %v", err)
+		}
+		if cfg.Providers["flow"].Captcha == nil || cfg.Providers["flow"].Captcha.Provider != "" {
+			t.Fatalf("unexpected captcha config: %+v", cfg.Providers["flow"].Captcha)
+		}
+	})
+
+	captchaSecret := "SuperSecretCaptchaURLPass123"
+	invalidCases := []struct {
+		name         string
+		body         string
+		forbidSubstr string
+	}{
+		{
+			name: "unsupported_provider",
+			body: `{"providers":{"flow":{"captcha":{"provider":"capsolver"}}}}`,
+		},
+		{
+			name:         "invalid_base_url_scheme_no_secret_leak",
+			body:         `{"providers":{"flow":{"captcha":{"provider":"yescaptcha","base_url":"ftp://user:` + captchaSecret + `@captcha.example.com"}}}}`,
+			forbidSubstr: captchaSecret,
+		},
+		{
+			name:         "invalid_base_url_whitespace_no_secret_leak",
+			body:         `{"providers":{"flow":{"captcha":{"base_url":"https://user:` + captchaSecret + `@captcha.example.com/bad path"}}}}`,
+			forbidSubstr: captchaSecret,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			_, err := Load(p)
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("validation error leaked secret: %v", err)
+			}
+		})
+	}
+}

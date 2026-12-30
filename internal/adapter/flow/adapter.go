@@ -1,0 +1,489 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
+	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/vault"
+)
+
+const (
+	DefaultImageSubmitTimeout  = 300 * time.Second
+	DefaultVideoSubmitTimeout  = 1500 * time.Second
+	DefaultEngineSubmitTimeout = 26 * time.Minute
+
+	paramResolvedRequest = "resolved_image_request"
+	paramIdempotencyKey  = "idempotency_key"
+)
+
+// AccountConfig 描述单个 Flow 账号的端点、凭据键与代理配置。
+type AccountConfig struct {
+	BaseURL  string
+	VaultKey string
+	ProxyURL string
+}
+
+// Config 描述 Flow 适配器的初始化参数。
+type Config struct {
+	BaseURL            string
+	BypassProxy        *bool
+	Vault              vault.Vault
+	JournalPath        string
+	Accounts           map[string]AccountConfig
+	Captcha            CaptchaSolver
+	CaptchaConfig      *YesCaptchaConfig
+	ImageSubmitTimeout time.Duration
+	HTTPClient         *http.Client
+	Clock              func() time.Time
+}
+
+type accountRuntime struct {
+	cfg           AccountConfig
+	baseURL       *url.URL
+	httpClient    *http.Client
+	captchaClient *http.Client
+	secrets       []string
+}
+
+// Adapter 实现基于 Google Flow web_session 的图片生成官方通道适配器。
+type Adapter struct {
+	vault              vault.Vault
+	journal            *Journal
+	client             *rpcClient
+	captcha            CaptchaSolver
+	accounts           map[string]accountRuntime
+	imageSubmitTimeout time.Duration
+	clock              func() time.Time
+
+	projectMu sync.Mutex
+	projLocks map[string]*sync.Mutex
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// New 初始化 Flow 适配器、SQLite 提交日志与打码求解器。
+func New(ctx context.Context, cfg Config) (*Adapter, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	imageTimeout := cfg.ImageSubmitTimeout
+	if imageTimeout <= 0 {
+		imageTimeout = DefaultImageSubmitTimeout
+	}
+
+	bypassProxy := cfg.BypassProxy != nil && *cfg.BypassProxy
+	defaultBase := strings.TrimSpace(cfg.BaseURL)
+	if defaultBase == "" {
+		defaultBase = DefaultBaseURL
+	}
+
+	accounts := make(map[string]accountRuntime, len(cfg.Accounts))
+	for id, acc := range cfg.Accounts {
+		cleanID := strings.TrimSpace(id)
+		if cleanID == "" {
+			continue
+		}
+		rawBase := strings.TrimSpace(acc.BaseURL)
+		if rawBase == "" {
+			rawBase = defaultBase
+		}
+		parsedBase, err := parseEndpointURL(rawBase)
+		if err != nil {
+			return nil, fmt.Errorf("flow: account %q has invalid base_url: %w", cleanID, err)
+		}
+
+		httpClient := cfg.HTTPClient
+		var captchaClient *http.Client
+		if httpClient == nil {
+			clientTimeout := max(imageTimeout+30*time.Second, DefaultValidationTimeout)
+			httpClient, err = NewHTTPClient(clientTimeout, acc.ProxyURL, bypassProxy)
+			if err != nil {
+				return nil, fmt.Errorf("flow: account %q proxy config: %w", cleanID, err)
+			}
+		}
+		if strings.TrimSpace(acc.ProxyURL) != "" {
+			captchaClient, err = NewHTTPClient(DefaultValidationTimeout, acc.ProxyURL, bypassProxy)
+			if err != nil {
+				return nil, fmt.Errorf("flow: account %q captcha proxy config: %w", cleanID, err)
+			}
+		}
+
+		accounts[cleanID] = accountRuntime{
+			cfg: AccountConfig{
+				BaseURL:  rawBase,
+				VaultKey: strings.TrimSpace(acc.VaultKey),
+				ProxyURL: strings.TrimSpace(acc.ProxyURL),
+			},
+			baseURL:       parsedBase,
+			httpClient:    httpClient,
+			captchaClient: captchaClient,
+			secrets:       appendURLSecrets(nil, acc.ProxyURL, rawBase),
+		}
+	}
+
+	captchaSolver := cfg.Captcha
+	if captchaSolver == nil && cfg.CaptchaConfig != nil {
+		capCfg := *cfg.CaptchaConfig
+		if capCfg.Vault == nil {
+			capCfg.Vault = cfg.Vault
+		}
+		if capCfg.HTTPClient == nil {
+			capClient, err := NewHTTPClient(DefaultValidationTimeout, "", bypassProxy)
+			if err != nil {
+				return nil, fmt.Errorf("flow: init captcha http client: %w", err)
+			}
+			capCfg.HTTPClient = capClient
+		}
+		solver, err := NewYesCaptchaSolver(capCfg)
+		if err != nil {
+			return nil, err
+		}
+		captchaSolver = solver
+	}
+
+	journalPath := strings.TrimSpace(cfg.JournalPath)
+	if journalPath == "" {
+		journalPath = ":memory:"
+	}
+	journal, err := OpenJournal(ctx, journalPath)
+	if err != nil {
+		return nil, err
+	}
+
+	clock := cfg.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+
+	return &Adapter{
+		vault:              cfg.Vault,
+		journal:            journal,
+		client:             newRPCClient(cfg.Vault, clock),
+		captcha:            captchaSolver,
+		accounts:           accounts,
+		imageSubmitTimeout: imageTimeout,
+		clock:              clock,
+		projLocks:          make(map[string]*sync.Mutex),
+	}, nil
+}
+
+// Close 关闭 Flow 适配器持有的 SQLite 提交日志连接。
+func (a *Adapter) Close() error {
+	if a == nil {
+		return nil
+	}
+	a.closeOnce.Do(func() {
+		if a.journal != nil {
+			a.closeErr = a.journal.Close()
+		}
+	})
+	return a.closeErr
+}
+
+func (a *Adapter) Name() string {
+	return ProviderName
+}
+
+func (a *Adapter) Channel() domain.ChannelKind {
+	return domain.ChannelWebSession
+}
+
+func (a *Adapter) Capabilities() domain.CapabilitySet {
+	return domain.CapabilitySet{
+		MediaKinds:    []domain.MediaKind{domain.MediaImage},
+		Models:        SupportedImageModels(),
+		AspectRatios:  SupportedAspectRatios(),
+		Resolutions:   SupportedResolutions(),
+		MaxReferences: 0,
+		SupportsRelax: false,
+	}
+}
+
+// Prepare 校验账号配置、Vault 会话 Cookie、打码配置与图片参数（零上游调用，零扣费）。
+func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.JobSpec) (adapter.PreparedPayload, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return adapter.PreparedPayload{}, err
+		}
+	}
+	acc, err := a.account(accountID)
+	if err != nil {
+		return adapter.PreparedPayload{}, err
+	}
+	if a.vault == nil {
+		return adapter.PreparedPayload{}, ErrSessionMissing
+	}
+	sess, err := LoadSession(a.vault, accountID, acc.cfg.VaultKey)
+	if err != nil {
+		return adapter.PreparedPayload{}, fmt.Errorf("%w: %s", ErrSessionMissing, redactSecrets(err.Error(), acc.secrets...))
+	}
+	secrets := appendCookieSecrets(slices.Clone(acc.secrets), sess.Cookies)
+	if err := ValidateRequiredCookies(sess.Cookies, a.clock().UTC()); err != nil {
+		return adapter.PreparedPayload{}, fmt.Errorf("%w: %s", ErrUnauthorized, redactSecrets(err.Error(), secrets...))
+	}
+	if a.captcha == nil {
+		return adapter.PreparedPayload{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+	}
+	if validator, ok := a.captcha.(CaptchaConfigValidator); ok {
+		if err := validator.ValidateConfigured(); err != nil {
+			return adapter.PreparedPayload{}, err
+		}
+	}
+
+	resolved, err := ResolveImageModel(spec)
+	if err != nil {
+		return adapter.PreparedPayload{}, err
+	}
+
+	return adapter.PreparedPayload{
+		Provider:  ProviderName,
+		AccountID: accountID,
+		Params: map[string]any{
+			paramResolvedRequest: resolved,
+			paramIdempotencyKey:  strings.TrimSpace(spec.IdempotencyKey),
+		},
+	}, nil
+}
+
+// Submit 通过 SQLite 提交日志防双扣，自动复用账号默认项目、求解 reCAPTCHA 并执行 Flow 生图。
+func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	acc, err := a.account(prepared.AccountID)
+	if err != nil {
+		return adapter.UpstreamReceipt{}, err
+	}
+	resolved, ok := prepared.Params[paramResolvedRequest].(ResolvedImageRequest)
+	if !ok {
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: prepared payload missing resolved image request", ErrInvalidParameter)
+	}
+	idemKey, _ := prepared.Params[paramIdempotencyKey].(string)
+	idemKey = strings.TrimSpace(idemKey)
+	if idemKey == "" {
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: idempotency_key is required", ErrInvalidParameter)
+	}
+
+	if receipt, handled, err := a.checkExistingJournal(ctx, prepared.AccountID, idemKey); handled {
+		return receipt, err
+	}
+
+	projectID, err := a.ensureProject(ctx, prepared.AccountID, acc)
+	if err != nil {
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
+	}
+
+	if a.captcha == nil {
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: captcha solver is not configured", adapter.ErrSubmitRejectedBeforeCommit, ErrCaptchaFailed)
+	}
+	sol, err := a.captcha.Solve(ctx, CaptchaRequest{
+		WebsiteURL: DefaultBaseURL + "/project/" + projectID,
+		WebsiteKey: DefaultRecaptchaSiteKey,
+		PageAction: ImageGenerationAction,
+		HTTPClient: acc.captchaClient,
+	})
+	if err != nil {
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
+	}
+
+	jobID := "flow_" + uuid.NewString()
+	if err := a.journal.ClaimInFlight(ctx, prepared.AccountID, idemKey, jobID, projectID, resolved.Model); err != nil {
+		if errors.Is(err, ErrAlreadyRecorded) {
+			if receipt, handled, lookupErr := a.checkExistingJournal(ctx, prepared.AccountID, idemKey); handled {
+				return receipt, lookupErr
+			}
+			return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitUncertain, err)
+		}
+		return adapter.UpstreamReceipt{}, err
+	}
+
+	genCtx, genCancel := context.WithTimeout(ctx, a.imageSubmitTimeout)
+	mediaURLs, _, genErr := a.client.GenerateImage(
+		genCtx,
+		prepared.AccountID,
+		acc.baseURL,
+		acc.cfg.VaultKey,
+		acc.httpClient,
+		projectID,
+		resolved,
+		sol,
+		acc.secrets...,
+	)
+	genCancel()
+
+	if genErr == nil && len(mediaURLs) > 0 {
+		if err := a.journal.MarkCompleted(ctx, idemKey, jobID, mediaURLs); err != nil {
+			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed result: %w", err)
+		}
+		return adapter.UpstreamReceipt{
+			Provider:      ProviderName,
+			AccountID:     prepared.AccountID,
+			UpstreamJobID: jobID,
+		}, nil
+	}
+
+	if genErr == nil {
+		genErr = fmt.Errorf("%w: image generation returned empty media list", ErrUpstreamTransient)
+	}
+
+	if isExplicitUpstreamRejection(genErr) {
+		errCode := errorCodeFor(genErr)
+		errText := redactSecrets(genErr.Error(), append(slices.Clone(acc.secrets), sol.Token)...)
+		_ = a.journal.MarkFailed(ctx, idemKey, jobID, errCode, errText)
+		return adapter.UpstreamReceipt{}, genErr
+	}
+
+	redactedErr := redactSecrets(genErr.Error(), append(slices.Clone(acc.secrets), sol.Token)...)
+	_ = a.journal.MarkUncertain(ctx, idemKey, jobID, redactedErr)
+	return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, redactedErr)
+}
+
+func (a *Adapter) checkExistingJournal(ctx context.Context, accountID, idemKey string) (adapter.UpstreamReceipt, bool, error) {
+	rec, err := a.journal.LookupByIdempotencyKey(ctx, accountID, idemKey)
+	if errors.Is(err, ErrJournalNotFound) {
+		return adapter.UpstreamReceipt{}, false, nil
+	}
+	if err != nil {
+		return adapter.UpstreamReceipt{}, true, err
+	}
+	switch rec.State {
+	case JournalCompleted:
+		return adapter.UpstreamReceipt{
+			Provider:      ProviderName,
+			AccountID:     accountID,
+			UpstreamJobID: rec.JobID,
+		}, true, nil
+	case JournalFailed:
+		return adapter.UpstreamReceipt{}, true, fmt.Errorf("flow: %s: %s", rec.ErrorCode, rec.ErrorText)
+	default:
+		msg := strings.TrimSpace(rec.ErrorText)
+		if msg == "" {
+			msg = "previous submission did not confirm completion"
+		}
+		return adapter.UpstreamReceipt{}, true, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, msg)
+	}
+}
+
+func (a *Adapter) ensureProject(ctx context.Context, accountID string, acc accountRuntime) (string, error) {
+	if projectID, found, err := a.journal.GetProjectID(ctx, accountID); err != nil {
+		return "", err
+	} else if found {
+		return projectID, nil
+	}
+
+	mu := a.projectMutex(accountID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if projectID, found, err := a.journal.GetProjectID(ctx, accountID); err != nil {
+		return "", err
+	} else if found {
+		return projectID, nil
+	}
+
+	createdID, err := a.client.CreateProject(ctx, accountID, acc.baseURL, acc.cfg.VaultKey, acc.httpClient, acc.secrets...)
+	if err != nil {
+		return "", err
+	}
+	return a.journal.SaveProjectID(ctx, accountID, createdID)
+}
+
+func (a *Adapter) projectMutex(accountID string) *sync.Mutex {
+	a.projectMu.Lock()
+	defer a.projectMu.Unlock()
+	mu, ok := a.projLocks[accountID]
+	if !ok {
+		mu = &sync.Mutex{}
+		a.projLocks[accountID] = mu
+	}
+	return mu
+}
+
+// Poll 从 SQLite 提交日志读取已完成或失败的结果；未确认态返回 ErrSubmitUncertain。
+func (a *Adapter) Poll(ctx context.Context, receipt adapter.UpstreamReceipt) (adapter.UpstreamStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := a.account(receipt.AccountID); err != nil {
+		return adapter.UpstreamStatus{}, err
+	}
+	rec, err := a.journal.LookupByJobID(ctx, receipt.AccountID, receipt.UpstreamJobID)
+	if err != nil {
+		return adapter.UpstreamStatus{}, err
+	}
+	return statusFromJournalRecord(rec)
+}
+
+// Reconcile 按 (accountID, idempotencyKey) 查询 SQLite 提交日志，用于崩溃恢复与防双扣对账。
+func (a *Adapter) Reconcile(ctx context.Context, accountID string, idempotencyKey string) (adapter.UpstreamStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := a.account(accountID); err != nil {
+		return adapter.UpstreamStatus{}, err
+	}
+	rec, err := a.journal.LookupByIdempotencyKey(ctx, accountID, idempotencyKey)
+	if err != nil {
+		return adapter.UpstreamStatus{}, err
+	}
+	return statusFromJournalRecord(rec)
+}
+
+// Quota 返回 ErrQuotaUnsupported（余额同步属于后续议题）。
+func (a *Adapter) Quota(_ context.Context, _ string) (adapter.QuotaSnapshot, error) {
+	return adapter.QuotaSnapshot{}, adapter.ErrQuotaUnsupported
+}
+
+func (a *Adapter) account(accountID string) (accountRuntime, error) {
+	acc, ok := a.accounts[strings.TrimSpace(accountID)]
+	if !ok {
+		return accountRuntime{}, fmt.Errorf("%w: %q", ErrAccountNotConfigured, accountID)
+	}
+	return acc, nil
+}
+
+func statusFromJournalRecord(rec JournalRecord) (adapter.UpstreamStatus, error) {
+	switch rec.State {
+	case JournalCompleted:
+		return adapter.UpstreamStatus{
+			Phase:     domain.PhaseSucceeded,
+			Progress:  100,
+			MediaURLs: slices.Clone(rec.MediaURLs),
+		}, nil
+	case JournalFailed:
+		errCode := strings.TrimSpace(rec.ErrorCode)
+		if errCode == "" {
+			errCode = "flow_upstream_failed"
+		}
+		errText := strings.TrimSpace(rec.ErrorText)
+		if errText == "" {
+			errText = "flow image generation failed"
+		}
+		return adapter.UpstreamStatus{
+			Phase:     domain.PhaseFailed,
+			ErrorCode: errCode,
+			ErrorText: errText,
+		}, nil
+	default:
+		msg := strings.TrimSpace(rec.ErrorText)
+		if msg == "" {
+			msg = "flow submission state is uncertain"
+		}
+		return adapter.UpstreamStatus{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, msg)
+	}
+}
+
+var _ adapter.ProviderAdapter = (*Adapter)(nil)
