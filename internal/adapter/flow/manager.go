@@ -287,9 +287,6 @@ func (m *SessionManager) CheckResponse(accountID string, session SessionRecord, 
 	if rt, ok := m.lookupTargetByAccount(cleanAccount); ok && rt.target.BaseURL != "" {
 		baseURL = rt.target.BaseURL
 	}
-	if baseURL == "" {
-		baseURL = DefaultBaseURL
-	}
 
 	err := ClassifyAuthResponse(resp, baseURL)
 	if err == nil {

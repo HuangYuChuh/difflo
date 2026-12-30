@@ -146,7 +146,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		}
 		return nil, fmt.Errorf("configure flow sessions: %w", err)
 	}
-	flowAdapter, err := configuredFlow(ctx, cfg, resolvedAccounts, v, dbPath)
+	flowAdapter, err := configuredFlow(ctx, cfg, resolvedAccounts, v, dbPath, flowSessions, opts.FlowHTTPClient)
 	if err != nil {
 		if klingAdapter != nil {
 			return nil, errors.Join(fmt.Errorf("configure flow: %w", err), klingAdapter.Close())
@@ -368,7 +368,7 @@ func vaultHasFlowSessions(v vault.Vault) bool {
 }
 
 func configuredFlow(ctx context.Context, cfg config.Config, accounts []config.AccountConfig,
-	v vault.Vault, dbPath string) (*flow.Adapter, error) {
+	v vault.Vault, dbPath string, sessions *flow.SessionManager, httpClient *http.Client) (*flow.Adapter, error) {
 	if !cfg.ProviderEnabled(flow.ProviderName) {
 		return nil, nil
 	}
@@ -407,9 +407,11 @@ func configuredFlow(ctx context.Context, cfg config.Config, accounts []config.Ac
 		BaseURL:       prov.Endpoint,
 		BypassProxy:   prov.BypassProxy,
 		Vault:         v,
+		Sessions:      sessions,
 		JournalPath:   dbPath,
 		Accounts:      selected,
 		CaptchaConfig: captchaCfg,
+		HTTPClient:    httpClient,
 	})
 }
 
