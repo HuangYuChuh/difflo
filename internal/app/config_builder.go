@@ -12,6 +12,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/adapter/libtv"
 	"github.com/HuangYuChuh/difflo/internal/adapter/payg"
@@ -137,6 +138,16 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	if klingAdapter != nil {
 		adapters[kling.ProviderName] = klingAdapter
 	}
+	flowAdapter, err := configuredFlow(ctx, cfg, resolvedAccounts, v, dbPath)
+	if err != nil {
+		if klingAdapter != nil {
+			return nil, errors.Join(fmt.Errorf("configure flow: %w", err), klingAdapter.Close())
+		}
+		return nil, fmt.Errorf("configure flow: %w", err)
+	}
+	if flowAdapter != nil {
+		adapters[flow.ProviderName] = flowAdapter
+	}
 
 	publicBaseURL := strings.TrimSpace(opts.PublicBaseURL)
 	if publicBaseURL == "" {
@@ -171,13 +182,23 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		Adapters:         adapters,
 	}, false)
 	if err != nil {
+		var closeErrs []error
 		if klingAdapter != nil {
-			return nil, errors.Join(err, klingAdapter.Close())
+			closeErrs = append(closeErrs, klingAdapter.Close())
+		}
+		if flowAdapter != nil {
+			closeErrs = append(closeErrs, flowAdapter.Close())
+		}
+		if len(closeErrs) > 0 {
+			return nil, errors.Join(append([]error{err}, closeErrs...)...)
 		}
 		return nil, err
 	}
 	if klingAdapter != nil {
 		rt.klingCloser = klingAdapter
+	}
+	if flowAdapter != nil {
+		rt.flowCloser = flowAdapter
 	}
 	rt.DataDir = dataDir
 	rt.VaultSource = vaultSource
@@ -257,6 +278,52 @@ func configuredKling(ctx context.Context, cfg config.Config, accounts []config.A
 	return kling.NewProvider(ctx, kling.Config{
 		Accounts: selected, Assets: assets, Vault: v, JournalPath: dbPath,
 		BypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
+	})
+}
+
+func configuredFlow(ctx context.Context, cfg config.Config, accounts []config.AccountConfig,
+	v vault.Vault, dbPath string) (*flow.Adapter, error) {
+	if !cfg.ProviderEnabled(flow.ProviderName) {
+		return nil, nil
+	}
+	prov := cfg.Providers[flow.ProviderName]
+	selected := make(map[string]flow.AccountConfig)
+	for _, acc := range accounts {
+		if acc.Provider == flow.ProviderName {
+			baseURL := strings.TrimSpace(acc.BaseURL)
+			if baseURL == "" {
+				baseURL = strings.TrimSpace(prov.Endpoint)
+			}
+			selected[acc.ID] = flow.AccountConfig{
+				BaseURL:  baseURL,
+				VaultKey: acc.VaultKey,
+				ProxyURL: acc.ProxyURL,
+			}
+		}
+	}
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	if dbPath == "" {
+		dbPath = ":memory:"
+	}
+	var captchaCfg *flow.YesCaptchaConfig
+	if prov.Captcha != nil {
+		captchaCfg = &flow.YesCaptchaConfig{
+			BaseURL:  prov.Captcha.BaseURL,
+			APIKey:   prov.Captcha.APIKey,
+			VaultKey: prov.Captcha.VaultKey,
+			Vault:    v,
+			TaskType: prov.Captcha.TaskType,
+		}
+	}
+	return flow.New(ctx, flow.Config{
+		BaseURL:       prov.Endpoint,
+		BypassProxy:   prov.BypassProxy,
+		Vault:         v,
+		JournalPath:   dbPath,
+		Accounts:      selected,
+		CaptchaConfig: captchaCfg,
 	})
 }
 
