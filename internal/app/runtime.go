@@ -64,17 +64,18 @@ type Config struct {
 }
 
 type DoctorReport struct {
-	Status        string   `json:"status"`
-	Ready         bool     `json:"ready"`
-	Version       string   `json:"version"`
-	DataDir       string   `json:"data_dir,omitempty"`
-	VaultSource   string   `json:"vault_source,omitempty"`
-	LedgerBackend string   `json:"ledger_backend"`
-	DBPath        string   `json:"db_path,omitempty"`
-	AccountCount  int      `json:"account_count"`
-	AdapterCount  int      `json:"adapter_count"`
-	Adapters      []string `json:"adapters"`
-	Error         string   `json:"error,omitempty"`
+	Status        string            `json:"status"`
+	Ready         bool              `json:"ready"`
+	Version       string            `json:"version"`
+	DataDir       string            `json:"data_dir,omitempty"`
+	VaultSource   string            `json:"vault_source,omitempty"`
+	LedgerBackend string            `json:"ledger_backend"`
+	DBPath        string            `json:"db_path,omitempty"`
+	AccountCount  int               `json:"account_count"`
+	AdapterCount  int               `json:"adapter_count"`
+	Adapters      []string          `json:"adapters"`
+	FlowAccounts  []FlowDoctorCheck `json:"flow_accounts,omitempty"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type Runtime struct {
@@ -437,11 +438,14 @@ func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
 			DBPath:        r.DBPath,
 			AdapterCount:  len(adapters),
 			Adapters:      adapters,
-			Error:         gateway.SanitizeMessage(err.Error()),
+			Error:         r.sanitizeInspectText(err.Error()),
 		}, err
 	}
 
-	return DoctorReport{
+	reported := r.enrichAndSanitizeAccounts(r.reportAccounts(accounts), nil)
+	flowChecks, flowErr := r.checkFlowAccountsDoctor(ctx, reported)
+
+	report := DoctorReport{
 		Status:        "ok",
 		Ready:         true,
 		Version:       r.Version,
@@ -449,10 +453,18 @@ func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
 		VaultSource:   r.VaultSource,
 		LedgerBackend: r.LedgerBackend,
 		DBPath:        r.DBPath,
-		AccountCount:  len(r.reportAccounts(accounts)),
+		AccountCount:  len(reported),
 		AdapterCount:  len(adapters),
 		Adapters:      adapters,
-	}, nil
+		FlowAccounts:  flowChecks,
+	}
+	if flowErr != nil {
+		report.Status = "degraded"
+		report.Ready = false
+		report.Error = r.sanitizeInspectText(flowErr.Error())
+		return report, flowErr
+	}
+	return report, nil
 }
 
 func (r *Runtime) Close(ctx context.Context) error {

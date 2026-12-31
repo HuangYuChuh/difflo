@@ -2,6 +2,7 @@ package flow
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -566,6 +567,9 @@ func isFlowImageURL(raw string) bool {
 
 func appendCookieSecrets(secrets []string, cookies []StoredCookie) []string {
 	for _, c := range cookies {
+		if c.Name != "" && c.Value != "" {
+			secrets = append(secrets, c.Name+"="+c.Value)
+		}
 		if len(c.Value) >= minRedactedCookieLen {
 			secrets = append(secrets, c.Value)
 		}
@@ -580,14 +584,22 @@ func appendURLSecrets(secrets []string, rawURLs ...string) []string {
 			continue
 		}
 		if parsed, err := url.Parse(trimmed); err == nil && parsed.User != nil {
-			if user := parsed.User.Username(); len(user) >= 3 {
+			user := parsed.User.Username()
+			if len(user) >= 3 {
 				secrets = append(secrets, user)
 			}
-			if pass, ok := parsed.User.Password(); ok && pass != "" {
+			pass, hasPass := parsed.User.Password()
+			if hasPass && len(pass) >= 3 {
 				secrets = append(secrets, pass)
 			}
-			if userinfo := parsed.User.String(); userinfo != "" {
+			if userinfo := parsed.User.String(); userinfo != "" && (strings.Contains(userinfo, ":") || len(userinfo) >= 3) {
 				secrets = append(secrets, userinfo)
+			}
+			if user != "" || hasPass {
+				basicRaw := user + ":" + pass
+				if encoded := base64.StdEncoding.EncodeToString([]byte(basicRaw)); len(encoded) >= 4 {
+					secrets = append(secrets, encoded)
+				}
 			}
 		}
 	}

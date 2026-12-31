@@ -20,17 +20,20 @@ import (
 
 // QuotaSyncResult 记录单个账号执行上游实时余额与等级同步的结果。
 type QuotaSyncResult struct {
-	AccountID string          `json:"account_id"`
-	Provider  string          `json:"provider"`
-	Tier      domain.FlowTier `json:"tier,omitempty"`
-	Status    string          `json:"status"`
-	Error     string          `json:"error,omitempty"`
+	AccountID        string          `json:"account_id"`
+	Provider         string          `json:"provider"`
+	Email            string          `json:"email,omitempty"`
+	Tier             domain.FlowTier `json:"tier,omitempty"`
+	RemainingCredits *float64        `json:"remaining_credits,omitempty"`
+	Status           string          `json:"status"`
+	Error            string          `json:"error,omitempty"`
 }
 
 // QuotaReport 是 difflo quota 命令输出的脱敏账本与余额同步报告。
 type QuotaReport struct {
 	Version       string                `json:"version"`
 	LedgerBackend string                `json:"ledger_backend"`
+	FlowAccounts  []FlowAccountQuota    `json:"flow_accounts,omitempty"`
 	SyncResults   []QuotaSyncResult     `json:"sync_results,omitempty"`
 	Accounts      []domain.AccountState `json:"accounts"`
 }
@@ -52,6 +55,10 @@ type accountRegistrar interface {
 type flowTierAccessor interface {
 	AccountTier(accountID string) domain.FlowTier
 	SeedAccountTier(accountID string, tier domain.FlowTier)
+}
+
+type flowEmailAccessor interface {
+	AccountEmail(accountID string) string
 }
 
 func sameAccount(a, b domain.AccountState) bool {
@@ -134,17 +141,22 @@ func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domai
 		maxConc = 0
 	}
 
+	var email string
 	tier, _ := domain.ParseFlowTier(acc.Tier)
 	if tier == domain.FlowTierUnknown {
 		if tierAcc, ok := adp.(flowTierAccessor); ok && tierAcc != nil {
 			tier = tierAcc.AccountTier(acc.ID)
 		}
 	}
+	if emailAcc, ok := adp.(flowEmailAccessor); ok && emailAcc != nil {
+		email = emailAcc.AccountEmail(acc.ID)
+	}
 
 	return domain.AccountState{
 		ID:               acc.ID,
 		Provider:         acc.Provider,
 		Alias:            acc.Alias,
+		Email:            email,
 		Tier:             tier,
 		ProxyURL:         vault.RedactURL(acc.ProxyURL),
 		Channel:          acc.Channel,
@@ -221,6 +233,9 @@ func (r *Runtime) reportAccounts(persisted []domain.AccountState) []domain.Accou
 				prev.Enabled = state.Enabled
 			} else if !state.Enabled {
 				prev.Enabled = false
+			}
+			if prev.Email == "" && state.Email != "" {
+				prev.Email = state.Email
 			}
 			if prev.Tier == domain.FlowTierUnknown && state.Tier != domain.FlowTierUnknown {
 				prev.Tier = state.Tier
@@ -302,7 +317,7 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 	if err != nil {
 		return []QuotaSyncResult{{
 			Status: "error",
-			Error:  gateway.SanitizeMessage(err.Error()),
+			Error:  r.sanitizeInspectText(err.Error()),
 		}}
 	}
 
@@ -317,6 +332,11 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 		if adp == nil {
 			continue
 		}
+		if acc.Email == "" {
+			if emailAcc, ok := adp.(flowEmailAccessor); ok && emailAcc != nil {
+				acc.Email = emailAcc.AccountEmail(acc.ID)
+			}
+		}
 		snap, qErr := adp.Quota(ctx, acc.ID)
 		if errors.Is(qErr, adapter.ErrQuotaUnsupported) {
 			results = append(results, QuotaSyncResult{
@@ -330,8 +350,10 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 			results = append(results, QuotaSyncResult{
 				AccountID: acc.ID,
 				Provider:  acc.Provider,
+				Email:     acc.Email,
+				Tier:      acc.Tier,
 				Status:    "error",
-				Error:     gateway.SanitizeMessage(qErr.Error()),
+				Error:     r.sanitizeInspectText(qErr.Error()),
 			})
 			continue
 		}
@@ -346,6 +368,7 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 		if email := strings.TrimSpace(snap.Email); email != "" {
 			acc.Email = email
 		}
+		syncedRem, _, _ := extractExactRemainingCredits(snap.Buckets)
 
 		hasUpdates := len(snap.Buckets) > 0 || syncedTier != domain.FlowTierUnknown || strings.TrimSpace(snap.Email) != ""
 		if (canUpsert || canCondUpsert) && hasUpdates {
@@ -358,18 +381,21 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 					results = append(results, QuotaSyncResult{
 						AccountID: acc.ID,
 						Provider:  acc.Provider,
+						Email:     acc.Email,
 						Tier:      acc.Tier,
 						Status:    "error",
-						Error:     gateway.SanitizeMessage(uErr.Error()),
+						Error:     r.sanitizeInspectText(uErr.Error()),
 					})
 					continue
 				}
 				if !applied {
 					results = append(results, QuotaSyncResult{
-						AccountID: acc.ID,
-						Provider:  acc.Provider,
-						Tier:      acc.Tier,
-						Status:    "skipped_stale",
+						AccountID:        acc.ID,
+						Provider:         acc.Provider,
+						Email:            acc.Email,
+						Tier:             acc.Tier,
+						RemainingCredits: syncedRem,
+						Status:           "skipped_stale",
 					})
 					continue
 				}
@@ -381,19 +407,22 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 					results = append(results, QuotaSyncResult{
 						AccountID: acc.ID,
 						Provider:  acc.Provider,
+						Email:     acc.Email,
 						Tier:      acc.Tier,
 						Status:    "error",
-						Error:     gateway.SanitizeMessage(uErr.Error()),
+						Error:     r.sanitizeInspectText(uErr.Error()),
 					})
 					continue
 				}
 			}
 		}
 		results = append(results, QuotaSyncResult{
-			AccountID: acc.ID,
-			Provider:  acc.Provider,
-			Tier:      acc.Tier,
-			Status:    "synced",
+			AccountID:        acc.ID,
+			Provider:         acc.Provider,
+			Email:            acc.Email,
+			Tier:             acc.Tier,
+			RemainingCredits: syncedRem,
+			Status:           "synced",
 		})
 	}
 	return results
@@ -418,11 +447,13 @@ func (r *Runtime) Quota(ctx context.Context, syncLive bool) (QuotaReport, error)
 	if accounts == nil {
 		accounts = []domain.AccountState{}
 	}
+	reported := r.enrichAndSanitizeAccounts(r.reportAccounts(accounts), syncResults)
 	return QuotaReport{
 		Version:       r.Version,
 		LedgerBackend: r.LedgerBackend,
+		FlowAccounts:  r.buildFlowAccountQuotas(reported, syncResults),
 		SyncResults:   syncResults,
-		Accounts:      r.reportAccounts(accounts),
+		Accounts:      reported,
 	}, nil
 }
 

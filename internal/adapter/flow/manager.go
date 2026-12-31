@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +19,6 @@ const (
 
 	defaultRotationConcurrency = 4
 	minWakeupDelay             = time.Millisecond
-	minCookieScrubLen          = 8
 )
 
 // AccountTarget 描述单个 Flow 账号的轮换端点、代理与禁用配置。
@@ -200,19 +198,19 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 	}
 
 	return &SessionManager{
-		vault:            cfg.Vault,
-		defaultBaseURL:   defaultBase,
-		rotateCookiesURL: rotateURL,
-		bypassProxy:      cfg.BypassProxy,
-		defaultClient:    defaultClient,
-		interval:         interval,
-		initialBackoff:   initialBackoff,
-		maxBackoff:       maxBackoff,
-		now:              nowFn,
-		targets:          resolved,
-		targetByAccount:  byAccount,
-		targetByVaultKey: byVaultKey,
-		targetByEmail:    byEmail,
+		vault:             cfg.Vault,
+		defaultBaseURL:    defaultBase,
+		rotateCookiesURL:  rotateURL,
+		bypassProxy:       cfg.BypassProxy,
+		defaultClient:     defaultClient,
+		interval:          interval,
+		initialBackoff:    initialBackoff,
+		maxBackoff:        maxBackoff,
+		now:               nowFn,
+		targets:           resolved,
+		targetByAccount:   byAccount,
+		targetByVaultKey:  byVaultKey,
+		targetByEmail:     byEmail,
 		states:            make(map[string]AccountRotationState),
 		inFlight:          make(map[string]bool),
 		disabledOverrides: make(map[string]bool),
@@ -424,16 +422,7 @@ func redactFlowError(err error, cookies []StoredCookie) string {
 	if err == nil {
 		return ""
 	}
-	msg := vault.Redact(err.Error())
-	for _, c := range cookies {
-		if len(c.Value) >= minCookieScrubLen {
-			msg = strings.ReplaceAll(msg, c.Value, vault.RedactedPlaceholder)
-			if esc := url.QueryEscape(c.Value); esc != c.Value && esc != "" {
-				msg = strings.ReplaceAll(msg, esc, vault.RedactedPlaceholder)
-			}
-		}
-	}
-	return msg
+	return redactSecrets(err.Error(), appendCookieSecrets(nil, cookies)...)
 }
 
 func firstNonEmpty(vals ...string) string {
