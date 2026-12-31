@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
+	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -593,5 +596,138 @@ func TestFlowConsoleRejectsRedactedProxyHostSwapAndClearsExpiredOnReimport(t *te
 	_ = json.Unmarshal(reimpRec.Body.Bytes(), &reimpResp)
 	if reimpResp.Account.Status != gateway.FlowStatusActive {
 		t.Fatalf("expected re-imported session to immediately clear expired status to active, got %+v", reimpResp.Account)
+	}
+}
+
+func TestFlowConsoleZeroAccountImportPreservesVideoCapabilitiesAndAssetStore(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	t.Setenv(config.APITokenEnvVar, "")
+	ctx := t.Context()
+	dataDir := t.TempDir()
+
+	memVault, err := vault.NewMemoryVault(make([]byte, vault.AES256KeySize))
+	if err != nil {
+		t.Fatalf("NewMemoryVault: %v", err)
+	}
+	now := time.Now().UTC()
+	_, _, err = flow.SaveSession(memVault, flow.SessionRecord{
+		Email:     "capcheck@example.com",
+		AccountID: "cap-1",
+		Cookies: []flow.StoredCookie{
+			{Name: "__Secure-OSID", Value: "osid-cap-1", Domain: "flow.google.com", HostOnly: true, Path: "/", Secure: true, Expires: now.Add(time.Hour).Unix()},
+			{Name: "SID", Value: "sid-cap-1", Domain: ".google.com", Path: "/", Secure: true, Expires: now.Add(time.Hour).Unix()},
+		},
+	}, now)
+	if err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	refAdp, err := flow.New(ctx, flow.Config{
+		Vault:       memVault,
+		JournalPath: ":memory:",
+		Accounts:    map[string]flow.AccountConfig{"cap-1": {}},
+	})
+	if err != nil {
+		t.Fatalf("flow.New reference adapter: %v", err)
+	}
+	defer func() { _ = refAdp.Close() }()
+	if !reflect.DeepEqual(defaultFlowCapabilities(), refAdp.Capabilities()) {
+		t.Fatalf("defaultFlowCapabilities() drifted from flow.Adapter.Capabilities():\ngot:  %+v\nwant: %+v", defaultFlowCapabilities(), refAdp.Capabilities())
+	}
+
+	outputMP4 := makeFlowTestMP4("console-hot-swap-video-output")
+	sourceMP4 := makeFlowTestMP4("console-hot-swap-extend-source")
+	fb := startFakeFlowVideoServer(t, outputMP4)
+	captchaSrv, _ := startFakeYesCaptchaServer(t, "")
+
+	rt, err := BuildFromConfig(ctx, config.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Providers: map[string]config.ProviderConfig{
+			"flow": {
+				Endpoint: fb.srv.URL,
+				Captcha: &config.CaptchaConfig{
+					Provider: "yescaptcha",
+					APIKey:   "yc-console-video-key",
+					BaseURL:  captchaSrv.URL,
+				},
+			},
+		},
+	}, BuildOptions{
+		Version:        "0.2.0-test",
+		FlowHTTPClient: fb.srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("BuildFromConfig: %v", err)
+	}
+	defer func() { _ = rt.Close(ctx) }()
+
+	h := rt.Gateway.Handler()
+	impBody := `{"cookies":"__Secure-OSID=osidConsoleVid9988; SID=sidConsoleVid7766","alias":"Video Studio","tier":"Ultra","image_concurrency":1,"video_concurrency":2}`
+	impRec := httptest.NewRecorder()
+	h.ServeHTTP(impRec, httptest.NewRequest(http.MethodPost, "/console/api/flow/accounts", strings.NewReader(impBody)))
+	if impRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on console import, got %d: %s", impRec.Code, impRec.Body.String())
+	}
+
+	patchRec := httptest.NewRecorder()
+	h.ServeHTTP(patchRec, httptest.NewRequest(http.MethodPatch, "/console/api/flow/accounts/"+url.PathEscape("flowvid@example.com"), strings.NewReader(`{"priority":2}`)))
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on console patch, got %d: %s", patchRec.Code, patchRec.Body.String())
+	}
+
+	refImgID := uploadAssetViaREST(t, rt, "frame.png", staging.MimePNG, makeFlowTestPNG(t, color.RGBA{R: 30, G: 140, B: 210, A: 255}))
+	srcVidID := uploadAssetViaREST(t, rt, "clip.mp4", staging.MimeMP4, sourceMP4)
+
+	quoteBody, _ := json.Marshal(map[string]any{
+		"kind":          "video",
+		"model":         "veo-3.1-lite",
+		"prompt":        "camera orbit",
+		"duration_sec":  4,
+		"reference_ids": []string{refImgID},
+	})
+	quoteRec := httptest.NewRecorder()
+	h.ServeHTTP(quoteRec, httptest.NewRequest(http.MethodPost, "/v1/media/quote", bytes.NewReader(quoteBody)))
+	var quoteResp struct {
+		Candidates []struct {
+			Provider  string `json:"provider"`
+			AccountID string `json:"account_id"`
+		} `json:"candidates"`
+	}
+	_ = json.Unmarshal(quoteRec.Body.Bytes(), &quoteResp)
+	if quoteRec.Code != http.StatusOK || len(quoteResp.Candidates) != 1 || quoteResp.Candidates[0].AccountID != "flowvid@example.com" {
+		t.Fatalf("expected video quote with reference_ids routed to flowvid@example.com after 0-account console import, got %d: %s", quoteRec.Code, quoteRec.Body.String())
+	}
+
+	for _, spec := range []map[string]any{
+		{
+			"idempotency_key": "console-hot-swap-veo-i2v",
+			"kind":            "video",
+			"model":           "veo-3.1-lite",
+			"prompt":          "ocean breeze",
+			"duration_sec":    4,
+			"reference_ids":   []string{refImgID},
+		},
+		{
+			"idempotency_key": "console-hot-swap-omni-extend",
+			"kind":            "video",
+			"model":           "omni-1.2-flash-extend",
+			"prompt":          "continue forward",
+			"duration_sec":    4,
+			"reference_ids":   []string{srcVidID},
+		},
+	} {
+		rawSpec, _ := json.Marshal(spec)
+		jobRec := httptest.NewRecorder()
+		h.ServeHTTP(jobRec, httptest.NewRequest(http.MethodPost, "/v1/media/jobs", bytes.NewReader(rawSpec)))
+		if jobRec.Code != http.StatusAccepted {
+			t.Fatalf("POST /v1/media/jobs (%s) got %d: %s", spec["idempotency_key"], jobRec.Code, jobRec.Body.String())
+		}
+		var created gateway.JobRecord
+		_ = json.Unmarshal(jobRec.Body.Bytes(), &created)
+		finalJob := waitAppJobTerminal(t, rt, created.JobID)
+		if finalJob.Phase != domain.PhaseSucceeded || len(finalJob.MediaURLs) != 1 {
+			t.Fatalf("expected hot-swapped video job %s to succeed, got %+v (err=%+v)", spec["idempotency_key"], finalJob, finalJob.Error)
+		}
+		assertDiffloVideoAssetURL(t, rt, finalJob.MediaURLs[0], outputMP4)
 	}
 }

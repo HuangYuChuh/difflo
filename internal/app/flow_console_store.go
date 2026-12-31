@@ -19,6 +19,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
+	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -243,12 +244,13 @@ func (d *dynamicFlowAdapter) Close() error {
 
 func defaultFlowCapabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{
-		MediaKinds:    []domain.MediaKind{domain.MediaImage},
-		Models:        flow.SupportedImageModels(),
-		AspectRatios:  flow.SupportedAspectRatios(),
-		Resolutions:   flow.SupportedResolutions(),
-		MaxReferences: 0,
-		SupportsRelax: false,
+		MediaKinds:     []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
+		Models:         flow.SupportedModels(),
+		AspectRatios:   flow.CapabilitiesAspectRatios(),
+		Resolutions:    flow.CapabilitiesResolutions(),
+		MaxDurationSec: flow.MaxVideoDurationSec,
+		MaxReferences:  flow.MaxVideoReferences,
+		SupportsRelax:  false,
 	}
 }
 
@@ -260,6 +262,7 @@ type flowConsoleService struct {
 	dataDir        string
 	dbPath         string
 	vault          vault.Vault
+	assetStore     staging.AssetStore
 	catalogVault   vault.Vault
 	flowHTTPClient *http.Client
 	dynAdapter     *dynamicFlowAdapter
@@ -277,8 +280,12 @@ func initFlowConsole(
 	dataDir string,
 	dbPath string,
 	v vault.Vault,
+	assetStore staging.AssetStore,
 	flowHTTPClient *http.Client,
 ) (*flowConsoleService, []config.AccountConfig, error) {
+	if assetStore == nil {
+		assetStore = staging.NewMemoryAssetStore()
+	}
 	provCfg := cfg.Providers[flow.ProviderName]
 	svc := &flowConsoleService{
 		cfg:            cfg,
@@ -287,6 +294,7 @@ func initFlowConsole(
 		dataDir:        strings.TrimSpace(dataDir),
 		dbPath:         strings.TrimSpace(dbPath),
 		vault:          v,
+		assetStore:     assetStore,
 		flowHTTPClient: flowHTTPClient,
 		records:        make(map[string]flowConsoleRecord),
 		deleted:        make(map[string]bool),
@@ -732,7 +740,7 @@ func (s *flowConsoleService) refreshDynamicAdapterLocked(ctx context.Context) er
 		s.sessions = sessions
 		return nil
 	}
-	nextAdp, err := configuredFlow(ctx, s.cfg, accounts, s.vault, s.dbPath, sessions, s.flowHTTPClient)
+	nextAdp, err := configuredFlow(ctx, s.cfg, accounts, s.vault, s.assetStore, s.dbPath, sessions, s.flowHTTPClient)
 	if err != nil {
 		return err
 	}

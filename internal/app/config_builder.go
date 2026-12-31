@@ -97,7 +97,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		assetStore = staging.NewMemoryAssetStore()
 	}
 
-	flowConsole, resolvedAccounts, err := initFlowConsole(cfg, cfg.ResolvedAccounts(), dataDir, dbPath, v, opts.FlowHTTPClient)
+	flowConsole, resolvedAccounts, err := initFlowConsole(cfg, cfg.ResolvedAccounts(), dataDir, dbPath, v, assetStore, opts.FlowHTTPClient)
 	if err != nil {
 		return nil, fmt.Errorf("init flow console: %w", err)
 	}
