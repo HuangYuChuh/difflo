@@ -97,7 +97,10 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		assetStore = staging.NewMemoryAssetStore()
 	}
 
-	resolvedAccounts := cfg.ResolvedAccounts()
+	flowConsole, resolvedAccounts, err := initFlowConsole(cfg, cfg.ResolvedAccounts(), dataDir, dbPath, v, assetStore, opts.FlowHTTPClient)
+	if err != nil {
+		return nil, fmt.Errorf("init flow console: %w", err)
+	}
 	adapters := buildConfiguredAdapters(cfg, resolvedAccounts, v, assetStore)
 	klingAdapter, err := configuredKling(ctx, cfg, resolvedAccounts, v, assetStore, dbPath)
 	if err != nil {
@@ -120,8 +123,11 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		}
 		return nil, fmt.Errorf("configure flow: %w", err)
 	}
-	if flowAdapter != nil {
-		adapters[flow.ProviderName] = flowAdapter
+	var dynFlow *dynamicFlowAdapter
+	_, hasFlowProvider := cfg.Providers[flow.ProviderName]
+	if flowAdapter != nil || (hasFlowProvider && cfg.ProviderEnabled(flow.ProviderName)) {
+		dynFlow = newDynamicFlowAdapter(flowAdapter)
+		adapters[flow.ProviderName] = dynFlow
 	}
 
 	publicBaseURL := strings.TrimSpace(opts.PublicBaseURL)
@@ -156,6 +162,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		KlingBypassProxy:         cfg.Providers[kling.ProviderName].BypassProxy,
 		FlowSessions:             flowSessions,
 		FlowCookieRotateInterval: flowRotateInterval,
+		FlowConsole:              flowConsole,
 		Adapters:                 adapters,
 	}, false)
 	if err != nil {
@@ -163,8 +170,8 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		if klingAdapter != nil {
 			closeErrs = append(closeErrs, klingAdapter.Close())
 		}
-		if flowAdapter != nil {
-			closeErrs = append(closeErrs, flowAdapter.Close())
+		if dynFlow != nil {
+			closeErrs = append(closeErrs, dynFlow.Close())
 		}
 		if len(closeErrs) > 0 {
 			return nil, errors.Join(append([]error{err}, closeErrs...)...)
@@ -174,12 +181,13 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	if klingAdapter != nil {
 		rt.klingCloser = klingAdapter
 	}
-	if flowAdapter != nil {
-		rt.flowCloser = flowAdapter
+	if dynFlow != nil {
+		rt.flowCloser = dynFlow
 	}
 	rt.DataDir = dataDir
 	rt.VaultSource = vaultSource
 	rt.Vault = v
+	flowConsole.attachRuntime(rt, dynFlow)
 
 	states := configuredStates(resolvedAccounts, adapters)
 	if opts.InspectOnly {

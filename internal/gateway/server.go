@@ -66,6 +66,7 @@ type Server struct {
 	jobs             JobService
 	assets           AssetStore
 	quotes           QuoteService
+	flowConsole      FlowConsoleService
 	mcpHandler       http.Handler
 	syncImageTimeout time.Duration
 	sseHeartbeat     time.Duration
@@ -110,6 +111,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /v1/media/jobs/{job_id}/events", s.handleJobEvents)
 	s.mux.HandleFunc("POST /v1/media/jobs/{job_id}/cancel", s.handleCancelJob)
 	s.mux.HandleFunc("POST /v1/images/generations", s.handleOpenAIImagesGenerations)
+	s.registerConsoleRoutes()
 
 	if s.mcpHandler != nil {
 		s.mux.Handle("/mcp", s.mcpHandler)

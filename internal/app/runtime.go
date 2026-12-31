@@ -55,6 +55,7 @@ type Config struct {
 	KlingBypassProxy         *bool
 	FlowSessions             *flow.SessionManager
 	FlowCookieRotateInterval *time.Duration
+	FlowConsole              gateway.FlowConsoleService
 	Adapters                 map[string]adapter.ProviderAdapter
 	EngineConfig             engine.Config
 	GatewayOptions           []gateway.Option
@@ -189,10 +190,18 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	engineCfg.JournalProviders[kling.ProviderName] = true
 	engineCfg.JournalProviders[flow.ProviderName] = true
-	if engineCfg.OnAccountDisabled == nil && cfg.FlowSessions != nil {
+	if engineCfg.OnAccountDisabled == nil && (cfg.FlowSessions != nil || cfg.FlowConsole != nil) {
 		flowSessions := cfg.FlowSessions
-		engineCfg.OnAccountDisabled = func(accountID string, _ string) {
-			flowSessions.SetAccountDisabled(accountID, true)
+		consoleHook, _ := cfg.FlowConsole.(interface{ OnAccountDisabled(string) })
+		if flowSessions != nil || consoleHook != nil {
+			engineCfg.OnAccountDisabled = func(accountID string, _ string) {
+				if flowSessions != nil {
+					flowSessions.SetAccountDisabled(accountID, true)
+				}
+				if consoleHook != nil {
+					consoleHook.OnAccountDisabled(accountID)
+				}
+			}
 		}
 	}
 	var jobStoreCloser io.Closer
@@ -279,13 +288,16 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL
 	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+5)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+6)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
 		gateway.WithQuoteService(gateway.QuoteServiceFunc(activeLedger.Snapshot)),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
+	if cfg.FlowConsole != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowConsoleService(cfg.FlowConsole))
+	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
 	}
