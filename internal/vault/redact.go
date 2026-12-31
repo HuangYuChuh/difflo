@@ -101,6 +101,7 @@ func IsSensitiveKey(key string) bool {
 
 	sensitiveSubstrings := []string{
 		"apikey",
+		"clientkey",
 		"accesstoken",
 		"refreshtoken",
 		"idtoken",
@@ -265,7 +266,7 @@ func RedactHeaders(headers http.Header) http.Header {
 	if headers == nil {
 		return nil
 	}
-	return http.Header(redactMultiMap(headers))
+	return http.Header(redactMultiMap(headers, false))
 }
 
 // RedactValues 返回脱敏后的 url.Values 深拷贝，不会修改入参。
@@ -273,13 +274,13 @@ func RedactValues(values url.Values) url.Values {
 	if values == nil {
 		return nil
 	}
-	return url.Values(redactMultiMap(values))
+	return url.Values(redactMultiMap(values, true))
 }
 
-func redactMultiMap(in map[string][]string) map[string][]string {
+func redactMultiMap(in map[string][]string, treatBareKeySensitive bool) map[string][]string {
 	out := make(map[string][]string, len(in))
 	for k, vals := range in {
-		if IsSensitiveKey(k) {
+		if IsSensitiveKey(k) || (treatBareKeySensitive && strings.EqualFold(strings.TrimSpace(k), "key")) {
 			if len(vals) == 0 {
 				out[k] = []string{RedactedPlaceholder}
 				continue
@@ -359,7 +360,7 @@ func redactAny(v any) any {
 	case url.Values:
 		return RedactValues(val)
 	case map[string][]string:
-		return redactMultiMap(val)
+		return redactMultiMap(val, false)
 	case http.Cookie:
 		c := val
 		c.Value = RedactedPlaceholder
