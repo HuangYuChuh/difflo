@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/libtv"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 func TestBuildFromConfigDefaultsLibTVEndpointToOfficialRemoteMCP(t *testing.T) {
@@ -389,4 +393,143 @@ func TestBuildFromConfigAPITokenAndNonLoopbackGuard(t *testing.T) {
 	if strings.Contains(string(rawDoc), secret) {
 		t.Fatal("DoctorReport JSON leaked api_token")
 	}
+}
+
+func TestBuildFromConfigWiresFlowSessionsAndRotateInterval(t *testing.T) {
+	t.Setenv(config.MasterKeyEnvVar, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	t.Run("configured_interval_and_background_rotation", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.SetCookie(w, &http.Cookie{Name: "__Secure-OSID", Value: "cfg_rotated_osid_9999", Path: "/", Secure: true, MaxAge: 3600})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<html><script>window.WIZ_global_data = {"cfb2h":"boq_labs-ai-sandbox-frontend_20260401","oPEP7c":"flow-cfg@example.com"};</script></html>`))
+		}))
+		defer srv.Close()
+
+		cfg := config.Config{
+			DataDir:    filepath.Join(t.TempDir(), "flow-data"),
+			ListenAddr: "127.0.0.1:0",
+			Providers: map[string]config.ProviderConfig{
+				"flow": {
+					Endpoint:             srv.URL,
+					CookieRotateInterval: "15m",
+					Accounts: []config.AccountConfig{
+						{ID: "flow-1", Enabled: true},
+					},
+				},
+			},
+		}
+
+		rt, err := BuildFromConfig(ctx, cfg, BuildOptions{
+			Version:        "0.2.0-test",
+			FlowHTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("BuildFromConfig: %v", err)
+		}
+		defer func() { _ = rt.Close(ctx) }()
+
+		if rt.FlowSessions == nil {
+			t.Fatal("expected rt.FlowSessions to be wired")
+		}
+		if got := rt.DefaultBackgroundConfig().FlowCookieRotateInterval; got != 15*time.Minute {
+			t.Fatalf("expected FlowCookieRotateInterval=15m, got %v", got)
+		}
+
+		if _, _, err := flow.SaveSession(rt.Vault, flow.SessionRecord{
+			Email:     "flow-cfg@example.com",
+			AccountID: "flow-1",
+			Cookies: []flow.StoredCookie{
+				{Name: "__Secure-OSID", Value: "cfg_old_osid_1111", Domain: "flow.google.com", HostOnly: true, Path: "/", Secure: true},
+				{Name: "SID", Value: "cfg_sid_1111", Domain: ".google.com", Path: "/", Secure: true},
+			},
+		}, time.Now().UTC()); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		res := rt.FlowSessions.RotateDue(ctx)
+		if len(res) != 1 || res[0].Err != nil || !res[0].Updated {
+			t.Fatalf("expected successful rotation via BuildFromConfig FlowSessions, got %+v", res)
+		}
+	})
+
+	t.Run("zero_interval_disables_rotation_and_disabled_provider_skips_manager", func(t *testing.T) {
+		rtZero, err := BuildFromConfig(ctx, config.Config{
+			DataDir:    filepath.Join(t.TempDir(), "flow-zero"),
+			ListenAddr: "127.0.0.1:0",
+			Providers: map[string]config.ProviderConfig{
+				"flow": {
+					CookieRotateInterval: "0s",
+				},
+			},
+		}, BuildOptions{Version: "0.2.0-test"})
+		if err != nil {
+			t.Fatalf("BuildFromConfig zero interval: %v", err)
+		}
+		defer func() { _ = rtZero.Close(ctx) }()
+		if rtZero.FlowSessions == nil {
+			t.Fatal("expected FlowSessions wired even when background rotation interval is 0")
+		}
+		if got := rtZero.DefaultBackgroundConfig().FlowCookieRotateInterval; got != 0 {
+			t.Fatalf("expected FlowCookieRotateInterval=0, got %v", got)
+		}
+
+		disabled := false
+		rtDisabled, err := BuildFromConfig(ctx, config.Config{
+			DataDir:    filepath.Join(t.TempDir(), "flow-disabled"),
+			ListenAddr: "127.0.0.1:0",
+			Providers: map[string]config.ProviderConfig{
+				"flow": {
+					Enabled: &disabled,
+				},
+			},
+		}, BuildOptions{Version: "0.2.0-test"})
+		if err != nil {
+			t.Fatalf("BuildFromConfig disabled flow: %v", err)
+		}
+		defer func() { _ = rtDisabled.Close(ctx) }()
+		if rtDisabled.FlowSessions != nil {
+			t.Fatal("expected FlowSessions nil when flow provider is disabled")
+		}
+	})
+
+	t.Run("standalone_vault_sessions_wire_flow_manager", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "flow-vault-only")
+		key, err := config.ResolveVaultKey(dataDir)
+		if err != nil {
+			t.Fatalf("ResolveVaultKey: %v", err)
+		}
+		fv, err := vault.NewFileVault(filepath.Join(dataDir, config.VaultFileName), key)
+		clear(key)
+		if err != nil {
+			t.Fatalf("NewFileVault: %v", err)
+		}
+		if _, _, err := flow.SaveSession(fv, flow.SessionRecord{
+			Email: "vault-only@example.com",
+			Cookies: []flow.StoredCookie{
+				{Name: "__Secure-OSID", Value: "vo_osid_1111", Domain: "flow.google.com", HostOnly: true, Path: "/", Secure: true},
+				{Name: "SID", Value: "vo_sid_1111", Domain: ".google.com", Path: "/", Secure: true},
+			},
+		}, time.Now().UTC()); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		rt, err := BuildFromConfig(ctx, config.Config{
+			DataDir:    dataDir,
+			ListenAddr: "127.0.0.1:0",
+		}, BuildOptions{Version: "0.2.0-test"})
+		if err != nil {
+			t.Fatalf("BuildFromConfig vault-only: %v", err)
+		}
+		defer func() { _ = rt.Close(ctx) }()
+
+		if rt.FlowSessions == nil {
+			t.Fatal("expected FlowSessions wired when vault.enc already contains flow/session/* entries")
+		}
+		if got := rt.DefaultBackgroundConfig().FlowCookieRotateInterval; got != DefaultFlowCookieRotateInterval {
+			t.Fatalf("expected default FlowCookieRotateInterval=%v, got %v", DefaultFlowCookieRotateInterval, got)
+		}
+	})
 }

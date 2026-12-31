@@ -1,18 +1,24 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/staging"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 type quotaControllableAdapter struct {
@@ -80,6 +86,9 @@ func TestDefaultBackgroundConfigValues(t *testing.T) {
 	}
 	if cfg.QuotaSyncInterval != 5*time.Minute {
 		t.Fatalf("expected default QuotaSyncInterval=5m, got %v", cfg.QuotaSyncInterval)
+	}
+	if cfg.FlowCookieRotateInterval != 30*time.Minute {
+		t.Fatalf("expected default FlowCookieRotateInterval=30m, got %v", cfg.FlowCookieRotateInterval)
 	}
 }
 
@@ -366,6 +375,104 @@ func TestBackgroundDisableFlagsAndGoroutineCleanExit(t *testing.T) {
 			}()
 			wg.Wait()
 			_ = rt.Close(context.Background())
+		}
+	})
+
+	t.Run("flow_cookie_rotation_runs_and_exits_cleanly", func(t *testing.T) {
+		ctx := context.Background()
+		mem := ledger.NewMemoryLedger()
+		mv, err := vault.NewMemoryVault(bytes.Repeat([]byte{0x22}, vault.AES256KeySize))
+		if err != nil {
+			t.Fatalf("NewMemoryVault: %v", err)
+		}
+		now := time.Now().UTC()
+		if _, _, err := flow.SaveSession(mv, flow.SessionRecord{
+			Email:     "bg-flow@example.com",
+			AccountID: "flow-bg",
+			Cookies: []flow.StoredCookie{
+				{Name: "__Secure-OSID", Value: "bg_old_osid_1111", Domain: "flow.google.com", HostOnly: true, Path: "/", Secure: true},
+				{Name: "SID", Value: "bg_sid_1111", Domain: ".google.com", Path: "/", Secure: true},
+			},
+		}, now); err != nil {
+			t.Fatalf("SaveSession: %v", err)
+		}
+
+		rotatedCh := make(chan struct{}, 4)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "__Secure-OSID",
+				Value:    "bg_rotated_osid_2222",
+				Path:     "/",
+				Secure:   true,
+				HttpOnly: true,
+				MaxAge:   3600,
+			})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<html><script>window.WIZ_global_data = {"cfb2h":"boq_labs-ai-sandbox-frontend_20260401","oPEP7c":"bg-flow@example.com"};</script></html>`))
+			select {
+			case rotatedCh <- struct{}{}:
+			default:
+			}
+		}))
+		defer srv.Close()
+
+		flowMgr, err := flow.NewSessionManager(flow.SessionManagerConfig{
+			Vault:          mv,
+			DefaultBaseURL: srv.URL,
+			HTTPClient:     srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("NewSessionManager: %v", err)
+		}
+
+		rt, err := Build(Config{
+			Ledger:       mem,
+			FlowSessions: flowMgr,
+		})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+
+		baseGoroutines := runtime.NumGoroutine()
+		rt.StartBackground(ctx, BackgroundConfig{
+			FlowCookieRotateInterval: 10 * time.Millisecond,
+		})
+
+		select {
+		case <-rotatedCh:
+		case <-time.After(3 * time.Second):
+			_ = rt.Close(context.Background())
+			t.Fatal("timed out waiting for background Flow cookie rotation")
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			rec, err := flow.LoadSessionByEmail(mv, "bg-flow@example.com")
+			if err == nil && strings.Contains(flow.CookieHeaderForURL(rec.Cookies, "https://flow.google.com/projects", time.Now().UTC()), "bg_rotated_osid_2222") {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		rec, err := flow.LoadSessionByEmail(mv, "bg-flow@example.com")
+		if err != nil || !strings.Contains(flow.CookieHeaderForURL(rec.Cookies, "https://flow.google.com/projects", time.Now().UTC()), "bg_rotated_osid_2222") {
+			t.Fatalf("expected rotated Flow cookie in vault, rec=%+v err=%v", rec, err)
+		}
+
+		if err := rt.Close(context.Background()); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		srv.Client().CloseIdleConnections()
+		srv.Close()
+		settled := false
+		for i := 0; i < 20; i++ {
+			if runtime.NumGoroutine() <= baseGoroutines+1 {
+				settled = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !settled {
+			t.Fatalf("possible goroutine leak after Flow rotation close: baseline=%d current=%d", baseGoroutines, runtime.NumGoroutine())
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,6 +149,111 @@ func LoadSession(store vault.Vault, accountID, vaultKey string) (SessionRecord, 
 		}
 	}
 	return SessionRecord{}, fmt.Errorf("%w: flow session for account %q", vault.ErrSecretNotFound, cleanAccount)
+}
+
+// ListSessions 列出加密凭据库中所有 Flow 会话记录，按规范邮箱升序排列。
+func ListSessions(store vault.Vault) ([]SessionRecord, error) {
+	if store == nil {
+		return nil, errors.New("flow: vault store must not be nil")
+	}
+	keys, err := store.Keys()
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]SessionRecord, 0, len(keys))
+	for _, key := range keys {
+		if !strings.HasPrefix(key, SessionPrefix) {
+			continue
+		}
+		rec, loadErr := loadSessionByKey(store, key)
+		if loadErr != nil {
+			return nil, fmt.Errorf("flow: load session %q: %w", key, loadErr)
+		}
+		rec.Email = CanonicalEmail(rec.Email)
+		rec.AccountID = strings.TrimSpace(rec.AccountID)
+		sessions = append(sessions, rec)
+	}
+	slices.SortFunc(sessions, func(a, b SessionRecord) int {
+		if c := strings.Compare(CanonicalEmail(a.Email), CanonicalEmail(b.Email)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.AccountID, b.AccountID)
+	})
+	return sessions, nil
+}
+
+// SaveRotatedSession 在单次凭据库事务中按 UpdatedAt CAS 写回轮换后的会话，避免覆盖并发重导入或复活已删除账号。
+func SaveRotatedSession(store vault.Vault, vaultKey string, expectedUpdatedAt time.Time, record SessionRecord, now time.Time) (saved bool, err error) {
+	if store == nil {
+		return false, errors.New("flow: vault store must not be nil")
+	}
+	cleanKey := strings.TrimSpace(vaultKey)
+	if cleanKey == "" {
+		return false, vault.ErrInvalidSecretKey
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	err = store.Update(func(tx vault.Vault) error {
+		existingSecret, getErr := tx.Get(cleanKey)
+		if errors.Is(getErr, vault.ErrSecretNotFound) {
+			saved = false
+			return nil
+		}
+		if getErr != nil {
+			return getErr
+		}
+
+		rawExisting := []byte(existingSecret.Expose())
+		var existing SessionRecord
+		unmarshalErr := json.Unmarshal(rawExisting, &existing)
+		clear(rawExisting)
+		if unmarshalErr != nil {
+			return fmt.Errorf("flow: decode session record: %w", ErrInvalidCookieFormat)
+		}
+
+		if !expectedUpdatedAt.IsZero() && !existing.UpdatedAt.UTC().Equal(expectedUpdatedAt.UTC()) {
+			saved = false
+			return nil
+		}
+
+		toSave := record
+		toSave.Email = CanonicalEmail(toSave.Email)
+		if toSave.Email == "" {
+			toSave.Email = CanonicalEmail(existing.Email)
+		}
+		toSave.AccountID = strings.TrimSpace(toSave.AccountID)
+		if toSave.AccountID == "" && strings.TrimSpace(existing.AccountID) != "" {
+			toSave.AccountID = strings.TrimSpace(existing.AccountID)
+		}
+		if !existing.CreatedAt.IsZero() {
+			toSave.CreatedAt = existing.CreatedAt.UTC()
+		} else if toSave.CreatedAt.IsZero() {
+			toSave.CreatedAt = now
+		} else {
+			toSave.CreatedAt = toSave.CreatedAt.UTC()
+		}
+		toSave.UpdatedAt = now
+
+		encoded, marshalErr := json.Marshal(toSave)
+		if marshalErr != nil {
+			return fmt.Errorf("flow: encode session record: %w", marshalErr)
+		}
+		setErr := tx.Set(cleanKey, vault.NewSecretString(string(encoded)))
+		clear(encoded)
+		if setErr != nil {
+			return setErr
+		}
+		saved = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return saved, nil
 }
 
 func loadSessionByKey(store vault.Vault, key string) (SessionRecord, error) {

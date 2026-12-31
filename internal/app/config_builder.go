@@ -35,6 +35,7 @@ type BuildOptions struct {
 	DataDir         string
 	DBPath          string
 	MediaHTTPClient *http.Client
+	FlowHTTPClient  *http.Client
 }
 
 // QuotaSyncResult 记录单个账号执行上游实时余额同步的结果。
@@ -138,6 +139,13 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	if klingAdapter != nil {
 		adapters[kling.ProviderName] = klingAdapter
 	}
+	flowSessions, flowRotateInterval, err := configuredFlowSessions(cfg, resolvedAccounts, v, opts.FlowHTTPClient)
+	if err != nil {
+		if klingAdapter != nil {
+			return nil, errors.Join(fmt.Errorf("configure flow sessions: %w", err), klingAdapter.Close())
+		}
+		return nil, fmt.Errorf("configure flow sessions: %w", err)
+	}
 	flowAdapter, err := configuredFlow(ctx, cfg, resolvedAccounts, v, dbPath)
 	if err != nil {
 		if klingAdapter != nil {
@@ -168,18 +176,20 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	}
 
 	rt, err := buildRuntime(ctx, Config{
-		InspectOnly:      opts.InspectOnly,
-		Addr:             addr,
-		APIToken:         apiToken,
-		PublicBaseURL:    publicBaseURL,
-		Version:          opts.Version,
-		DBPath:           dbPath,
-		AssetStore:       assetStore,
-		AssetPrunePolicy: prunePolicy,
-		PersistOutputs:   true,
-		MediaHTTPClient:  opts.MediaHTTPClient,
-		KlingBypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
-		Adapters:         adapters,
+		InspectOnly:              opts.InspectOnly,
+		Addr:                     addr,
+		APIToken:                 apiToken,
+		PublicBaseURL:            publicBaseURL,
+		Version:                  opts.Version,
+		DBPath:                   dbPath,
+		AssetStore:               assetStore,
+		AssetPrunePolicy:         prunePolicy,
+		PersistOutputs:           true,
+		MediaHTTPClient:          opts.MediaHTTPClient,
+		KlingBypassProxy:         cfg.Providers[kling.ProviderName].BypassProxy,
+		FlowSessions:             flowSessions,
+		FlowCookieRotateInterval: flowRotateInterval,
+		Adapters:                 adapters,
 	}, false)
 	if err != nil {
 		var closeErrs []error
@@ -279,6 +289,82 @@ func configuredKling(ctx context.Context, cfg config.Config, accounts []config.A
 		Accounts: selected, Assets: assets, Vault: v, JournalPath: dbPath,
 		BypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
 	})
+}
+
+func configuredFlowSessions(
+	cfg config.Config,
+	accounts []config.AccountConfig,
+	v vault.Vault,
+	httpClient *http.Client,
+) (*flow.SessionManager, *time.Duration, error) {
+	if !cfg.ProviderEnabled(flow.ProviderName) {
+		return nil, nil, nil
+	}
+	pc, hasProvider := cfg.Providers[flow.ProviderName]
+	var flowAccounts []config.AccountConfig
+	for _, acc := range accounts {
+		if strings.EqualFold(acc.Provider, flow.ProviderName) {
+			flowAccounts = append(flowAccounts, acc)
+		}
+	}
+	if !hasProvider && len(flowAccounts) == 0 && !vaultHasFlowSessions(v) {
+		return nil, nil, nil
+	}
+
+	var (
+		rotateIntervalPtr *time.Duration
+		smInterval        time.Duration
+	)
+	if hasProvider {
+		d, hasInterval, err := pc.ParseCookieRotateInterval()
+		if err != nil {
+			return nil, nil, err
+		}
+		if hasInterval {
+			rotateIntervalPtr = &d
+			if d > 0 {
+				smInterval = d
+			}
+		}
+	}
+
+	bypassProxy := pc.ShouldBypassProxy(flow.ProviderName)
+	targets := make([]flow.AccountTarget, 0, len(flowAccounts))
+	for _, acc := range flowAccounts {
+		targets = append(targets, flow.AccountTarget{
+			AccountID:   acc.ID,
+			VaultKey:    acc.VaultKey,
+			BaseURL:     acc.BaseURL,
+			ProxyURL:    acc.ProxyURL,
+			BypassProxy: bypassProxy,
+			Disabled:    !acc.Enabled,
+		})
+	}
+
+	mgr, err := flow.NewSessionManager(flow.SessionManagerConfig{
+		Vault:          v,
+		Accounts:       targets,
+		DefaultBaseURL: strings.TrimSpace(pc.Endpoint),
+		BypassProxy:    bypassProxy,
+		HTTPClient:     httpClient,
+		Interval:       smInterval,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return mgr, rotateIntervalPtr, nil
+}
+
+func vaultHasFlowSessions(v vault.Vault) bool {
+	if v == nil {
+		return false
+	}
+	for _, key := range v.List() {
+		if strings.HasPrefix(key, flow.SessionPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func configuredFlow(ctx context.Context, cfg config.Config, accounts []config.AccountConfig,
