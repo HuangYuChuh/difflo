@@ -72,6 +72,8 @@ var aspectRatioEnums = func() map[string]int {
 var imageModelCatalog = []ImageModelSpec{
 	{Name: "gemini-3.1-flash-image", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "1k"},
 	{Name: "gemini-3.1-flash-image-2k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "2k"},
+	{Name: "gemini-3.1-flash-image-4k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "4k"},
+	{Name: "gemini-3.1-flash-image-8k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "8k"},
 	{Name: "gemini-3.1-flash-image-landscape", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "1k"},
 	{Name: "gemini-3.1-flash-image-portrait", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "9:16", DefaultResolution: "1k"},
 	{Name: "gemini-3.1-flash-image-square", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "1:1", DefaultResolution: "1k"},
@@ -82,6 +84,16 @@ var imageModelCatalog = []ImageModelSpec{
 	{Name: "gemini-3.1-flash-image-square-2k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "1:1", DefaultResolution: "2k"},
 	{Name: "gemini-3.1-flash-image-four-three-2k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "4:3", DefaultResolution: "2k"},
 	{Name: "gemini-3.1-flash-image-three-four-2k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "3:4", DefaultResolution: "2k"},
+	{Name: "gemini-3.1-flash-image-landscape-4k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "4k"},
+	{Name: "gemini-3.1-flash-image-portrait-4k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "9:16", DefaultResolution: "4k"},
+	{Name: "gemini-3.1-flash-image-square-4k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "1:1", DefaultResolution: "4k"},
+	{Name: "gemini-3.1-flash-image-four-three-4k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "4:3", DefaultResolution: "4k"},
+	{Name: "gemini-3.1-flash-image-three-four-4k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "3:4", DefaultResolution: "4k"},
+	{Name: "gemini-3.1-flash-image-landscape-8k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "16:9", DefaultResolution: "8k"},
+	{Name: "gemini-3.1-flash-image-portrait-8k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "9:16", DefaultResolution: "8k"},
+	{Name: "gemini-3.1-flash-image-square-8k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "1:1", DefaultResolution: "8k"},
+	{Name: "gemini-3.1-flash-image-four-three-8k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "4:3", DefaultResolution: "8k"},
+	{Name: "gemini-3.1-flash-image-three-four-8k", UpstreamModel: UpstreamImageModelBeluga, DefaultAspectRatio: "3:4", DefaultResolution: "8k"},
 }
 
 var imageModelsByName = func() map[string]ImageModelSpec {
@@ -137,7 +149,7 @@ func ResolveImageModel(spec domain.JobSpec) (ResolvedImageRequest, error) {
 	switch resolution {
 	case "1k":
 		nativeRes = 0
-	case "2k":
+	case "2k", "4k", "8k":
 		nativeRes = 2
 	default:
 		return ResolvedImageRequest{}, fmt.Errorf("%w: unsupported resolution %q", ErrInvalidParameter, spec.Resolution)
@@ -165,5 +177,5 @@ func ResolveImageModel(spec domain.JobSpec) (ResolvedImageRequest, error) {
 
 // SupportedResolutions 返回 Flow 图片生成支持的分辨率集合。
 func SupportedResolutions() []string {
-	return slices.Clone([]string{"1k", "2k"})
+	return slices.Clone([]string{"1k", "2k", "4k", "8k"})
 }

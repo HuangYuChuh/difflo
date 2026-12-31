@@ -8,6 +8,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -109,10 +110,12 @@ func configuredFlow(
 			if baseURL == "" {
 				baseURL = strings.TrimSpace(prov.Endpoint)
 			}
+			tier, _ := domain.ParseFlowTier(acc.Tier)
 			selected[acc.ID] = flow.AccountConfig{
 				BaseURL:  baseURL,
 				VaultKey: acc.VaultKey,
 				ProxyURL: acc.ProxyURL,
+				Tier:     tier,
 			}
 		}
 	}

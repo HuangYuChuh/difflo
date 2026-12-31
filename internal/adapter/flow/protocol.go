@@ -57,6 +57,16 @@ func (e *APIError) Unwrap() []error {
 	return out
 }
 
+// IsRateLimited 报告该上游错误是否属于 HTTP 429 或配额限流。
+func (e *APIError) IsRateLimited() bool {
+	if e == nil {
+		return false
+	}
+	return errors.Is(e.Kind, ErrRateLimited) ||
+		e.StatusCode == http.StatusTooManyRequests ||
+		e.Code == "flow_rate_limited"
+}
+
 func errorCodeFor(err error) string {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr != nil {
@@ -570,6 +580,9 @@ func appendURLSecrets(secrets []string, rawURLs ...string) []string {
 			continue
 		}
 		if parsed, err := url.Parse(trimmed); err == nil && parsed.User != nil {
+			if user := parsed.User.Username(); len(user) >= 3 {
+				secrets = append(secrets, user)
+			}
 			if pass, ok := parsed.User.Password(); ok && pass != "" {
 				secrets = append(secrets, pass)
 			}

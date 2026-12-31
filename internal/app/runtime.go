@@ -189,6 +189,12 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	engineCfg.JournalProviders[kling.ProviderName] = true
 	engineCfg.JournalProviders[flow.ProviderName] = true
+	if engineCfg.OnAccountDisabled == nil && cfg.FlowSessions != nil {
+		flowSessions := cfg.FlowSessions
+		engineCfg.OnAccountDisabled = func(accountID string, _ string) {
+			flowSessions.SetAccountDisabled(accountID, true)
+		}
+	}
 	var jobStoreCloser io.Closer
 	if !cfg.InspectOnly && cleanDBPath != "" && engineCfg.Store == nil {
 		sqlJobStore, err := engine.NewSQLiteJobStore(cleanDBPath)

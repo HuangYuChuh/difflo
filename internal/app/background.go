@@ -171,6 +171,11 @@ func (r *Runtime) runReclaimLoop(ctx context.Context, interval time.Duration, cl
 
 func (r *Runtime) runQuotaSyncLoop(ctx context.Context, interval time.Duration, onDone func()) {
 	defer onDone()
+	if ctx.Err() != nil {
+		return
+	}
+	_ = r.SyncQuotas(ctx)
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

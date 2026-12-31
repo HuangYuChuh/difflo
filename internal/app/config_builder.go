@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/adapter/payg"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
-	"github.com/HuangYuChuh/difflo/internal/gateway"
-	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -36,36 +33,6 @@ type BuildOptions struct {
 	DBPath          string
 	MediaHTTPClient *http.Client
 	FlowHTTPClient  *http.Client
-}
-
-// QuotaSyncResult 记录单个账号执行上游实时余额同步的结果。
-type QuotaSyncResult struct {
-	AccountID string `json:"account_id"`
-	Provider  string `json:"provider"`
-	Status    string `json:"status"`
-	Error     string `json:"error,omitempty"`
-}
-
-// QuotaReport 是 difflo quota 命令输出的脱敏账本与余额同步报告。
-type QuotaReport struct {
-	Version       string                `json:"version"`
-	LedgerBackend string                `json:"ledger_backend"`
-	SyncResults   []QuotaSyncResult     `json:"sync_results,omitempty"`
-	Accounts      []domain.AccountState `json:"accounts"`
-}
-
-type accountUpserter interface {
-	UpsertAccount(ctx context.Context, state domain.AccountState) error
-}
-
-type conditionalAccountUpserter interface {
-	QuotaSnapshot(ctx context.Context) ([]domain.AccountState, map[string]uint64, error)
-	UpsertAccountIfEpoch(ctx context.Context, state domain.AccountState, expectedEpoch uint64) (bool, error)
-}
-
-type accountRegistrar interface {
-	conditionalAccountUpserter
-	ConfigureAccount(ctx context.Context, state domain.AccountState, epoch uint64) (bool, error)
 }
 
 // BuildFromConfig 基于 JSON 配置装配完整运行时，注册已配置的官方适配器，
@@ -233,11 +200,12 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		for _, existing := range existingAccounts {
 			existingByID[existing.ID] = existing
 		}
+		registered := make([]domain.AccountState, 0, len(states))
 		for _, state := range selectOwners(states, existingAccounts) {
 			if existing, found := existingByID[state.ID]; found {
 				delete(existingByID, state.ID)
 				if sameAccount(state, existing) {
-					state.Health = existing.Health
+					state = mergePersistedAccountState(state, existing)
 				} else if existing.ActiveSlots > 0 && existing.BindingID != "" {
 					return nil, errors.Join(fmt.Errorf("account %q has pending tasks under another identity", state.ID), rt.Close(ctx))
 				}
@@ -246,6 +214,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 				_ = rt.Close(ctx)
 				return nil, fmt.Errorf("register account %q: %w", state.ID, err)
 			}
+			registered = append(registered, state)
 		}
 		for _, old := range existingByID {
 			if old.Enabled {
@@ -254,7 +223,11 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 					return nil, errors.Join(err, rt.Close(ctx))
 				}
 			}
+			if rt.FlowSessions != nil && strings.EqualFold(old.Provider, flow.ProviderName) {
+				rt.FlowSessions.SetAccountDisabled(old.ID, true)
+			}
 		}
+		rt.syncFlowAccountRuntimeState(registered)
 	}
 
 	if err := rt.Engine.Recover(ctx); err != nil {
@@ -396,252 +369,3 @@ func buildConfiguredAdapters(
 
 	return adapters
 }
-
-func sameAccount(a, b domain.AccountState) bool {
-	return a.Provider == b.Provider && a.BindingID == b.BindingID
-}
-
-func configuredStates(accounts []config.AccountConfig, adapters map[string]adapter.ProviderAdapter) []domain.AccountState {
-	states := make([]domain.AccountState, 0, len(accounts))
-	for _, acc := range accounts {
-		adp := adapters[acc.Provider]
-		state := toAccountState(acc, adp)
-		if p, ok := adp.(*kling.Provider); ok {
-			state.BindingID = p.BindingID(acc.ID)
-			state.Capabilities.QueryOnly = acc.Region != string(kling.RegionCN)
-		}
-		states = append(states, state)
-	}
-	return states
-}
-
-// 已有在途任务的身份保持原账号。配置顺序变化不能让另一个别名获得第二份额度。
-func selectOwners(configured, existing []domain.AccountState) []domain.AccountState {
-	out := slices.Clone(configured)
-	preferred := make(map[string]string)
-	selected := make(map[string]string)
-	for _, prev := range existing {
-		if prev.BindingID == "" {
-			continue
-		}
-		if prev.ActiveSlots > 0 {
-			selected[prev.BindingID] = prev.ID
-		} else if prev.Enabled {
-			preferred[prev.BindingID] = prev.ID
-		}
-	}
-	for _, a := range out {
-		if a.Enabled && a.BindingID != "" && selected[a.BindingID] == "" && preferred[a.BindingID] == a.ID {
-			selected[a.BindingID] = a.ID
-		}
-	}
-	for i, a := range out {
-		if !a.Enabled || a.BindingID == "" {
-			continue
-		}
-		if owner := selected[a.BindingID]; owner == "" {
-			selected[a.BindingID] = a.ID
-		} else if owner != a.ID {
-			out[i].Enabled = false
-		}
-	}
-	return out
-}
-
-func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domain.AccountState {
-	caps := domain.CapabilitySet{}
-	if acc.Capabilities != nil {
-		caps = *acc.Capabilities
-	} else if adp != nil {
-		caps = adp.Capabilities()
-	}
-
-	buckets := make([]domain.CreditBucket, 0, len(acc.Buckets))
-	for _, b := range acc.Buckets {
-		buckets = append(buckets, domain.CreditBucket{
-			Kind:           b.Kind,
-			Remaining:      b.Remaining,
-			KnownExact:     b.KnownExact,
-			DailySoftLimit: b.DailySoftLimit,
-			DailyUsed:      b.DailyUsed,
-			ResetsAt:       b.ResetsAt,
-		})
-	}
-
-	maxConc := acc.MaxConcurrency
-	if maxConc <= 0 {
-		maxConc = 1
-	}
-
-	return domain.AccountState{
-		ID:             acc.ID,
-		Provider:       acc.Provider,
-		Alias:          acc.Alias,
-		Channel:        acc.Channel,
-		Enabled:        acc.Enabled,
-		Priority:       acc.Priority,
-		MaxConcurrency: maxConc,
-		Capabilities:   caps,
-		Buckets:        buckets,
-	}
-}
-
-func registerAccount(ctx context.Context, registrar accountRegistrar, state domain.AccountState, epoch uint64) error {
-	ok, err := registrar.ConfigureAccount(ctx, state, epoch)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("account %q changed during registration", state.ID)
-	}
-	return nil
-}
-
-// 查询命令只在视图中补全新账号，不能通过重新注册账号重算其他进程的预约。
-func (r *Runtime) reportAccounts(persisted []domain.AccountState) []domain.AccountState {
-	if r.inspection == nil {
-		return persisted
-	}
-	byID := make(map[string]domain.AccountState, len(persisted))
-	for _, state := range persisted {
-		byID[state.ID] = state
-	}
-	accounts := make([]domain.AccountState, 0, len(r.inspection))
-	for _, state := range selectOwners(r.inspection, persisted) {
-		if prev, ok := byID[state.ID]; ok && sameAccount(state, prev) {
-			prev.Enabled = state.Enabled
-			state = prev
-		}
-		accounts = append(accounts, state)
-	}
-	return accounts
-}
-
-// SyncQuotas 对所有已启用且支持实时查余额的账号同步积分并写回账本（带在途防双扣与 TOCTOU 变更序号保护）。
-func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
-	if r == nil || r.Ledger == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var (
-		accounts []domain.AccountState
-		epochs   map[string]uint64
-		err      error
-	)
-	condUpserter, canCondUpsert := r.Ledger.(conditionalAccountUpserter)
-	if canCondUpsert {
-		accounts, epochs, err = condUpserter.QuotaSnapshot(ctx)
-	} else {
-		accounts, err = r.Ledger.Snapshot(ctx)
-	}
-	if err != nil {
-		return []QuotaSyncResult{{
-			Status: "error",
-			Error:  gateway.SanitizeMessage(err.Error()),
-		}}
-	}
-
-	upserter, canUpsert := r.Ledger.(accountUpserter)
-
-	results := make([]QuotaSyncResult, 0, len(accounts))
-	for _, acc := range r.reportAccounts(accounts) {
-		if !acc.Enabled {
-			continue
-		}
-		adp := r.adaptersByName[acc.Provider]
-		if adp == nil {
-			continue
-		}
-		snap, qErr := adp.Quota(ctx, acc.ID)
-		if errors.Is(qErr, adapter.ErrQuotaUnsupported) {
-			results = append(results, QuotaSyncResult{
-				AccountID: acc.ID,
-				Provider:  acc.Provider,
-				Status:    "unsupported",
-			})
-			continue
-		}
-		if qErr != nil {
-			results = append(results, QuotaSyncResult{
-				AccountID: acc.ID,
-				Provider:  acc.Provider,
-				Status:    "error",
-				Error:     gateway.SanitizeMessage(qErr.Error()),
-			})
-			continue
-		}
-		if (canUpsert || canCondUpsert) && len(snap.Buckets) > 0 {
-			if canCondUpsert {
-				acc.Buckets = snap.Buckets
-				applied, uErr := condUpserter.UpsertAccountIfEpoch(ctx, acc, epochs[acc.ID])
-				if uErr != nil {
-					results = append(results, QuotaSyncResult{
-						AccountID: acc.ID,
-						Provider:  acc.Provider,
-						Status:    "error",
-						Error:     gateway.SanitizeMessage(uErr.Error()),
-					})
-					continue
-				}
-				if !applied {
-					results = append(results, QuotaSyncResult{
-						AccountID: acc.ID,
-						Provider:  acc.Provider,
-						Status:    "skipped_stale",
-					})
-					continue
-				}
-			} else {
-				if canUpsert {
-					acc.Buckets = ledger.MergeQuotaBuckets(acc.Buckets, snap.Buckets, time.Now().UTC())
-					if uErr := upserter.UpsertAccount(ctx, acc); uErr != nil {
-						results = append(results, QuotaSyncResult{
-							AccountID: acc.ID,
-							Provider:  acc.Provider,
-							Status:    "error",
-							Error:     gateway.SanitizeMessage(uErr.Error()),
-						})
-						continue
-					}
-				}
-			}
-		}
-		results = append(results, QuotaSyncResult{
-			AccountID: acc.ID,
-			Provider:  acc.Provider,
-			Status:    "synced",
-		})
-	}
-	return results
-}
-
-// Quota 生成当前账本账号与积分桶快照（可选先执行实时余额同步）。
-func (r *Runtime) Quota(ctx context.Context, syncLive bool) (QuotaReport, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if r == nil || r.Ledger == nil {
-		return QuotaReport{}, gateway.ErrServiceUnavailable
-	}
-	var syncResults []QuotaSyncResult
-	if syncLive {
-		syncResults = r.SyncQuotas(ctx)
-	}
-	accounts, err := r.Ledger.Snapshot(ctx)
-	if err != nil {
-		return QuotaReport{}, err
-	}
-	if accounts == nil {
-		accounts = []domain.AccountState{}
-	}
-	return QuotaReport{
-		Version:       r.Version,
-		LedgerBackend: r.LedgerBackend,
-		SyncResults:   syncResults,
-		Accounts:      r.reportAccounts(accounts),
-	}, nil
-}
-
-var _ ledger.Ledger = (*ledger.MemoryLedger)(nil)

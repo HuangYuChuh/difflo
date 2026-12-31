@@ -441,12 +441,43 @@ func TestErrorClassificationAndSecretHygiene(t *testing.T) {
 			}))
 			defer srv.Close()
 
+			proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fwdReq, reqErr := http.NewRequestWithContext(r.Context(), r.Method, r.RequestURI, r.Body)
+				if reqErr != nil {
+					http.Error(w, reqErr.Error(), http.StatusBadGateway)
+					return
+				}
+				for k, vals := range r.Header {
+					if strings.EqualFold(k, "Proxy-Authorization") || strings.EqualFold(k, "Proxy-Connection") {
+						continue
+					}
+					for _, val := range vals {
+						fwdReq.Header.Add(k, val)
+					}
+				}
+				resp, doErr := srv.Client().Do(fwdReq)
+				if doErr != nil {
+					http.Error(w, doErr.Error(), http.StatusBadGateway)
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				for k, vals := range resp.Header {
+					for _, val := range vals {
+						w.Header().Add(k, val)
+					}
+				}
+				w.WriteHeader(resp.StatusCode)
+				_, _ = io.Copy(w, resp.Body)
+			}))
+			defer proxySrv.Close()
+			proxyAddr := strings.TrimPrefix(proxySrv.URL, "http://")
+
 			adp, err := New(ctx, Config{
 				BaseURL:    srv.URL,
 				Vault:      v,
 				HTTPClient: srv.Client(),
 				Accounts: map[string]AccountConfig{
-					"flow-1": {ProxyURL: "http://alice:" + proxySecret + "@127.0.0.1:8080"},
+					"flow-1": {ProxyURL: "http://alice:" + proxySecret + "@" + proxyAddr},
 				},
 				Captcha: &stubCaptchaSolver{
 					fn: func(context.Context, CaptchaRequest) (CaptchaSolution, error) {

@@ -71,9 +71,10 @@ type SessionManager struct {
 	targetByVaultKey map[string]resolvedTarget
 	targetByEmail    map[string]resolvedTarget
 
-	mu       sync.RWMutex
-	states   map[string]AccountRotationState
-	inFlight map[string]bool
+	mu                sync.RWMutex
+	states            map[string]AccountRotationState
+	inFlight          map[string]bool
+	disabledOverrides map[string]bool
 }
 
 // NewSessionManager 校验配置并创建 Flow 会话管理器。
@@ -168,9 +169,9 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 			switch {
 			case t.ProxyURL != "":
 				var err error
-				client, err = NewHTTPClient(DefaultValidationTimeout, t.ProxyURL, false)
+				client, err = NewHTTPClientWithBase(cfg.HTTPClient, DefaultValidationTimeout, t.ProxyURL, t.BypassProxy)
 				if err != nil {
-					return nil, fmt.Errorf("flow: account %q proxy client: %w", t.AccountID, err)
+					return nil, fmt.Errorf("flow: account %q proxy client: %s", t.AccountID, vault.Redact(err.Error()))
 				}
 			case cfg.HTTPClient != nil:
 				client = cfg.HTTPClient
@@ -212,9 +213,44 @@ func NewSessionManager(cfg SessionManagerConfig) (*SessionManager, error) {
 		targetByAccount:  byAccount,
 		targetByVaultKey: byVaultKey,
 		targetByEmail:    byEmail,
-		states:           make(map[string]AccountRotationState),
-		inFlight:         make(map[string]bool),
+		states:            make(map[string]AccountRotationState),
+		inFlight:          make(map[string]bool),
+		disabledOverrides: make(map[string]bool),
 	}, nil
+}
+
+// SetAccountDisabled 动态更新指定账号是否暂停后台会话轮换（供自动停用与手动重新启用联动调用）。
+func (m *SessionManager) SetAccountDisabled(accountID string, disabled bool) {
+	if m == nil {
+		return
+	}
+	clean := strings.TrimSpace(accountID)
+	if clean == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.disabledOverrides == nil {
+		m.disabledOverrides = make(map[string]bool)
+	}
+	m.disabledOverrides[clean] = disabled
+	m.mu.Unlock()
+}
+
+func (m *SessionManager) isTargetDisabledLocked(matched bool, rt resolvedTarget, rec SessionRecord) bool {
+	if matched {
+		if override, hasOverride := m.disabledOverrides[rt.target.AccountID]; hasOverride {
+			return override
+		}
+		if rt.target.Disabled {
+			return true
+		}
+	}
+	if rec.AccountID != "" {
+		if override, hasOverride := m.disabledOverrides[strings.TrimSpace(rec.AccountID)]; hasOverride {
+			return override
+		}
+	}
+	return false
 }
 
 // SessionForAccount 为生成请求非阻塞加载账号当前可用会话；若会话已失效则返回明确的重导入错误。

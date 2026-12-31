@@ -107,6 +107,26 @@ func TestResolveImageModel(t *testing.T) {
 			wantRes:       "1k",
 			wantNativeRes: 0,
 		},
+		{
+			name:          "explicit_4k_resolution",
+			spec:          domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "4k mountain", Resolution: "4K"},
+			wantModel:     "gemini-3.1-flash-image",
+			wantUpstream:  "BELUGA",
+			wantRatio:     "16:9",
+			wantRatioEnum: 3,
+			wantRes:       "4k",
+			wantNativeRes: 2,
+		},
+		{
+			name:          "suffixed_8k_model",
+			spec:          domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image-landscape-8k", Prompt: "8k panorama"},
+			wantModel:     "gemini-3.1-flash-image-landscape-8k",
+			wantUpstream:  "BELUGA",
+			wantRatio:     "16:9",
+			wantRatioEnum: 3,
+			wantRes:       "8k",
+			wantNativeRes: 2,
+		},
 	}
 
 	for _, tc := range cases {
@@ -130,8 +150,7 @@ func TestResolveImageModel(t *testing.T) {
 		{name: "video_kind", spec: domain.JobSpec{Kind: domain.MediaVideo, Model: "gemini-3.1-flash-image", Prompt: "p"}},
 		{name: "empty_prompt", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "   "}},
 		{name: "unsupported_model", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "veo-3", Prompt: "p"}},
-		{name: "unsupported_resolution_4k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "4k"}},
-		{name: "unsupported_resolution_8k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "8k"}},
+		{name: "unsupported_resolution_16k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "16k"}},
 		{name: "unsupported_aspect_ratio", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", AspectRatio: "7:5"}},
 		{name: "references_rejected_in_issue22", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", ReferenceIDs: []string{"ast_123"}}},
 	}
@@ -144,8 +163,11 @@ func TestResolveImageModel(t *testing.T) {
 		})
 	}
 
-	if len(SupportedImageModels()) != 12 {
-		t.Fatalf("expected 12 supported image models, got %d", len(SupportedImageModels()))
+	if len(SupportedImageModels()) != 24 {
+		t.Fatalf("expected 24 supported image models, got %d", len(SupportedImageModels()))
+	}
+	if len(SupportedResolutions()) != 4 {
+		t.Fatalf("expected 4 supported resolutions (1k, 2k, 4k, 8k), got %v", SupportedResolutions())
 	}
 	if len(SupportedAspectRatios()) != 14 {
 		t.Fatalf("expected 14 supported aspect ratios, got %d", len(SupportedAspectRatios()))

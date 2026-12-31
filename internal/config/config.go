@@ -127,6 +127,7 @@ type AccountConfig struct {
 	ID               string                `json:"id"`
 	Provider         string                `json:"provider,omitempty"`
 	Alias            string                `json:"alias,omitempty"`
+	Tier             string                `json:"tier,omitempty"`
 	Channel          domain.ChannelKind    `json:"channel,omitempty"`
 	Enabled          bool                  `json:"enabled"`
 	Priority         int                   `json:"priority,omitempty"`
@@ -243,6 +244,7 @@ func resolveAccount(acc AccountConfig, defaultProvider string, defaultChannel do
 		out.Provider = strings.TrimSpace(defaultProvider)
 	}
 	out.Alias = strings.TrimSpace(out.Alias)
+	out.Tier = strings.TrimSpace(out.Tier)
 	out.Region = strings.TrimSpace(out.Region)
 	if out.Provider == "kling" && out.Region == "" {
 		out.Region = "cn"
@@ -442,6 +444,11 @@ func (c Config) validate() error {
 		if acc.ProxyURL != "" {
 			if err := validateProxyURL(acc.ProxyURL); err != nil {
 				return fmt.Errorf("%w: account %q has invalid proxy_url", ErrInvalidConfig, acc.ID)
+			}
+		}
+		if acc.Tier != "" {
+			if _, ok := domain.ParseFlowTier(acc.Tier); !ok {
+				return fmt.Errorf("%w: account %q has unsupported tier %q", ErrInvalidConfig, acc.ID, acc.Tier)
 			}
 		}
 		if acc.DailySoftLimit < 0 {

@@ -64,9 +64,11 @@ type UpstreamStatus struct {
 	Accounting      *domain.CreditAccounting
 }
 
-// QuotaSnapshot 描述从上游实时读取的账号积分状态。
+// QuotaSnapshot 描述从上游实时读取的账号积分与订阅等级状态。
 type QuotaSnapshot struct {
 	AccountID string
+	Tier      domain.FlowTier
+	Email     string
 	Buckets   []domain.CreditBucket
 }
 

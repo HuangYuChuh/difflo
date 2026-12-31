@@ -62,7 +62,8 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 
 	candidates := router.Plan(now, planSpec, accounts, probeGranted)
 	if len(candidates) == 0 {
-		entry.finishFailed(-1, "no_eligible_account", "no eligible provider account matched job requirements", 0, e.now())
+		code, msg := e.diagnoseNoEligibleAccount(planSpec, accounts)
+		entry.finishFailed(-1, code, msg, 0, e.now())
 		_ = e.persistJob(entry)
 		return
 	}
@@ -70,6 +71,7 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 	failedAccounts := make(map[string]bool, len(candidates))
 	triedAccountBuckets := make(map[accountBucketKey]bool, len(candidates))
 	triedCount := 0
+	ineligibleCount := 0
 	var lastErr error
 	var lastCode string
 	failedStage := "preparation"
@@ -98,6 +100,9 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 			if blacklistAccount {
 				failedAccounts[decision.AccountID] = true
 			}
+			if code == "candidate_ineligible" {
+				ineligibleCount++
+			}
 			if code != "" {
 				lastCode = code
 			}
@@ -116,7 +121,12 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 			return
 		}
 		failedAccounts[decision.AccountID] = true
-		lastCode = "submit_rejected"
+		if errors.Is(rejectErr, adapter.ErrCandidateIneligible) {
+			ineligibleCount++
+			lastCode = "candidate_ineligible"
+		} else {
+			lastCode = "submit_rejected"
+		}
 		failedStage = "pre-commit submission"
 		if rejectErr != nil {
 			lastErr = rejectErr
@@ -128,12 +138,24 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 		return
 	}
 
+	if triedCount > 0 && ineligibleCount == triedCount {
+		if reqTier, tierReason := domain.RequiredFlowTier(planSpec); reqTier != domain.FlowTierUnknown {
+			msg := fmt.Sprintf("no eligible Flow account satisfies required tier %s: %s", reqTier, tierReason)
+			if lastErr != nil {
+				msg = fmt.Sprintf("no eligible Flow account satisfies required tier %s (%s): %s", reqTier, tierReason, sanitizeErrorText(lastErr.Error()))
+			}
+			entry.finishFailed(-1, "insufficient_tier", msg, 0, e.now())
+			_ = e.persistJob(entry)
+			return
+		}
+	}
+
 	if lastCode == "" {
 		lastCode = "all_candidates_failed"
 	}
 	errMsg := fmt.Sprintf("all candidate accounts failed during %s", failedStage)
 	if lastErr != nil {
-		errMsg = fmt.Sprintf("all %d candidate attempt(s) failed during %s: %v", triedCount, failedStage, lastErr)
+		errMsg = fmt.Sprintf("all %d candidate attempt(s) failed during %s: %s", triedCount, failedStage, sanitizeErrorText(lastErr.Error()))
 	}
 	entry.finishFailed(-1, lastCode, errMsg, 0, e.now())
 	_ = e.persistJob(entry)
@@ -158,13 +180,13 @@ func (e *Engine) tryPrepareCandidate(
 
 	spec := entry.specSnapshot()
 	estimatedCost := e.estimateCost(spec, decision)
-	res, acqErr := e.ledger.AcquireSlot(jobCtx, decision.AccountID, decision.BucketKind, estimatedCost, e.cfg.LeaseTTL)
+	res, acqErr := e.acquireAccountSlot(jobCtx, decision.AccountID, spec.Kind, decision.BucketKind, estimatedCost)
 	if acqErr != nil {
 		if e.shouldAbortRun(jobCtx, entry) {
 			e.abortOrCancel(jobCtx, entry, attemptIdx, "job canceled while acquiring slot")
 			return preparedCandidate{}, false, "", nil, false
 		}
-		entry.finishAttemptError(attemptIdx, "acquire_slot", acqErr.Error(), e.now())
+		entry.finishAttemptError(attemptIdx, "acquire_slot", sanitizeErrorText(acqErr.Error()), e.now())
 		_ = e.persistJob(entry)
 		return preparedCandidate{}, false, "slot_acquire_failed", acqErr, false
 	}
@@ -208,6 +230,7 @@ func (e *Engine) tryPrepareCandidate(
 		_ = e.persistJob(entry)
 		if !errors.Is(prepErr, context.Canceled) {
 			e.recordHealthOutcome(entry.id(), decision.AccountID, false, finishTime.Sub(attemptStartedAt))
+			e.recordAccountFailure(entry.id(), decision.AccountID, isRateLimitError(prepErr), cleanReason)
 			if e.cfg.PrepareCooldown > 0 {
 				_ = e.ledger.MarkCooldown(jobCtx, decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
 			}
@@ -285,10 +308,15 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 			if relErr != nil {
 				attemptNote = fmt.Sprintf("%s (slot release error: %s)", cleanReason, sanitizeErrorText(relErr.Error()))
 			}
-			entry.finishAttemptError(cand.attemptIdx, "submit_rejected", attemptNote, finishTime)
+			stage := "submit_rejected"
+			if errors.Is(submitErr, adapter.ErrCandidateIneligible) {
+				stage = "prepare_ineligible"
+			}
+			entry.finishAttemptError(cand.attemptIdx, stage, attemptNote, finishTime)
 			_ = e.persistJob(entry)
 			if !errors.Is(submitErr, context.Canceled) && !errors.Is(submitErr, adapter.ErrCandidateIneligible) {
 				e.recordHealthOutcome(entry.id(), cand.decision.AccountID, false, finishTime.Sub(cand.startedAt))
+				e.recordAccountFailure(entry.id(), cand.decision.AccountID, isRateLimitError(submitErr), cleanReason)
 				if e.cfg.PrepareCooldown > 0 {
 					_ = e.ledger.MarkCooldown(jobCtx, cand.decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
 				}
@@ -492,12 +520,13 @@ func (e *Engine) reconcileOnSameAccount(
 			} else if errors.Is(recErr, context.DeadlineExceeded) || errors.Is(reconcileCtx.Err(), context.DeadlineExceeded) {
 				errCode = "reconcile_timeout"
 			}
-			msg := fmt.Sprintf("reconcile on account %q failed: %v", accountID, recErr)
+			msg := fmt.Sprintf("reconcile on account %q failed: %s", accountID, sanitizeErrorText(recErr.Error()))
 			if triggerErr != nil {
-				msg = fmt.Sprintf("reconcile on account %q failed after %v: %v", accountID, triggerErr, recErr)
+				msg = fmt.Sprintf("reconcile on account %q failed after %s: %s", accountID, sanitizeErrorText(triggerErr.Error()), sanitizeErrorText(recErr.Error()))
 			}
 			finishTime := e.now()
 			e.recordHealthOutcome(entry.id(), ledgerAccountID, false, finishTime.Sub(attemptStartedAt))
+			e.recordAccountFailure(entry.id(), ledgerAccountID, isRateLimitError(triggerErr) || isRateLimitError(recErr), msg)
 			entry.finishFailed(attemptIdx, errCode, msg, 0, finishTime)
 			_ = e.persistJob(entry)
 			return false
@@ -534,11 +563,13 @@ func (e *Engine) reconcileOnSameAccount(
 			}
 			_ = settler.Release()
 			finishTime := e.now()
+			timeoutMsg := fmt.Sprintf("reconcile on account %q timed out while upstream remained non-terminal", accountID)
 			e.recordHealthOutcome(entry.id(), ledgerAccountID, false, finishTime.Sub(attemptStartedAt))
+			e.recordAccountFailure(entry.id(), ledgerAccountID, isRateLimitError(triggerErr), timeoutMsg)
 			entry.finishFailed(
 				attemptIdx,
 				"reconcile_timeout",
-				fmt.Sprintf("reconcile on account %q timed out while upstream remained non-terminal", accountID),
+				timeoutMsg,
 				status.Progress,
 				finishTime,
 			)
@@ -597,7 +628,8 @@ func (e *Engine) settleIfTerminal(
 				}
 				finishTime := e.now()
 				e.recordHealthOutcome(entry.id(), settler.res.AccountID, true, finishTime.Sub(attemptStartedAt))
-				entry.finishFailed(attemptIdx, "media_persist_failed", fmt.Sprintf("persist generated media failed: %v", pErr), status.Progress, finishTime)
+				e.resetAccountFailures(entry.id(), settler.res.AccountID)
+				entry.finishFailed(attemptIdx, "media_persist_failed", fmt.Sprintf("persist generated media failed: %s", sanitizeErrorText(pErr.Error())), status.Progress, finishTime)
 				_ = e.persistJob(entry)
 				return true
 			}
@@ -605,6 +637,7 @@ func (e *Engine) settleIfTerminal(
 		}
 		finishTime := e.now()
 		e.recordHealthOutcome(entry.id(), settler.res.AccountID, true, finishTime.Sub(attemptStartedAt))
+		e.resetAccountFailures(entry.id(), settler.res.AccountID)
 		entry.finishSucceeded(attemptIdx, mediaURLs, actualCost, finishTime)
 		_ = e.persistJob(entry)
 		return true
@@ -615,19 +648,20 @@ func (e *Engine) settleIfTerminal(
 		if errCode == "" {
 			errCode = "upstream_failed"
 		}
-		errText := status.ErrorText
+		errText := sanitizeErrorText(status.ErrorText)
 		if errText == "" {
 			errText = "upstream job failed"
 		}
 		finishTime := e.now()
 		e.recordHealthOutcome(entry.id(), settler.res.AccountID, false, finishTime.Sub(attemptStartedAt))
+		e.recordAccountFailure(entry.id(), settler.res.AccountID, isRateLimitStatus(status), fmt.Sprintf("%s: %s", errCode, errText))
 		entry.finishFailed(attemptIdx, errCode, errText, status.Progress, finishTime)
 		_ = e.persistJob(entry)
 		return true
 
 	case domain.PhaseCanceled:
 		_ = settler.Release()
-		entry.finishCanceled(attemptIdx, status.ErrorCode, status.ErrorText, e.now())
+		entry.finishCanceled(attemptIdx, status.ErrorCode, sanitizeErrorText(status.ErrorText), e.now())
 		_ = e.persistJob(entry)
 		return true
 

@@ -303,7 +303,7 @@ func CapabilitiesAspectRatios() []string {
 
 // CapabilitiesResolutions 返回供路由规划匹配的分辨率全集（含大小写兼容）。
 func CapabilitiesResolutions() []string {
-	return []string{"1k", "2k", "1K", "2K", "360p", "720p", "360P", "720P"}
+	return []string{"1k", "2k", "4k", "8k", "1K", "2K", "4K", "8K", "360p", "720p", "360P", "720P"}
 }
 
 // ResolveVideoModel 在系统边界上一次性校验并归一化视频生成规格与参考素材类型。
