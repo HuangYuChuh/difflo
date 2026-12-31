@@ -6,7 +6,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 
 ## Key Capabilities
 
-- Difflo supports **Dreamina** through `official_cli`, **LibTV** and [**Kling**](docs/fixtures/kling/README.md) through `official_mcp` (OAuth 2.1 with RFC 9728 discovery, DCR and PKCE), and paid OpenAI-compatible APIs through `official_api`. Kling generation requires explicit permission and the China region. The global region supports login and credit checks only. Vidu is planned.
+- Difflo supports **Dreamina** through `official_cli`, **LibTV** and [**Kling**](docs/fixtures/kling/README.md) through `official_mcp` (OAuth 2.1 with RFC 9728 discovery, DCR and PKCE), [**Google Flow**](docs/fixtures/flow/README.md) through the built-in `web_session` channel (multi-account pool, startup and 5-minute quota sync, `Free`/`Plus`/`Ult`/`Ultra` tier routing, background cookie rotation, four global captcha providers `yescaptcha`/`capsolver`/`captcha.run`/`2captcha` following account proxy, image `n`/`extra.image_count` + reference uploads, video `omni-1.2-flash`/`omni-1.2-flash-extend`/`veo-3.1-lite`, SQLite submit journal, and `/console` web UI with account management, batch import/export, test page, and latest 1000 request logs), and paid OpenAI-compatible APIs through `official_api`. Kling generation requires explicit permission and the China region. The global region supports login and credit checks only. Vidu is planned.
 - **Two-Phase Async Job State Machine & SQLite Crash Recovery**: Prevents double credit deductions by separating `preparing` (zero billing impact; safely retryable across candidate accounts) from `committed` (pinned to `(provider, account_id)` with `reconciling` timeout recovery instead of blind cross-account retries). Persists job snapshots, `SubmitAttempted`, and `UpstreamReceipt` in SQLite (`engine_jobs`) and runs `Engine.Recover` on startup to reconcile in-flight jobs on their original account. Phases: `queued`, `preparing`, `committed`, `running`, `reconciling`, `succeeded`, `failed`, `canceled`.
 - **Media Staging & Dry-Run Quoting (`internal/staging`)**: Content-addressed local/memory store with magic-byte validation (`POST /v1/media/assets`), persisted generated media serving (`GET /v1/media/assets/{asset_id}`), background GC pruning, and dry-run routing quotes (`POST /v1/media/quote`).
 - **Credit-Aware Deterministic Smart Routing (`internal/router`)**: Pure, zero-I/O planner scoring accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) using four routing strategies:
@@ -24,6 +24,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - [Repository Rules & Guardrails](AGENTS.md): Non-negotiable engineering constraints, secret hygiene rules, and package layout.
 - [LibTV Official Remote MCP Fixtures](docs/fixtures/libtv/README.md): Streamable HTTP MCP, OAuth 2.1 DCR + PKCE scopes, tool whitelist, and two-phase node lifecycle notes.
 - [Dreamina Official CLI Fixtures](docs/fixtures/dreamina/README.md): Official `dreamina` CLI stdout/stderr contract, multi-account sandbox isolation, and credit reconciliation findings.
+- [Google Flow `web_session` Fixtures](docs/fixtures/flow/README.md): Sanitized Flow session/rotation, project, image, video, tier/quota, and captcha provider contracts plus `DIFFLO_LIVE_FLOW=1` verification.
 - [简体中文 README](README.zh-CN.md): Simplified Chinese documentation.
 - [日本語 README](README.ja.md): Japanese documentation.
 - [繁體中文 README](README.zh-TW.md): Traditional Chinese documentation.
@@ -35,7 +36,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `difflo init [--data-dir dir] [--force]`: Initializes `difflo.json` and a `0600` AES-256 `master.key` under `~/.difflo` (or `--data-dir`).
 - `difflo serve [--addr 127.0.0.1:3426] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]`: Starts the unified HTTP server (`REST` + `SSE` + `OpenAI` + `POST /mcp`) with background lease reclaim, live quota sync, and crash recovery. Non-loopback listeners require `api_token` or `DIFFLO_API_TOKEN`.
 - `difflo mcp [--config path] [--data-dir dir] [--db path]`: Starts the JSON-RPC 2.0 MCP server over `stdio` (`stdin`/`stdout`).
-- `difflo auth <set-key|list|delete|libtv-login|kling-login> [flags]` manages encrypted API keys and OAuth login for LibTV and Kling. `kling-login` requests read access by default.
+- `difflo auth <set-key|list|delete|libtv-login|kling-login|flow-login> [flags]` manages encrypted API keys, OAuth login for LibTV and Kling, and cookie import/validation for Flow. `kling-login` requests read access by default.
 - `difflo doctor [--config path] [--data-dir dir] [--db path]`: Inspects runtime readiness, vault key source, loaded adapters, and account count.
 - `difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]`: Syncs live account balances and outputs a redacted quota snapshot.
 - `difflo version` prints the installed build version.
@@ -65,7 +66,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `internal/app/`: Runtime wiring (`Build`, `BuildFromConfig`, `Runtime`, `StartBackground`, `DoctorReport`, `QuotaReport`) and `EngineJobService`.
 - `internal/config/`: JSON configuration loader, account resolution, `bypass_proxy` defaults, and `master.key` / `DIFFLO_MASTER_KEY` resolution.
 - `internal/domain/types.go`: Domain types (`MediaKind`, `RouteMode`, `JobPhase`, `BucketKind`, `ChannelKind`, `AccountState`, `JobSpec`, `RouteDecision`).
-- `internal/adapter/` contains the `ProviderAdapter` contract and the `dreamina/`, `kling/`, `libtv/` and `payg/` implementations.
+- `internal/adapter/` contains the `ProviderAdapter` contract and the `dreamina/`, `flow/`, `kling/`, `libtv/` and `payg/` implementations.
 - `internal/staging/`: Content-addressed local/memory media store, magic-byte validation, and background GC pruning.
 - `internal/router/planner.go`: Deterministic route planner (`Plan`).
 - `internal/engine/`: Two-phase async job state machine, `SQLiteJobStore` persistence, and `Engine.Recover` crash recovery.
@@ -73,7 +74,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `internal/vault/`: AES-256-GCM credential vault (`MemoryVault`, `FileVault`), `SecretString`, and unified secret redaction.
 - `internal/gateway/`: HTTP REST (`/v1/media/assets`, `/v1/media/quote`, `/v1/media/jobs`), SSE, Bearer auth, and OpenAI-compatible handlers.
 - `internal/mcp/`: Dual-mode `stdio` and Streamable HTTP MCP server.
-- `internal/e2e/`: Offline deterministic full-stack smoke tests and opt-in `DIFFLO_LIVE_DREAMINA=1` live tests.
+- `internal/e2e/`: Offline deterministic full-stack smoke tests, opt-in `DIFFLO_LIVE_DREAMINA=1`, and opt-in `DIFFLO_LIVE_FLOW=1` live tests.
 
 ## Repository
 

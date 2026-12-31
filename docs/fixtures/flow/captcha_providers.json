@@ -1,0 +1,171 @@
+{
+  "description": "Sanitized create-task and poll-result contract samples for all four supported captcha providers (YesCaptcha, CapSolver, Captcha.run, 2Captcha).",
+  "providers": {
+    "yescaptcha": {
+      "default_base_host": "api.yescaptcha.com",
+      "default_task_type": "RecaptchaV3TaskProxylessM1S9",
+      "create_task": {
+        "method": "POST",
+        "path": "/createTask",
+        "request": {
+          "clientKey": "REDACTED_CAPTCHA_KEY",
+          "softID": "33424",
+          "task": {
+            "type": "RecaptchaV3TaskProxylessM1S9",
+            "websiteURL": "https://flow.google.com/projects",
+            "websiteKey": "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV",
+            "pageAction": "IMAGE_GENERATION",
+            "minScore": 0.9
+          }
+        },
+        "response": {
+          "errorId": 0,
+          "taskId": "100001"
+        }
+      },
+      "get_task_result": {
+        "method": "POST",
+        "path": "/getTaskResult",
+        "request": {
+          "clientKey": "REDACTED_CAPTCHA_KEY",
+          "taskId": "100001"
+        },
+        "response_ready": {
+          "errorId": 0,
+          "status": "ready",
+          "solution": {
+            "gRecaptchaResponse": "REDACTED_TOKEN",
+            "userAgent": "Mozilla/5.0 ExampleBrowser/136.0"
+          }
+        }
+      }
+    },
+    "capsolver": {
+      "default_base_host": "api.capsolver.com",
+      "default_task_type": "ReCaptchaV3EnterpriseTaskProxyLess",
+      "create_task": {
+        "method": "POST",
+        "path": "/createTask",
+        "request": {
+          "clientKey": "REDACTED_CAPTCHA_KEY",
+          "task": {
+            "type": "ReCaptchaV3EnterpriseTaskProxyLess",
+            "websiteURL": "https://flow.google.com/projects",
+            "websiteKey": "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV",
+            "pageAction": "IMAGE_GENERATION"
+          }
+        },
+        "response": {
+          "errorId": 0,
+          "taskId": "capsolver-task-100001"
+        }
+      },
+      "get_task_result": {
+        "method": "POST",
+        "path": "/getTaskResult",
+        "request": {
+          "clientKey": "REDACTED_CAPTCHA_KEY",
+          "taskId": "capsolver-task-100001"
+        },
+        "response_ready": {
+          "errorId": 0,
+          "status": "ready",
+          "solution": {
+            "gRecaptchaResponse": "REDACTED_TOKEN",
+            "userAgent": "Mozilla/5.0 ExampleBrowser/136.0"
+          }
+        }
+      }
+    },
+    "captcha.run": {
+      "default_base_host": "api.captcha.run",
+      "default_task_type": "ReCaptchaV3",
+      "create_task": {
+        "method": "POST",
+        "path": "/v2/tasks",
+        "headers": {
+          "Authorization": "Bearer REDACTED_CAPTCHA_KEY"
+        },
+        "request": {
+          "captchaType": "ReCaptchaV3",
+          "siteKey": "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV",
+          "siteReferer": "https://flow.google.com/projects",
+          "siteAction": "IMAGE_GENERATION"
+        },
+        "response": {
+          "taskId": "captcharun-task-100001",
+          "status": "working"
+        }
+      },
+      "get_task_result": {
+        "method": "GET",
+        "path": "/v2/tasks/captcharun-task-100001",
+        "headers": {
+          "Authorization": "Bearer REDACTED_CAPTCHA_KEY"
+        },
+        "response_ready": {
+          "taskId": "captcharun-task-100001",
+          "status": "success",
+          "response": {
+            "gRecaptchaResponse": "REDACTED_TOKEN",
+            "userAgent": "Mozilla/5.0 ExampleBrowser/136.0"
+          }
+        }
+      }
+    },
+    "2captcha": {
+      "default_base_host": "api.2captcha.com",
+      "default_task_type": "RecaptchaV3TaskProxyless",
+      "create_task_v2": {
+        "method": "POST",
+        "path": "/createTask",
+        "request": {
+          "clientKey": "REDACTED_CAPTCHA_KEY",
+          "task": {
+            "type": "RecaptchaV3TaskProxyless",
+            "websiteURL": "https://flow.google.com/projects",
+            "websiteKey": "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV",
+            "pageAction": "IMAGE_GENERATION",
+            "minScore": 0.9,
+            "isEnterprise": true
+          }
+        },
+        "response": {
+          "errorId": 0,
+          "taskId": 100001
+        }
+      },
+      "get_task_result_v2": {
+        "method": "POST",
+        "path": "/getTaskResult",
+        "request": {
+          "clientKey": "REDACTED_CAPTCHA_KEY",
+          "taskId": 100001
+        },
+        "response_ready": {
+          "errorId": 0,
+          "status": "ready",
+          "solution": {
+            "gRecaptchaResponse": "REDACTED_TOKEN",
+            "userAgent": "Mozilla/5.0 ExampleBrowser/136.0"
+          }
+        }
+      },
+      "legacy_v1": {
+        "create_response": {
+          "status": 1,
+          "request": "100001"
+        },
+        "poll_pending": {
+          "status": 0,
+          "request": "CAPCHA_NOT_READY"
+        },
+        "poll_ready": {
+          "status": 1,
+          "request": "REDACTED_TOKEN",
+          "useragent": "Mozilla/5.0 ExampleBrowser/136.0"
+        }
+      }
+    }
+  }
+}

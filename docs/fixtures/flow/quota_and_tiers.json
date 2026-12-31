@@ -1,0 +1,36 @@
+{
+  "description": "Sanitized Google Flow balance and subscription tier (Free / Plus / Ult / Ultra) query contract samples for nzlxg RPC.",
+  "rpc_id": "nzlxg",
+  "tier_admission_rules": {
+    "Free": "1K/2K image generation, veo-3.1-lite (4s/6s/8s), omni-1.2-flash (3s-10s)",
+    "Plus": "All Free capabilities plus omni-1.2-flash 11s-15s video generation",
+    "Ult": "All Plus capabilities plus 4K image generation",
+    "Ultra": "All Ult capabilities plus 8K image generation"
+  },
+  "samples": [
+    {
+      "name": "free_list_payload",
+      "expected_tier": "Free",
+      "expected_credits": 100,
+      "raw_batchexecute": ")]}'\n\n80\n[[\"wrb.fr\",\"nzlxg\",\"[100,0,null,null,null,null,1798761600]\",null,null,null,\"generic\"]]\n"
+    },
+    {
+      "name": "plus_list_payload",
+      "expected_tier": "Plus",
+      "expected_credits": 1000,
+      "raw_batchexecute": ")]}'\n\n80\n[[\"wrb.fr\",\"nzlxg\",\"[1000,1,null,null,null,null,1798761600]\",null,null,null,\"generic\"]]\n"
+    },
+    {
+      "name": "ult_list_payload",
+      "expected_tier": "Ult",
+      "expected_credits": 2500,
+      "raw_batchexecute": ")]}'\n\n80\n[[\"wrb.fr\",\"nzlxg\",\"[2500,2,null,null,null,null,1798761600]\",null,null,null,\"generic\"]]\n"
+    },
+    {
+      "name": "ultra_map_payload",
+      "expected_tier": "Ultra",
+      "expected_credits": 25000,
+      "raw_batchexecute": ")]}'\n\n120\n[[\"wrb.fr\",\"nzlxg\",\"{\\\"credits\\\":25000,\\\"userPaygateTier\\\":\\\"PAYGATE_TIER_TIER1P5\\\",\\\"email\\\":\\\"alice@example.com\\\",\\\"nextRefreshAt\\\":\\\"2027-01-01T00:00:00Z\\\"}\",null,null,null,\"generic\"]]\n"
+    }
+  ]
+}

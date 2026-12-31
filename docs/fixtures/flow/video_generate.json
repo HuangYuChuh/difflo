@@ -1,0 +1,95 @@
+{
+  "description": "Sanitized Google Flow video generation contract samples covering omni-1.2-flash, omni-1.2-flash-extend, and veo-3.1-lite (start frame, first/last frame, multi-reference, and extend).",
+  "project_id": "11111111-1111-4111-8111-111111111111",
+  "placeholder_media_base": "https://flow.google.com",
+  "rpc_ids": {
+    "text_to_video": "YhhmEf",
+    "start_frame": "eb1hJf",
+    "start_end_frames": "nprQif",
+    "multi_references": "MZZa6b",
+    "extend_video": "fZytfe",
+    "check_status": "jwpduf",
+    "resolve_media": "as29s"
+  },
+  "models": [
+    {
+      "model": "veo-3.1-lite",
+      "mode": "start",
+      "rpc_id": "eb1hJf",
+      "upstream_model": "veo_3_1_i2v_lite",
+      "duration_sec": 8,
+      "resolution": "720p",
+      "aspect_ratio": "16:9",
+      "reference_count": 1
+    },
+    {
+      "model": "veo-3.1-lite",
+      "mode": "start_end",
+      "rpc_id": "nprQif",
+      "upstream_model": "veo_3_1_interpolation_lite",
+      "duration_sec": 8,
+      "resolution": "720p",
+      "aspect_ratio": "16:9",
+      "reference_count": 2
+    },
+    {
+      "model": "veo-3.1-lite",
+      "mode": "references",
+      "rpc_id": "MZZa6b",
+      "upstream_model": "veo_3_1_r2v_lite",
+      "duration_sec": 8,
+      "resolution": "720p",
+      "aspect_ratio": "16:9",
+      "reference_count": 3
+    },
+    {
+      "model": "omni-1.2-flash",
+      "mode": "references",
+      "rpc_id": "MZZa6b",
+      "upstream_model": "macaron_cookie_r2v_12s",
+      "duration_sec": 12,
+      "resolution": "720p",
+      "aspect_ratio": "16:9",
+      "reference_count": 2,
+      "min_tier": "Plus"
+    },
+    {
+      "model": "omni-1.2-flash-extend",
+      "mode": "extend",
+      "rpc_id": "fZytfe",
+      "upstream_model": "macaron_cookie_extend_6s",
+      "duration_sec": 6,
+      "resolution": "720p",
+      "aspect_ratio": "16:9",
+      "source_video_upload": "/upload/v1/flow/upload/video/11111111-1111-4111-8111-111111111111"
+    }
+  ],
+  "upload_video_finalize": {
+    "response": {
+      "mediaId": "77777777-7777-4777-8777-777777777777",
+      "media": {
+        "name": "77777777-7777-4777-8777-777777777777",
+        "mediaMetadata": {
+          "mediaStatus": {
+            "mediaGenerationStatus": "MEDIA_GENERATION_STATUS_SUCCESSFUL"
+          }
+        }
+      }
+    },
+    "expected_media_id": "77777777-7777-4777-8777-777777777777"
+  },
+  "submit_response": {
+    "raw_batchexecute": ")]}'\n\n160\n[[\"wrb.fr\",\"eb1hJf\",\"[[[\\\"88888888-8888-4888-8888-888888888888\\\",\\\"11111111-1111-4111-8111-111111111111\\\",\\\"99999999-9999-4999-8999-999999999999\\\"]]]\",null,null,null,\"generic\"]]\n",
+    "expected_operation_id": "88888888-8888-4888-8888-888888888888",
+    "expected_media_name": "99999999-9999-4999-8999-999999999999"
+  },
+  "poll_status_processing": {
+    "rpc_id": "jwpduf",
+    "raw_batchexecute": ")]}'\n\n180\n[[\"wrb.fr\",\"jwpduf\",\"[[[\\\"88888888-8888-4888-8888-888888888888\\\",\\\"11111111-1111-4111-8111-111111111111\\\",\\\"99999999-9999-4999-8999-999999999999\\\",null,null,null,\\\"MEDIA_GENERATION_STATUS_ACTIVE\\\"]]]\",null,null,null,\"generic\"]]\n"
+  },
+  "poll_status_completed": {
+    "rpc_id": "jwpduf",
+    "raw_batchexecute": ")]}'\n\n240\n[[\"wrb.fr\",\"jwpduf\",\"[[[\\\"88888888-8888-4888-8888-888888888888\\\",\\\"11111111-1111-4111-8111-111111111111\\\",\\\"99999999-9999-4999-8999-999999999999\\\",\\\"__MEDIA_BASE__/video/99999999-9999-4999-8999-999999999999.mp4\\\"]]]\",null,null,null,\"generic\"]]\n",
+    "expected_video_url_path": "/video/99999999-9999-4999-8999-999999999999.mp4"
+  }
+}
