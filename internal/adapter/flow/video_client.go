@@ -25,28 +25,6 @@ const (
 	maxVideoUploadResponseBytes   = 2 << 20
 )
 
-func (a *Adapter) resolveVideoWithAssets(ctx context.Context, spec domain.JobSpec) (ResolvedVideoRequest, error) {
-	refMimes := make([]string, 0, len(spec.ReferenceIDs))
-	for idx, rawID := range spec.ReferenceIDs {
-		trimmed := strings.TrimSpace(rawID)
-		if trimmed == "" {
-			return ResolvedVideoRequest{}, fmt.Errorf("%w: reference_ids[%d] must not be empty", ErrInvalidParameter, idx)
-		}
-		if a.assets == nil {
-			return ResolvedVideoRequest{}, fmt.Errorf("%w: asset store is not configured for reference media", ErrInvalidParameter)
-		}
-		meta, err := a.assets.Stat(ctx, trimmed)
-		if err != nil {
-			if errors.Is(err, staging.ErrInvalidAssetID) || errors.Is(err, staging.ErrAssetNotFound) || errors.Is(err, staging.ErrUnsupportedFormat) {
-				return ResolvedVideoRequest{}, fmt.Errorf("%w: %w", ErrInvalidParameter, err)
-			}
-			return ResolvedVideoRequest{}, err
-		}
-		refMimes = append(refMimes, meta.MimeType)
-	}
-	return ResolveVideoModel(spec, refMimes)
-}
-
 func (a *Adapter) submitVideo(
 	ctx context.Context,
 	accountID string,
@@ -59,33 +37,36 @@ func (a *Adapter) submitVideo(
 		return receipt, err
 	}
 
+	allSecrets := slices.Clone(acc.secrets)
 	projectID, err := a.ensureProject(ctx, accountID, acc)
 	if err != nil {
-		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, acc.secrets...)
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, allSecrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, allSecrets...)
 	}
 
 	if a.captcha == nil {
 		capErr := fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
-		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", capErr, acc.secrets...)
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, capErr)
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", capErr, allSecrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(capErr, allSecrets...)
 	}
 
-	allSecrets := slices.Clone(acc.secrets)
 	var uploadedMediaIDs []string
 	sourceVideoMediaID := resolved.DirectSourceVideoUID
 
 	if resolved.Mode == VideoModeExtend {
 		if len(resolved.ReferenceAssetIDs) == 1 {
 			if a.assets == nil {
-				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: asset store is not configured", adapter.ErrSubmitRejectedBeforeCommit, ErrInvalidParameter)
+				assetErr := fmt.Errorf("%w: asset store is not configured", ErrInvalidParameter)
+				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", assetErr, allSecrets...)
+				return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(assetErr, allSecrets...)
 			}
 			assetData, loadErr := a.assets.Load(ctx, resolved.ReferenceAssetIDs[0])
 			if loadErr != nil {
-				if errors.Is(loadErr, staging.ErrInvalidAssetID) || errors.Is(loadErr, staging.ErrAssetNotFound) {
-					return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: %w", adapter.ErrSubmitRejectedBeforeCommit, ErrInvalidParameter, loadErr)
+				if isStagingValidationError(loadErr) {
+					loadErr = fmt.Errorf("%w: %w", ErrInvalidParameter, loadErr)
 				}
-				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, loadErr)
+				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", loadErr, allSecrets...)
+				return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(loadErr, allSecrets...)
 			}
 			uploadCtx, uploadCancel := context.WithTimeout(ctx, a.videoSubmitTimeout)
 			uploadedVidID, upErr := a.client.UploadVideo(
@@ -102,58 +83,16 @@ func (a *Adapter) submitVideo(
 			uploadCancel()
 			if upErr != nil {
 				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, allSecrets...)
-				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, upErr)
+				return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, allSecrets...)
 			}
 			sourceVideoMediaID = uploadedVidID
 		}
 	} else if len(resolved.ReferenceAssetIDs) > 0 {
-		if a.assets == nil {
-			return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: asset store is not configured", adapter.ErrSubmitRejectedBeforeCommit, ErrInvalidParameter)
-		}
-		uploadedByAsset := make(map[string]string, len(resolved.ReferenceAssetIDs))
-		uploadedMediaIDs = make([]string, 0, len(resolved.ReferenceAssetIDs))
-		for _, assetID := range resolved.ReferenceAssetIDs {
-			if cachedMediaID, exists := uploadedByAsset[assetID]; exists {
-				uploadedMediaIDs = append(uploadedMediaIDs, cachedMediaID)
-				continue
-			}
-			assetData, loadErr := a.assets.Load(ctx, assetID)
-			if loadErr != nil {
-				if errors.Is(loadErr, staging.ErrInvalidAssetID) || errors.Is(loadErr, staging.ErrAssetNotFound) {
-					return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: %w", adapter.ErrSubmitRejectedBeforeCommit, ErrInvalidParameter, loadErr)
-				}
-				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, loadErr)
-			}
-			upSol, capErr := a.captcha.Solve(ctx, CaptchaRequest{
-				WebsiteURL: DefaultBaseURL + "/project/" + projectID,
-				WebsiteKey: DefaultRecaptchaSiteKey,
-				PageAction: UploadImageAction,
-				HTTPClient: acc.captchaClient,
-			})
-			if capErr != nil {
-				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", capErr, allSecrets...)
-				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, capErr)
-			}
-			if upSol.Token != "" {
-				allSecrets = append(allSecrets, upSol.Token)
-			}
-			mediaID, upErr := a.client.UploadImage(
-				ctx,
-				accountID,
-				acc.baseURL,
-				acc.cfg.VaultKey,
-				acc.httpClient,
-				projectID,
-				assetData,
-				upSol,
-				allSecrets...,
-			)
-			if upErr != nil {
-				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, allSecrets...)
-				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, upErr)
-			}
-			uploadedByAsset[assetID] = mediaID
-			uploadedMediaIDs = append(uploadedMediaIDs, mediaID)
+		var upErr error
+		uploadedMediaIDs, upErr = a.uploadReferenceImages(ctx, accountID, acc, projectID, resolved.ReferenceAssetIDs, &allSecrets)
+		if upErr != nil {
+			a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, allSecrets...)
+			return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, allSecrets...)
 		}
 	}
 
@@ -165,7 +104,7 @@ func (a *Adapter) submitVideo(
 	})
 	if err != nil {
 		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, allSecrets...)
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, allSecrets...)
 	}
 	if sol.Token != "" {
 		allSecrets = append(allSecrets, sol.Token)

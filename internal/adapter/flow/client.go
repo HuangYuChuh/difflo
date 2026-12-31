@@ -495,7 +495,7 @@ func (c *rpcClient) CreateProject(
 	return projectID, nil
 }
 
-// GenerateImage 调用 ogiZ0b 执行生图，并对缺少内联链接的媒体 UUID 调用 as29s 解析图片地址。
+// GenerateImage 调用 ogiZ0b 执行文生图、图生图或单任务多图生成，并对缺少内联链接的媒体 UUID 调用 as29s 解析图片地址。
 func (c *rpcClient) GenerateImage(
 	ctx context.Context,
 	accountID string,
@@ -504,39 +504,75 @@ func (c *rpcClient) GenerateImage(
 	httpClient *http.Client,
 	projectID string,
 	resolved ResolvedImageRequest,
+	uploadedMediaIDs []string,
 	captcha CaptchaSolution,
 	extraSecrets ...string,
 ) ([]string, bool, error) {
 	secrets := append(slices.Clone(extraSecrets), captcha.Token)
 
-	seed := randomPositiveInt31()
 	sessionID := strings.ToUpper(uuid.NewString())
-	requestUUID := strings.ToUpper(uuid.NewString())
+	clientContext := buildProjectContext(projectID, captcha.Token)
 
-	clientContext := []any{
-		nil, 22, nil, nil, nil, projectID, nil, nil, nil, nil,
-		[]any{captcha.Token, 1},
+	var formattedRefs any
+	if len(uploadedMediaIDs) > 0 {
+		refs := make([]any, 0, len(uploadedMediaIDs))
+		for _, id := range uploadedMediaIDs {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				refs = append(refs, []any{trimmed, nil, nil, nil, 1})
+			}
+		}
+		if len(refs) > 0 {
+			formattedRefs = refs
+		}
 	}
-	reqItem := []any{
-		nil,
-		nil,
-		nil,
-		seed,
-		resolved.AspectRatioEnum,
-		resolved.UpstreamModel,
-		nil,
-		clientContext,
-		[]any{[]any{[]any{resolved.Prompt}}},
-		nil,
-		nil,
-		nil,
-		sessionID,
-		requestUUID,
+
+	var thinkingEnum any
+	if formattedRefs != nil {
+		thinkingEnum = 4
 	}
-	if resolved.NativeResolution == 2 {
-		reqItem = append(reqItem, nil, nil, nil, 2)
+
+	count := max(MinImageCount, resolved.ImageCount)
+	excludedUUIDs := map[string]struct{}{
+		strings.ToLower(strings.TrimSpace(projectID)): {},
+		strings.ToLower(sessionID):                    {},
 	}
-	argument := []any{nil, []any{reqItem}, 1, clientContext, []any{sessionID}}
+	for _, upID := range uploadedMediaIDs {
+		if trimmed := strings.ToLower(strings.TrimSpace(upID)); trimmed != "" {
+			excludedUUIDs[trimmed] = struct{}{}
+		}
+	}
+
+	requests := make([]any, 0, count)
+	for i := 0; i < count; i++ {
+		seed := randomPositiveInt31()
+		requestUUID := strings.ToUpper(uuid.NewString())
+		excludedUUIDs[strings.ToLower(requestUUID)] = struct{}{}
+
+		reqItem := []any{
+			nil,
+			nil,
+			formattedRefs,
+			seed,
+			resolved.AspectRatioEnum,
+			resolved.UpstreamModel,
+			nil,
+			clientContext,
+			[]any{[]any{[]any{resolved.Prompt}}},
+			nil,
+			nil,
+			nil,
+			sessionID,
+			requestUUID,
+		}
+		if resolved.NativeResolution == 2 {
+			reqItem = append(reqItem, thinkingEnum, nil, nil, 2)
+		} else if thinkingEnum != nil {
+			reqItem = append(reqItem, thinkingEnum)
+		}
+		requests = append(requests, reqItem)
+	}
+
+	argument := []any{nil, requests, count, clientContext, []any{sessionID}}
 	sourcePath := "/project/" + projectID
 
 	payload, sent, err := c.CallRPC(ctx, accountID, baseURL, vaultKey, httpClient, rpcGenerateImage, argument, sourcePath, captcha.UserAgent, secrets...)
@@ -544,10 +580,6 @@ func (c *rpcClient) GenerateImage(
 		return nil, sent, err
 	}
 
-	excludedUUIDs := map[string]struct{}{
-		strings.ToLower(projectID):   {},
-		strings.ToLower(requestUUID): {},
-	}
 	pairs := extractGeneratedMediaPairs(payload, excludedUUIDs)
 
 	var urls []string
@@ -572,7 +604,7 @@ func (c *rpcClient) GenerateImage(
 		if resolveErr != nil {
 			return nil, sent, resolveErr
 		}
-		for _, resolvedURL := range collectImageURLs(resolvedPayload) {
+		if resolvedURL := pickResolvedImageURL(resolvedPayload, pair.mediaID, excludedUUIDs); resolvedURL != "" {
 			appendURL(resolvedURL)
 		}
 	}

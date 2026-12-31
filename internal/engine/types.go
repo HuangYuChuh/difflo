@@ -255,6 +255,9 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	if spec.DurationSec < 0 {
 		return domain.JobSpec{}, fmt.Errorf("%w: duration_sec must not be negative", ErrInvalidJobSpec)
 	}
+	if spec.N < 0 {
+		return domain.JobSpec{}, fmt.Errorf("%w: n must not be negative", ErrInvalidJobSpec)
+	}
 
 	cloned := spec
 	cloned.ReferenceIDs = slices.Clone(spec.ReferenceIDs)

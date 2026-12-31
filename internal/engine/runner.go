@@ -69,9 +69,11 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 	}
 
 	failedAccounts := make(map[string]bool, len(candidates))
+	invalidSpecProviders := make(map[string]bool)
 	triedAccountBuckets := make(map[accountBucketKey]bool, len(candidates))
 	triedCount := 0
 	ineligibleCount := 0
+	var invalidSpecErr error
 	var lastErr error
 	var lastCode string
 	failedStage := "preparation"
@@ -81,7 +83,7 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 			e.abortOrCancel(jobCtx, entry, -1, "job canceled during candidate selection")
 			return
 		}
-		if failedAccounts[decision.AccountID] {
+		if failedAccounts[decision.AccountID] || invalidSpecProviders[decision.Provider] {
 			continue
 		}
 		abKey := accountBucketKey{accountID: decision.AccountID, bucketKind: decision.BucketKind}
@@ -99,6 +101,12 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 			}
 			if blacklistAccount {
 				failedAccounts[decision.AccountID] = true
+			}
+			if code == "invalid_parameter" || errors.Is(attemptErr, adapter.ErrInvalidSpec) {
+				invalidSpecProviders[decision.Provider] = true
+				if invalidSpecErr == nil && attemptErr != nil {
+					invalidSpecErr = attemptErr
+				}
 			}
 			if code == "candidate_ineligible" {
 				ineligibleCount++
@@ -121,7 +129,13 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 			return
 		}
 		failedAccounts[decision.AccountID] = true
-		if errors.Is(rejectErr, adapter.ErrCandidateIneligible) {
+		if errors.Is(rejectErr, adapter.ErrInvalidSpec) {
+			invalidSpecProviders[decision.Provider] = true
+			if invalidSpecErr == nil {
+				invalidSpecErr = rejectErr
+			}
+			lastCode = "invalid_parameter"
+		} else if errors.Is(rejectErr, adapter.ErrCandidateIneligible) {
 			ineligibleCount++
 			lastCode = "candidate_ineligible"
 		} else {
@@ -150,6 +164,10 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 		}
 	}
 
+	if invalidSpecErr != nil && failedStage == "preparation" {
+		lastCode = "invalid_parameter"
+		lastErr = invalidSpecErr
+	}
 	if lastCode == "" {
 		lastCode = "all_candidates_failed"
 	}
@@ -218,6 +236,12 @@ func (e *Engine) tryPrepareCandidate(
 		attemptNote := cleanReason
 		if relErr != nil {
 			attemptNote = fmt.Sprintf("%s (slot release error: %s)", cleanReason, sanitizeErrorText(relErr.Error()))
+		}
+
+		if errors.Is(prepErr, adapter.ErrInvalidSpec) {
+			entry.finishAttemptError(attemptIdx, "prepare_invalid", attemptNote, finishTime)
+			_ = e.persistJob(entry)
+			return preparedCandidate{}, true, "invalid_parameter", prepErr, false
 		}
 
 		if errors.Is(prepErr, adapter.ErrCandidateIneligible) {

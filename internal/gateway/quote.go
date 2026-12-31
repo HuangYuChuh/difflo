@@ -144,6 +144,14 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "duration_sec cannot be negative")
 		return domain.JobSpec{}, false
 	}
+	var count int
+	if req.N != nil {
+		if *req.N < 1 {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "n must be at least 1")
+			return domain.JobSpec{}, false
+		}
+		count = *req.N
+	}
 
 	routeMode := req.RouteMode
 	if routeMode == "" {
@@ -163,6 +171,7 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		Kind:           req.Kind,
 		Model:          model,
 		Prompt:         req.Prompt,
+		N:              count,
 		AspectRatio:    strings.TrimSpace(req.AspectRatio),
 		Resolution:     strings.TrimSpace(req.Resolution),
 		DurationSec:    req.DurationSec,
@@ -298,8 +307,8 @@ func explainAccountExclusion(now time.Time, spec domain.JobSpec, acc domain.Acco
 	if capSet.MaxDurationSec > 0 && spec.DurationSec > capSet.MaxDurationSec {
 		return "duration_exceeds_limit", fmt.Sprintf("duration_sec %d exceeds max_duration_sec %d", spec.DurationSec, capSet.MaxDurationSec)
 	}
-	if capSet.MaxReferences > 0 && len(spec.ReferenceIDs) > capSet.MaxReferences {
-		return "too_many_references", fmt.Sprintf("reference_ids count %d exceeds max_references %d", len(spec.ReferenceIDs), capSet.MaxReferences)
+	if maxRefs := capSet.MaxReferencesForKind(spec.Kind); maxRefs > 0 && len(spec.ReferenceIDs) > maxRefs {
+		return "too_many_references", fmt.Sprintf("reference_ids count %d exceeds max_references %d", len(spec.ReferenceIDs), maxRefs)
 	}
 	if acc.Capabilities.SupportsRelax && (!spec.AllowRelax || spec.RouteMode == domain.RouteSmartFast) {
 		for _, b := range acc.Buckets {

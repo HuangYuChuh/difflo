@@ -75,14 +75,31 @@ type HealthSnapshot struct {
 
 // CapabilitySet 描述适配器对媒体参数的支持边界。
 type CapabilitySet struct {
-	QueryOnly      bool        `json:"query_only,omitempty"`
-	MediaKinds     []MediaKind `json:"media_kinds"`
-	Models         []string    `json:"models"`
-	AspectRatios   []string    `json:"aspect_ratios,omitempty"`
-	Resolutions    []string    `json:"resolutions,omitempty"`
-	MaxDurationSec int         `json:"max_duration_sec,omitempty"`
-	MaxReferences  int         `json:"max_references"`
-	SupportsRelax  bool        `json:"supports_relax"`
+	QueryOnly          bool        `json:"query_only,omitempty"`
+	MediaKinds         []MediaKind `json:"media_kinds"`
+	Models             []string    `json:"models"`
+	AspectRatios       []string    `json:"aspect_ratios,omitempty"`
+	Resolutions        []string    `json:"resolutions,omitempty"`
+	MaxDurationSec     int         `json:"max_duration_sec,omitempty"`
+	MaxReferences      int         `json:"max_references"`
+	MaxImageReferences int         `json:"max_image_references,omitempty"`
+	MaxVideoReferences int         `json:"max_video_references,omitempty"`
+	SupportsRelax      bool        `json:"supports_relax"`
+}
+
+// MaxReferencesForKind 返回指定媒体类型的最大参考素材数量上限（0 表示不限制）。
+func (c CapabilitySet) MaxReferencesForKind(kind MediaKind) int {
+	switch kind {
+	case MediaImage:
+		if c.MaxImageReferences > 0 {
+			return c.MaxImageReferences
+		}
+	case MediaVideo:
+		if c.MaxVideoReferences > 0 {
+			return c.MaxVideoReferences
+		}
+	}
+	return c.MaxReferences
 }
 
 // AccountState 描述路由决策所需的单个账号快照。
@@ -116,6 +133,7 @@ type JobSpec struct {
 	Kind           MediaKind         `json:"kind"`
 	Model          string            `json:"model"`
 	Prompt         string            `json:"prompt"`
+	N              int               `json:"n,omitempty"`
 	AspectRatio    string            `json:"aspect_ratio,omitempty"`
 	Resolution     string            `json:"resolution,omitempty"`
 	DurationSec    int               `json:"duration_sec,omitempty"`

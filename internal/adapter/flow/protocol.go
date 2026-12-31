@@ -434,26 +434,46 @@ type mediaPair struct {
 
 func extractGeneratedMediaPairs(payload any, excludedUUIDs map[string]struct{}) []mediaPair {
 	var pairs []mediaPair
+	indexByID := make(map[string]int)
+	addPair := func(p mediaPair) {
+		if p.mediaID == "" && p.imageURL == "" {
+			return
+		}
+		if p.mediaID != "" {
+			key := strings.ToLower(p.mediaID)
+			if existingIdx, exists := indexByID[key]; exists {
+				if pairs[existingIdx].imageURL == "" && p.imageURL != "" {
+					pairs[existingIdx].imageURL = p.imageURL
+				}
+				return
+			}
+			indexByID[key] = len(pairs)
+		}
+		pairs = append(pairs, p)
+	}
+
+	pairFromItem := func(item any) mediaPair {
+		var mediaID string
+		if arr, ok := item.([]any); ok && len(arr) > 0 {
+			mediaID = findFirstUUID(arr[0], excludedUUIDs)
+		}
+		if mediaID == "" {
+			mediaID = findFirstUUID(item, excludedUUIDs)
+		}
+		return mediaPair{
+			mediaID:  mediaID,
+			imageURL: findFirstGeneratedImageURL(item, excludedUUIDs),
+		}
+	}
+
 	if top, ok := payload.([]any); ok && len(top) > 0 {
 		if first, ok := top[0].([]any); ok && len(first) > 0 {
-			if containsCompositeItem(first) {
+			if isMediaRecordList(first) {
 				for _, item := range first {
-					pair := mediaPair{
-						mediaID:  findFirstUUID(item, excludedUUIDs),
-						imageURL: findFirstImageURL(item),
-					}
-					if pair.mediaID != "" || pair.imageURL != "" {
-						pairs = append(pairs, pair)
-					}
+					addPair(pairFromItem(item))
 				}
 			} else {
-				pair := mediaPair{
-					mediaID:  findFirstUUID(first, excludedUUIDs),
-					imageURL: findFirstImageURL(first),
-				}
-				if pair.mediaID != "" || pair.imageURL != "" {
-					pairs = append(pairs, pair)
-				}
+				addPair(pairFromItem(first))
 			}
 		}
 	}
@@ -461,7 +481,7 @@ func extractGeneratedMediaPairs(payload any, excludedUUIDs map[string]struct{}) 
 		return pairs
 	}
 
-	if urls := collectImageURLs(payload); len(urls) > 0 {
+	if urls := collectGeneratedImageURLs(payload, excludedUUIDs); len(urls) > 0 {
 		for _, u := range urls {
 			pairs = append(pairs, mediaPair{imageURL: u})
 		}
@@ -473,7 +493,10 @@ func extractGeneratedMediaPairs(payload any, excludedUUIDs map[string]struct{}) 
 	return nil
 }
 
-func containsCompositeItem(items []any) bool {
+func isMediaRecordList(items []any) bool {
+	if len(items) == 0 || isUUIDString(items[0]) {
+		return false
+	}
 	for _, item := range items {
 		switch item.(type) {
 		case []any, map[string]any:
@@ -508,15 +531,34 @@ func findFirstUUID(v any, excluded map[string]struct{}) string {
 	return ""
 }
 
-func findFirstImageURL(v any) string {
-	urls := collectImageURLs(v)
+func findFirstGeneratedImageURL(v any, excluded map[string]struct{}) string {
+	urls := collectGeneratedImageURLs(v, excluded)
 	if len(urls) == 0 {
 		return ""
 	}
 	return urls[0]
 }
 
+func pickResolvedImageURL(v any, mediaID string, excluded map[string]struct{}) string {
+	urls := collectGeneratedImageURLs(v, excluded)
+	if len(urls) == 0 {
+		return ""
+	}
+	if cleanID := strings.ToLower(strings.TrimSpace(mediaID)); cleanID != "" {
+		for _, u := range urls {
+			if strings.Contains(strings.ToLower(u), cleanID) {
+				return u
+			}
+		}
+	}
+	return urls[0]
+}
+
 func collectImageURLs(v any) []string {
+	return collectGeneratedImageURLs(v, nil)
+}
+
+func collectGeneratedImageURLs(v any, excluded map[string]struct{}) []string {
 	var out []string
 	seen := make(map[string]struct{})
 	var walk func(any)
@@ -524,7 +566,7 @@ func collectImageURLs(v any) []string {
 		switch val := node.(type) {
 		case string:
 			trimmed := strings.TrimSpace(val)
-			if isFlowImageURL(trimmed) {
+			if isFlowImageURL(trimmed) && !isExcludedImageURL(trimmed, excluded) {
 				if _, exists := seen[trimmed]; !exists {
 					seen[trimmed] = struct{}{}
 					out = append(out, trimmed)
@@ -542,6 +584,17 @@ func collectImageURLs(v any) []string {
 	}
 	walk(v)
 	return out
+}
+
+func isExcludedImageURL(raw string, excluded map[string]struct{}) bool {
+	if len(excluded) == 0 {
+		return false
+	}
+	if m := imageURLUUIDPattern.FindStringSubmatch(raw); len(m) == 2 {
+		_, skip := excluded[strings.ToLower(m[1])]
+		return skip
+	}
+	return false
 }
 
 func isFlowImageURL(raw string) bool {

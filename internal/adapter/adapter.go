@@ -17,6 +17,8 @@ var (
 	ErrQuotaUnsupported = errors.New("provider does not expose live quota endpoint")
 	// ErrCandidateIneligible 表示当前账号不满足模型灰度权限或最低实时门槛，引擎应零惩罚跳过该候选切换下一账号。
 	ErrCandidateIneligible = errors.New("candidate account is ineligible for job")
+	// ErrInvalidSpec 表示任务规格参数或参考素材在准备阶段校验不通过（零扣费、零健康惩罚）。
+	ErrInvalidSpec = errors.New("invalid job parameters or reference media")
 	// ErrSubmitRejectedBeforeCommit 表示上游在 Submit 期同步明确拒绝且未建单未扣费，允许释放槽位并安全换号故障转移。
 	ErrSubmitRejectedBeforeCommit = errors.New("upstream rejected submit before commit without deduction")
 )

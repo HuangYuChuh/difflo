@@ -147,6 +147,7 @@ type createJobRequest struct {
 	Kind           domain.MediaKind  `json:"kind"`
 	Model          string            `json:"model"`
 	Prompt         string            `json:"prompt"`
+	N              *int              `json:"n,omitempty"`
 	AspectRatio    string            `json:"aspect_ratio,omitempty"`
 	Resolution     string            `json:"resolution,omitempty"`
 	DurationSec    int               `json:"duration_sec,omitempty"`

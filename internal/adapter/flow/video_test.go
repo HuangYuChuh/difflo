@@ -94,8 +94,8 @@ func TestVideoAdapterCapabilitiesAndDefaultHTTPClientTimeout(t *testing.T) {
 	if caps.MaxDurationSec != 15 {
 		t.Fatalf("expected MaxDurationSec=15, got %d", caps.MaxDurationSec)
 	}
-	if caps.MaxReferences != 3 {
-		t.Fatalf("expected MaxReferences=3, got %d", caps.MaxReferences)
+	if caps.MaxReferences != MaxImageReferences {
+		t.Fatalf("expected MaxReferences=%d, got %d", MaxImageReferences, caps.MaxReferences)
 	}
 
 	acc, err := adp.account("flow-1")

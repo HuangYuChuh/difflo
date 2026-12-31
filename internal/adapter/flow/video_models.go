@@ -316,6 +316,9 @@ func ResolveVideoModel(spec domain.JobSpec, refMimes []string) (ResolvedVideoReq
 	if prompt == "" {
 		return ResolvedVideoRequest{}, fmt.Errorf("%w: prompt must not be empty", ErrInvalidParameter)
 	}
+	if err := validateVideoOutputCount(spec); err != nil {
+		return ResolvedVideoRequest{}, err
+	}
 	if len(refMimes) != len(spec.ReferenceIDs) {
 		return ResolvedVideoRequest{}, fmt.Errorf("%w: reference metadata count mismatch", ErrInvalidParameter)
 	}
@@ -465,6 +468,23 @@ func parsePositiveDuration(raw string) (int, error) {
 		return 0, fmt.Errorf("%w: invalid duration %q", ErrInvalidParameter, raw)
 	}
 	return n, nil
+}
+
+func validateVideoOutputCount(spec domain.JobSpec) error {
+	if spec.N < 0 || spec.N > 1 {
+		return fmt.Errorf("%w: video generation supports n=1 only, got %d", ErrInvalidParameter, spec.N)
+	}
+	if rawN, exists := spec.Extra["n"]; exists {
+		trimmed := strings.TrimSpace(rawN)
+		parsed, err := strconv.Atoi(trimmed)
+		if trimmed == "" || err != nil || parsed != 1 {
+			return fmt.Errorf("%w: video generation does not support extra.n=%q", ErrInvalidParameter, rawN)
+		}
+	}
+	if rawIC, exists := spec.Extra["image_count"]; exists {
+		return fmt.Errorf("%w: video generation does not support extra.image_count=%q", ErrInvalidParameter, rawIC)
+	}
+	return nil
 }
 
 func isSupportedImageMime(mime string) bool {

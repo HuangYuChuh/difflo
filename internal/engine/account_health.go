@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
@@ -31,6 +32,38 @@ func (e *Engine) acquireAccountSlot(
 }
 
 func (e *Engine) diagnoseNoEligibleAccount(spec domain.JobSpec, accounts []domain.AccountState) (code, msg string) {
+	if len(spec.ReferenceIDs) > 0 {
+		matchingAccounts := 0
+		exceededAccounts := 0
+		maxSupported := 0
+		for _, acc := range accounts {
+			if !acc.Enabled || acc.Capabilities.QueryOnly {
+				continue
+			}
+			if len(acc.Capabilities.MediaKinds) > 0 && !slices.Contains(acc.Capabilities.MediaKinds, spec.Kind) {
+				continue
+			}
+			if spec.Model != "" && !strings.EqualFold(spec.Model, "auto") &&
+				len(acc.Capabilities.Models) > 0 && !slices.Contains(acc.Capabilities.Models, spec.Model) {
+				continue
+			}
+			matchingAccounts++
+			maxRefs := acc.Capabilities.MaxReferencesForKind(spec.Kind)
+			if maxRefs > 0 && len(spec.ReferenceIDs) > maxRefs {
+				exceededAccounts++
+				if maxRefs > maxSupported {
+					maxSupported = maxRefs
+				}
+			}
+		}
+		if matchingAccounts > 0 && matchingAccounts == exceededAccounts {
+			return "invalid_parameter", fmt.Sprintf(
+				"reference_ids count %d exceeds maximum supported references (%d) for %s model %q",
+				len(spec.ReferenceIDs), maxSupported, spec.Kind, spec.Model,
+			)
+		}
+	}
+
 	reqTier, tierReason := domain.RequiredFlowTier(spec)
 	if reqTier != domain.FlowTierUnknown {
 		flowTotal := 0

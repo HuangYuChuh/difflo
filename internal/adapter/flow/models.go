@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -13,10 +14,14 @@ const (
 	UpstreamImageModelBeluga = "BELUGA"
 	DefaultImageModel        = "gemini-3.1-flash-image"
 	DefaultAspectRatio       = "16:9"
+
+	MinImageCount      = 1
+	MaxImageCount      = 4
+	MaxImageReferences = 14
 )
 
 var (
-	// ErrInvalidParameter 表示请求中的模型、分辨率、画幅比例或提示词不受支持。
+	// ErrInvalidParameter 表示请求中的模型、分辨率、画幅比例、张数、参考素材或提示词不受支持。
 	ErrInvalidParameter = errors.New("flow: invalid parameter")
 )
 
@@ -30,13 +35,15 @@ type ImageModelSpec struct {
 
 // ResolvedImageRequest 保存通过校验并标准化后的 Flow 图片生成参数。
 type ResolvedImageRequest struct {
-	Model            string
-	UpstreamModel    string
-	Prompt           string
-	AspectRatio      string
-	AspectRatioEnum  int
-	Resolution       string
-	NativeResolution int
+	Model             string
+	UpstreamModel     string
+	Prompt            string
+	ImageCount        int
+	AspectRatio       string
+	AspectRatioEnum   int
+	Resolution        string
+	NativeResolution  int
+	ReferenceAssetIDs []string
 }
 
 type aspectRatioEntry struct {
@@ -122,8 +129,13 @@ func SupportedAspectRatios() []string {
 	return out
 }
 
-// ResolveImageModel 校验 JobSpec 并解析为 Flow 前端生图 RPC 所需的枚举与模型参数。
+// ResolveImageModel 校验无参考图的 JobSpec 并解析为 Flow 前端生图 RPC 参数。
 func ResolveImageModel(spec domain.JobSpec) (ResolvedImageRequest, error) {
+	return ResolveImageModelWithRefs(spec, nil)
+}
+
+// ResolveImageModelWithRefs 校验 JobSpec 与经 staging.AssetStore 验证后的参考图 MIME 类型及输出张数。
+func ResolveImageModelWithRefs(spec domain.JobSpec, refMimes []string) (ResolvedImageRequest, error) {
 	if spec.Kind != domain.MediaImage {
 		return ResolvedImageRequest{}, fmt.Errorf("%w: unsupported media kind %q", ErrInvalidParameter, spec.Kind)
 	}
@@ -131,8 +143,37 @@ func ResolveImageModel(spec domain.JobSpec) (ResolvedImageRequest, error) {
 	if prompt == "" {
 		return ResolvedImageRequest{}, fmt.Errorf("%w: prompt must not be empty", ErrInvalidParameter)
 	}
+	if len(refMimes) != len(spec.ReferenceIDs) {
+		return ResolvedImageRequest{}, fmt.Errorf("%w: reference metadata count mismatch", ErrInvalidParameter)
+	}
+	if len(spec.ReferenceIDs) > MaxImageReferences {
+		return ResolvedImageRequest{}, fmt.Errorf(
+			"%w: image generation supports at most %d reference images, got %d",
+			ErrInvalidParameter, MaxImageReferences, len(spec.ReferenceIDs),
+		)
+	}
+
+	var cleanRefs []string
 	if len(spec.ReferenceIDs) > 0 {
-		return ResolvedImageRequest{}, fmt.Errorf("%w: reference images are not supported", ErrInvalidParameter)
+		cleanRefs = make([]string, len(spec.ReferenceIDs))
+		for idx, rawID := range spec.ReferenceIDs {
+			trimmed := strings.TrimSpace(rawID)
+			if trimmed == "" {
+				return ResolvedImageRequest{}, fmt.Errorf("%w: reference_ids[%d] must not be empty", ErrInvalidParameter, idx)
+			}
+			if !isSupportedImageMime(refMimes[idx]) {
+				return ResolvedImageRequest{}, fmt.Errorf(
+					"%w: image reference_ids[%d] must be an image (got %q)",
+					ErrInvalidParameter, idx, refMimes[idx],
+				)
+			}
+			cleanRefs[idx] = trimmed
+		}
+	}
+
+	imageCount, err := resolveImageCount(spec)
+	if err != nil {
+		return ResolvedImageRequest{}, err
 	}
 
 	modelName := strings.ToLower(strings.TrimSpace(spec.Model))
@@ -165,14 +206,59 @@ func ResolveImageModel(spec domain.JobSpec) (ResolvedImageRequest, error) {
 	}
 
 	return ResolvedImageRequest{
-		Model:            modelSpec.Name,
-		UpstreamModel:    modelSpec.UpstreamModel,
-		Prompt:           prompt,
-		AspectRatio:      aspectRatio,
-		AspectRatioEnum:  aspectEnum,
-		Resolution:       resolution,
-		NativeResolution: nativeRes,
+		Model:             modelSpec.Name,
+		UpstreamModel:     modelSpec.UpstreamModel,
+		Prompt:            prompt,
+		ImageCount:        imageCount,
+		AspectRatio:       aspectRatio,
+		AspectRatioEnum:   aspectEnum,
+		Resolution:        resolution,
+		NativeResolution:  nativeRes,
+		ReferenceAssetIDs: cleanRefs,
 	}, nil
+}
+
+func resolveImageCount(spec domain.JobSpec) (int, error) {
+	if spec.N < 0 {
+		return 0, fmt.Errorf("%w: n must be between %d and %d, got %d", ErrInvalidParameter, MinImageCount, MaxImageCount, spec.N)
+	}
+
+	hasCount := spec.N > 0
+	count := spec.N
+
+	if rawN, exists := spec.Extra["n"]; exists {
+		trimmed := strings.TrimSpace(rawN)
+		parsed, err := strconv.Atoi(trimmed)
+		if trimmed == "" || err != nil {
+			return 0, fmt.Errorf("%w: invalid extra.n %q", ErrInvalidParameter, rawN)
+		}
+		if hasCount && parsed != count {
+			return 0, fmt.Errorf("%w: conflicting n=%d and extra.n=%d", ErrInvalidParameter, count, parsed)
+		}
+		hasCount = true
+		count = parsed
+	}
+
+	if rawIC, exists := spec.Extra["image_count"]; exists {
+		trimmed := strings.TrimSpace(rawIC)
+		parsed, err := strconv.Atoi(trimmed)
+		if trimmed == "" || err != nil {
+			return 0, fmt.Errorf("%w: invalid extra.image_count %q", ErrInvalidParameter, rawIC)
+		}
+		if hasCount && parsed != count {
+			return 0, fmt.Errorf("%w: conflicting image count (%d vs extra.image_count=%d)", ErrInvalidParameter, count, parsed)
+		}
+		hasCount = true
+		count = parsed
+	}
+
+	if !hasCount {
+		count = MinImageCount
+	}
+	if count < MinImageCount || count > MaxImageCount {
+		return 0, fmt.Errorf("%w: image count must be between %d and %d, got %d", ErrInvalidParameter, MinImageCount, MaxImageCount, count)
+	}
+	return count, nil
 }
 
 // SupportedResolutions 返回 Flow 图片生成支持的分辨率集合。

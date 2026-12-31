@@ -123,7 +123,7 @@ func supportsSpec(cap domain.CapabilitySet, spec domain.JobSpec) bool {
 	if cap.MaxDurationSec > 0 && spec.DurationSec > cap.MaxDurationSec {
 		return false
 	}
-	if cap.MaxReferences > 0 && len(spec.ReferenceIDs) > cap.MaxReferences {
+	if maxRefs := cap.MaxReferencesForKind(spec.Kind); maxRefs > 0 && len(spec.ReferenceIDs) > maxRefs {
 		return false
 	}
 	return true
