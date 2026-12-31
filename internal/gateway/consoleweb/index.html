@@ -6,6 +6,8 @@
   <title>Difflo Console · Flow Accounts</title>
   <link rel="stylesheet" href="/console/assets/styles.css">
   <script src="/console/assets/app.js" defer></script>
+  <script src="/console/assets/testpage.js" defer></script>
+  <script src="/console/assets/logs.js" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -22,11 +24,11 @@
         <button type="button" class="nav-tab is-active" data-nav="accounts" aria-current="page">
           Flow Accounts
         </button>
-        <button type="button" class="nav-tab is-reserved" data-nav="playground" disabled aria-disabled="true" title="Reserved slot for test generation">
-          Test Generation <span class="nav-badge">Soon</span>
+        <button type="button" class="nav-tab" data-nav="playground">
+          Test Generation
         </button>
-        <button type="button" class="nav-tab is-reserved" data-nav="logs" disabled aria-disabled="true" title="Reserved slot for request logs">
-          Request Logs <span class="nav-badge">Soon</span>
+        <button type="button" class="nav-tab" data-nav="logs">
+          Request Logs
         </button>
       </nav>
 
@@ -102,6 +104,129 @@
             <tbody id="accountsTbody">
               <tr>
                 <td colspan="7" class="empty-cell">Loading Flow accounts...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <main class="content" id="section-playground" data-section="playground" hidden>
+      <section class="panel">
+        <div class="toolbar">
+          <div>
+            <h1 class="panel-title">Test Generation</h1>
+            <p class="panel-desc">Run pinned-account image or video generation. Results are saved to Difflo's asset store.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="testRefreshAccountsBtn" class="btn btn-ghost">Refresh Accounts</button>
+          </div>
+        </div>
+
+        <div id="testNotice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <form id="testGenForm" class="form-grid" autocomplete="off">
+          <div class="field">
+            <label for="testAccountSelect">Flow Account</label>
+            <select id="testAccountSelect" required></select>
+          </div>
+          <div class="field">
+            <label for="testKindSelect">Media Kind</label>
+            <select id="testKindSelect">
+              <option value="image">Image</option>
+              <option value="video">Video</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="testModelSelect">Model</label>
+            <select id="testModelSelect" required></select>
+          </div>
+          <div class="field">
+            <label for="testAspectSelect">Aspect Ratio</label>
+            <select id="testAspectSelect"></select>
+          </div>
+          <div class="field">
+            <label for="testResolutionSelect">Resolution</label>
+            <select id="testResolutionSelect"></select>
+          </div>
+          <div class="field" id="testDurationField" hidden>
+            <label for="testDurationSelect">Duration (sec)</label>
+            <select id="testDurationSelect"></select>
+          </div>
+          <div class="field field-full">
+            <label for="testPromptInput">Prompt</label>
+            <textarea id="testPromptInput" rows="3" placeholder="Describe the image or video to generate..." required></textarea>
+          </div>
+          <div class="field field-full">
+            <div>
+              <button type="submit" id="testSubmitBtn" class="btn btn-primary">Generate Test Output</button>
+            </div>
+          </div>
+        </form>
+
+        <section id="testStatusCard" class="test-status-card" hidden>
+          <div class="toolbar">
+            <div>
+              <span id="testStatusBadge" class="pill pill-disabled">queued</span>
+              <span id="testStatusMeta" class="cell-sub"></span>
+            </div>
+          </div>
+          <div id="testStatusMsg" class="cell-sub"></div>
+          <div class="progress-track">
+            <div id="testProgressBar" class="progress-bar" style="width: 0%"></div>
+          </div>
+          <div id="testPreviewArea" class="preview-grid"></div>
+        </section>
+
+        <section class="recent-jobs-section">
+          <h2 class="section-subtitle">Recent Test Jobs</h2>
+          <div id="testJobsList" class="recent-jobs-list"></div>
+        </section>
+      </section>
+    </main>
+
+    <main class="content" id="section-logs" data-section="logs" hidden>
+      <section class="panel">
+        <div class="toolbar">
+          <div>
+            <h1 class="panel-title">Flow Request Logs</h1>
+            <p class="panel-desc" id="logsSummaryLabel">Showing latest requests (rolling cap: 1000).</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="logsRefreshBtn" class="btn btn-ghost">Refresh</button>
+          </div>
+        </div>
+
+        <form id="logsFilterForm" class="filter-bar" autocomplete="off">
+          <input id="logsAccountFilter" type="text" placeholder="Filter by account ID or email" spellcheck="false">
+          <input id="logsModelFilter" type="text" placeholder="Filter by model" spellcheck="false">
+          <select id="logsStatusFilter">
+            <option value="">All statuses</option>
+            <option value="succeeded">succeeded</option>
+            <option value="failed">failed</option>
+            <option value="uncertain">uncertain</option>
+          </select>
+          <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+          <button type="button" id="logsClearFilterBtn" class="btn btn-ghost btn-sm">Clear</button>
+        </form>
+
+        <div id="logsNotice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <div class="table-wrap">
+          <table class="accounts-table" id="logsTable">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Model</th>
+                <th>Account</th>
+                <th>Status</th>
+                <th>Duration</th>
+                <th>Error</th>
+              </tr>
+            </thead>
+            <tbody id="logsTbody">
+              <tr>
+                <td colspan="6" class="empty-cell">Select Request Logs to load entries.</td>
               </tr>
             </tbody>
           </table>

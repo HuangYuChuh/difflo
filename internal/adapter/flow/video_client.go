@@ -54,17 +54,21 @@ func (a *Adapter) submitVideo(
 	resolved ResolvedVideoRequest,
 	idemKey string,
 ) (adapter.UpstreamReceipt, error) {
+	startedAt := time.Now()
 	if receipt, handled, err := a.checkExistingJournal(ctx, accountID, idemKey); handled {
 		return receipt, err
 	}
 
 	projectID, err := a.ensureProject(ctx, accountID, acc)
 	if err != nil {
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, acc.secrets...)
 		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
 	}
 
 	if a.captcha == nil {
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: captcha solver is not configured", adapter.ErrSubmitRejectedBeforeCommit, ErrCaptchaFailed)
+		capErr := fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", capErr, acc.secrets...)
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, capErr)
 	}
 
 	allSecrets := slices.Clone(acc.secrets)
@@ -97,6 +101,7 @@ func (a *Adapter) submitVideo(
 			)
 			uploadCancel()
 			if upErr != nil {
+				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, allSecrets...)
 				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, upErr)
 			}
 			sourceVideoMediaID = uploadedVidID
@@ -126,6 +131,7 @@ func (a *Adapter) submitVideo(
 				HTTPClient: acc.captchaClient,
 			})
 			if capErr != nil {
+				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", capErr, allSecrets...)
 				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, capErr)
 			}
 			if upSol.Token != "" {
@@ -143,6 +149,7 @@ func (a *Adapter) submitVideo(
 				allSecrets...,
 			)
 			if upErr != nil {
+				a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, allSecrets...)
 				return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, upErr)
 			}
 			uploadedByAsset[assetID] = mediaID
@@ -157,6 +164,7 @@ func (a *Adapter) submitVideo(
 		HTTPClient: acc.captchaClient,
 	})
 	if err != nil {
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, allSecrets...)
 		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
 	}
 	if sol.Token != "" {
@@ -193,8 +201,10 @@ func (a *Adapter) submitVideo(
 
 	if genErr == nil && len(mediaURLs) > 0 {
 		if err := a.journal.MarkCompleted(ctx, idemKey, jobID, mediaURLs); err != nil {
+			a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, allSecrets...)
 			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed video result: %w", err)
 		}
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "succeeded", nil)
 		return adapter.UpstreamReceipt{
 			Provider:      ProviderName,
 			AccountID:     accountID,
@@ -210,11 +220,13 @@ func (a *Adapter) submitVideo(
 		errCode := errorCodeFor(genErr)
 		errText := redactSecrets(genErr.Error(), allSecrets...)
 		_ = a.journal.MarkFailed(ctx, idemKey, jobID, errCode, errText)
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", errors.New(errText), allSecrets...)
 		return adapter.UpstreamReceipt{}, genErr
 	}
 
 	redactedErr := redactSecrets(genErr.Error(), allSecrets...)
 	_ = a.journal.MarkUncertain(ctx, idemKey, jobID, redactedErr)
+	a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "uncertain", errors.New(redactedErr), allSecrets...)
 	return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, redactedErr)
 }
 

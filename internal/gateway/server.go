@@ -67,6 +67,8 @@ type Server struct {
 	assets           AssetStore
 	quotes           QuoteService
 	flowConsole      FlowConsoleService
+	flowTestPage     FlowTestPageService
+	flowLogs         FlowRequestLogService
 	mcpHandler       http.Handler
 	syncImageTimeout time.Duration
 	sseHeartbeat     time.Duration

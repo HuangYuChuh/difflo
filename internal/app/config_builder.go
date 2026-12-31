@@ -148,6 +148,22 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		apiToken = config.ResolveAPIToken(cfg)
 	}
 
+	flowLogStore, err := newFlowRequestLogStore(ctx, dbPath)
+	if err != nil {
+		var closeErrs []error
+		if klingAdapter != nil {
+			closeErrs = append(closeErrs, klingAdapter.Close())
+		}
+		if dynFlow != nil {
+			closeErrs = append(closeErrs, dynFlow.Close())
+		}
+		if len(closeErrs) > 0 {
+			return nil, errors.Join(append([]error{fmt.Errorf("init flow request logs: %w", err)}, closeErrs...)...)
+		}
+		return nil, fmt.Errorf("init flow request logs: %w", err)
+	}
+	flowTestPage := newFlowTestPageService(flowConsole, flowLogStore)
+
 	rt, err := buildRuntime(ctx, Config{
 		InspectOnly:              opts.InspectOnly,
 		Addr:                     addr,
@@ -163,21 +179,23 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		FlowSessions:             flowSessions,
 		FlowCookieRotateInterval: flowRotateInterval,
 		FlowConsole:              flowConsole,
+		FlowTestPage:             flowTestPage,
+		FlowRequestLogs:          flowLogStore,
 		Adapters:                 adapters,
 	}, false)
 	if err != nil {
 		var closeErrs []error
+		closeErrs = append(closeErrs, flowTestPage.Close(), flowLogStore.Close())
 		if klingAdapter != nil {
 			closeErrs = append(closeErrs, klingAdapter.Close())
 		}
 		if dynFlow != nil {
 			closeErrs = append(closeErrs, dynFlow.Close())
 		}
-		if len(closeErrs) > 0 {
-			return nil, errors.Join(append([]error{err}, closeErrs...)...)
-		}
-		return nil, err
+		return nil, errors.Join(append([]error{err}, closeErrs...)...)
 	}
+	rt.flowTestPageCloser = flowTestPage
+	rt.flowLogsCloser = flowLogStore
 	if klingAdapter != nil {
 		rt.klingCloser = klingAdapter
 	}

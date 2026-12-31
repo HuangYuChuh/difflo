@@ -581,6 +581,55 @@
     }
   }
 
+  const sectionListeners = [];
+
+  function switchSection(sectionId) {
+    for (const sec of document.querySelectorAll("[data-section]")) {
+      sec.hidden = sec.getAttribute("data-section") !== sectionId;
+    }
+    for (const tab of document.querySelectorAll("[data-nav]")) {
+      const active = tab.getAttribute("data-nav") === sectionId;
+      tab.classList.toggle("is-active", active);
+      if (active) {
+        tab.setAttribute("aria-current", "page");
+      } else {
+        tab.removeAttribute("aria-current");
+      }
+    }
+    for (const fn of sectionListeners) {
+      fn(sectionId);
+    }
+  }
+
+  for (const tab of document.querySelectorAll("[data-nav]")) {
+    tab.addEventListener("click", () => {
+      if (tab.disabled) {
+        return;
+      }
+      const target = tab.getAttribute("data-nav");
+      if (target) {
+        switchSection(target);
+      }
+    });
+  }
+
+  window.DiffloConsole = {
+    apiFetch,
+    apiJSON,
+    getStoredToken,
+    makePill,
+    showNotice,
+    switchSection,
+    onSectionChange(fn) {
+      if (typeof fn === "function") {
+        sectionListeners.push(fn);
+      }
+    },
+    getAccounts() {
+      return state.accounts.slice();
+    },
+  };
+
   bindEvents();
   loadMeta();
   loadAccounts();
