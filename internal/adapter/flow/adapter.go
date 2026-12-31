@@ -39,6 +39,7 @@ type Config struct {
 	BaseURL            string
 	BypassProxy        *bool
 	Vault              vault.Vault
+	Sessions           *SessionManager
 	JournalPath        string
 	Accounts           map[string]AccountConfig
 	Captcha            CaptchaSolver
@@ -59,6 +60,7 @@ type accountRuntime struct {
 // Adapter 实现基于 Google Flow web_session 的图片生成官方通道适配器。
 type Adapter struct {
 	vault              vault.Vault
+	sessions           *SessionManager
 	journal            *Journal
 	client             *rpcClient
 	captcha            CaptchaSolver
@@ -170,8 +172,9 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 
 	return &Adapter{
 		vault:              cfg.Vault,
+		sessions:           cfg.Sessions,
 		journal:            journal,
-		client:             newRPCClient(cfg.Vault, clock),
+		client:             newRPCClient(cfg.Vault, cfg.Sessions, clock),
 		captcha:            captchaSolver,
 		accounts:           accounts,
 		imageSubmitTimeout: imageTimeout,
@@ -223,16 +226,28 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 	if err != nil {
 		return adapter.PreparedPayload{}, err
 	}
-	if a.vault == nil {
-		return adapter.PreparedPayload{}, ErrSessionMissing
-	}
-	sess, err := LoadSession(a.vault, accountID, acc.cfg.VaultKey)
-	if err != nil {
-		return adapter.PreparedPayload{}, fmt.Errorf("%w: %s", ErrSessionMissing, redactSecrets(err.Error(), acc.secrets...))
-	}
-	secrets := appendCookieSecrets(slices.Clone(acc.secrets), sess.Cookies)
-	if err := ValidateRequiredCookies(sess.Cookies, a.clock().UTC()); err != nil {
-		return adapter.PreparedPayload{}, fmt.Errorf("%w: %s", ErrUnauthorized, redactSecrets(err.Error(), secrets...))
+	if a.sessions != nil {
+		if _, _, err := a.sessions.CookieHeaderForAccount(ctx, accountID, flowValidationURL); err != nil {
+			if errors.Is(err, vault.ErrSecretNotFound) {
+				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w", ErrSessionMissing, err)
+			}
+			if errors.Is(err, ErrSessionExpired) {
+				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w", ErrUnauthorized, err)
+			}
+			return adapter.PreparedPayload{}, err
+		}
+	} else {
+		if a.vault == nil {
+			return adapter.PreparedPayload{}, ErrSessionMissing
+		}
+		sess, err := LoadSession(a.vault, accountID, acc.cfg.VaultKey)
+		if err != nil {
+			return adapter.PreparedPayload{}, fmt.Errorf("%w: %s", ErrSessionMissing, redactSecrets(err.Error(), acc.secrets...))
+		}
+		secrets := appendCookieSecrets(slices.Clone(acc.secrets), sess.Cookies)
+		if err := ValidateRequiredCookies(sess.Cookies, a.clock().UTC()); err != nil {
+			return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: %s", ErrUnauthorized, ErrSessionExpired, redactSecrets(err.Error(), secrets...))
+		}
 	}
 	if a.captcha == nil {
 		return adapter.PreparedPayload{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)

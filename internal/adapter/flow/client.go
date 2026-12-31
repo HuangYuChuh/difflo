@@ -61,19 +61,21 @@ type bootstrapMeta struct {
 }
 
 type rpcClient struct {
-	vault vault.Vault
-	clock func() time.Time
+	vault    vault.Vault
+	sessions *SessionManager
+	clock    func() time.Time
 
 	mu        sync.Mutex
 	bootstrap map[bootstrapKey]bootstrapMeta
 }
 
-func newRPCClient(v vault.Vault, clock func() time.Time) *rpcClient {
+func newRPCClient(v vault.Vault, sessions *SessionManager, clock func() time.Time) *rpcClient {
 	if clock == nil {
 		clock = time.Now
 	}
 	return &rpcClient{
 		vault:     v,
+		sessions:  sessions,
 		clock:     clock,
 		bootstrap: make(map[bootstrapKey]bootstrapMeta),
 	}
@@ -124,7 +126,8 @@ func (c *rpcClient) fetchBootstrap(
 		return meta, nil
 	}
 
-	sess, cookies, secrets, err := c.loadAccountSession(accountID, vaultKey, extraSecrets)
+	normPath := normalizeSourcePath(sourcePath)
+	initialCookieHeader, sess, cookies, secrets, err := c.loadAccountSession(ctx, accountID, vaultKey, "https://"+flowCookieHost+normPath, extraSecrets)
 	if err != nil {
 		return bootstrapMeta{}, err
 	}
@@ -132,7 +135,7 @@ func (c *rpcClient) fetchBootstrap(
 	client := noRedirectClient(httpClient)
 	basePath := strings.TrimRight(baseURL.Path, "/")
 	currentURL := *baseURL
-	currentURL.Path = basePath + normalizeSourcePath(sourcePath)
+	currentURL.Path = basePath + normPath
 	currentURL.RawQuery = ""
 	currentURL.Fragment = ""
 
@@ -150,14 +153,18 @@ func (c *rpcClient) fetchBootstrap(
 			cookiePath = strings.TrimPrefix(cookiePath, basePath)
 		}
 		if cookiePath == "" || !strings.HasPrefix(cookiePath, "/") {
-			cookiePath = normalizeSourcePath(sourcePath)
+			cookiePath = normPath
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, currentURL.String(), nil)
 		if err != nil {
 			return bootstrapMeta{}, fmt.Errorf("flow: build bootstrap request: %s", redactSecrets(err.Error(), secrets...))
 		}
-		if header := CookieHeaderForURL(cookies, "https://"+flowCookieHost+cookiePath, now); header != "" {
+		header := initialCookieHeader
+		if hop > 0 {
+			header = CookieHeaderForURL(cookies, "https://"+flowCookieHost+cookiePath, now)
+		}
+		if header != "" {
 			req.Header.Set("Cookie", header)
 		}
 		req.Header.Set("Referer", refererURL.String())
@@ -173,6 +180,18 @@ func (c *rpcClient) fetchBootstrap(
 				Kind:    ErrUpstreamTransient,
 				Code:    "flow_upstream_transient",
 				Message: redactSecrets(err.Error(), secrets...),
+			}
+		}
+
+		if authErr := c.checkAuthResponse(accountID, sess, resp); authErr != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			return bootstrapMeta{}, &APIError{
+				Kind:       ErrUnauthorized,
+				Cause:      authErr,
+				StatusCode: resp.StatusCode,
+				Code:       "flow_unauthorized",
+				Message:    redactSecrets(authErr.Error(), secrets...),
 			}
 		}
 
@@ -297,7 +316,7 @@ func (c *rpcClient) CallRPC(
 	basePath := strings.TrimRight(baseURL.Path, "/")
 
 	for attempt := 0; attempt <= maxXSRFRetryAttempts; attempt++ {
-		sess, cookies, secrets, loadErr := c.loadAccountSession(accountID, vaultKey, extraSecrets)
+		cookieHeader, sess, cookies, secrets, loadErr := c.loadAccountSession(ctx, accountID, vaultKey, "https://"+flowCookieHost+batchExecutePath, extraSecrets)
 		if loadErr != nil {
 			return nil, sent, loadErr
 		}
@@ -328,8 +347,8 @@ func (c *rpcClient) CallRPC(
 		}
 
 		now := c.now()
-		if header := CookieHeaderForURL(cookies, "https://"+flowCookieHost+batchExecutePath, now); header != "" {
-			req.Header.Set("Cookie", header)
+		if cookieHeader != "" {
+			req.Header.Set("Cookie", cookieHeader)
 		}
 		origin := baseURL.Scheme + "://" + baseURL.Host
 		referer := *baseURL
@@ -359,6 +378,20 @@ func (c *rpcClient) CallRPC(
 				Code:    "flow_upstream_transient",
 				Message: redactSecrets(doErr.Error(), secrets...),
 				Sent:    true,
+			}
+		}
+
+		if authErr := c.checkAuthResponse(accountID, sess, resp); authErr != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			c.invalidateBootstrap(accountID, normSourcePath)
+			return nil, sent, &APIError{
+				Kind:       ErrUnauthorized,
+				Cause:      authErr,
+				StatusCode: resp.StatusCode,
+				Code:       "flow_unauthorized",
+				Message:    redactSecrets(authErr.Error(), secrets...),
+				Sent:       true,
 			}
 		}
 
@@ -555,23 +588,52 @@ func (c *rpcClient) GenerateImage(
 	return urls, sent, nil
 }
 
-func (c *rpcClient) loadAccountSession(accountID, vaultKey string, extraSecrets []string) (SessionRecord, []StoredCookie, []string, error) {
+func (c *rpcClient) loadAccountSession(ctx context.Context, accountID, vaultKey, targetURL string, extraSecrets []string) (string, SessionRecord, []StoredCookie, []string, error) {
+	if c.sessions != nil {
+		header, sess, err := c.sessions.CookieHeaderForAccount(ctx, accountID, targetURL)
+		if err != nil {
+			if errors.Is(err, vault.ErrSecretNotFound) {
+				return "", SessionRecord{}, nil, extraSecrets, fmt.Errorf("%w: %w", ErrSessionMissing, err)
+			}
+			if errors.Is(err, ErrSessionExpired) {
+				return "", SessionRecord{}, nil, extraSecrets, &APIError{
+					Kind:    ErrUnauthorized,
+					Cause:   err,
+					Code:    "flow_unauthorized",
+					Message: redactSecrets(err.Error(), extraSecrets...),
+				}
+			}
+			return "", SessionRecord{}, nil, extraSecrets, err
+		}
+		secrets := appendCookieSecrets(slices.Clone(extraSecrets), sess.Cookies)
+		return header, sess, slices.Clone(sess.Cookies), secrets, nil
+	}
+
 	if c.vault == nil {
-		return SessionRecord{}, nil, extraSecrets, ErrSessionMissing
+		return "", SessionRecord{}, nil, extraSecrets, ErrSessionMissing
 	}
 	sess, err := LoadSession(c.vault, accountID, vaultKey)
 	if err != nil {
-		return SessionRecord{}, nil, extraSecrets, fmt.Errorf("%w: %s", ErrSessionMissing, redactSecrets(err.Error(), extraSecrets...))
+		return "", SessionRecord{}, nil, extraSecrets, fmt.Errorf("%w: %s", ErrSessionMissing, redactSecrets(err.Error(), extraSecrets...))
 	}
 	secrets := appendCookieSecrets(slices.Clone(extraSecrets), sess.Cookies)
-	if err := ValidateRequiredCookies(sess.Cookies, c.now()); err != nil {
-		return SessionRecord{}, nil, secrets, &APIError{
+	now := c.now()
+	if err := ValidateRequiredCookies(sess.Cookies, now); err != nil {
+		return "", SessionRecord{}, nil, secrets, &APIError{
 			Kind:    ErrUnauthorized,
+			Cause:   ErrSessionExpired,
 			Code:    "flow_unauthorized",
 			Message: redactSecrets(err.Error(), secrets...),
 		}
 	}
-	return sess, slices.Clone(sess.Cookies), secrets, nil
+	return CookieHeaderForURL(sess.Cookies, targetURL, now), sess, slices.Clone(sess.Cookies), secrets, nil
+}
+
+func (c *rpcClient) checkAuthResponse(accountID string, sess SessionRecord, resp *http.Response) error {
+	if c.sessions == nil {
+		return nil
+	}
+	return c.sessions.CheckResponse(accountID, sess, resp)
 }
 
 func (c *rpcClient) persistRotatedCookies(accountID, vaultKey string, sess SessionRecord, before, after []StoredCookie, now time.Time) {
@@ -588,26 +650,14 @@ func (c *rpcClient) persistRotatedCookies(accountID, vaultKey string, sess Sessi
 	if updated.Email != "" {
 		derivedKey, err := SessionVaultKey(updated.Email)
 		if err == nil && (cleanKey == "" || cleanKey == derivedKey) {
-			_, _, _ = SaveSession(c.vault, updated, now)
+			_, _ = SaveRotatedSession(c.vault, derivedKey, sess.UpdatedAt, updated, now)
 			return
 		}
 	}
 	if cleanKey == "" {
 		return
 	}
-	_ = c.vault.Update(func(tx vault.Vault) error {
-		updated.UpdatedAt = now.UTC()
-		if updated.CreatedAt.IsZero() {
-			updated.CreatedAt = now.UTC()
-		}
-		raw, err := json.Marshal(updated)
-		if err != nil {
-			return err
-		}
-		err = tx.Set(cleanKey, vault.NewSecretString(string(raw)))
-		clear(raw)
-		return err
-	})
+	_, _ = SaveRotatedSession(c.vault, cleanKey, sess.UpdatedAt, updated, now)
 }
 
 func noRedirectClient(base *http.Client) *http.Client {

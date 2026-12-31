@@ -16,6 +16,7 @@ import (
 // APIError 表示经过分类与脱敏的 Flow 上游错误。
 type APIError struct {
 	Kind       error
+	Cause      error
 	StatusCode int
 	Code       string
 	Message    string
@@ -42,11 +43,18 @@ func (e *APIError) Error() string {
 	}
 }
 
-func (e *APIError) Unwrap() error {
+func (e *APIError) Unwrap() []error {
 	if e == nil {
 		return nil
 	}
-	return e.Kind
+	var out []error
+	if e.Kind != nil {
+		out = append(out, e.Kind)
+	}
+	if e.Cause != nil {
+		out = append(out, e.Cause)
+	}
+	return out
 }
 
 func errorCodeFor(err error) string {
@@ -66,7 +74,7 @@ func errorCodeFor(err error) string {
 		}
 	}
 	switch {
-	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrSessionMissing), errors.Is(err, ErrSessionInvalid):
+	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrSessionMissing), errors.Is(err, ErrSessionInvalid), errors.Is(err, ErrSessionExpired):
 		return "flow_unauthorized"
 	case errors.Is(err, ErrInsufficientQuota):
 		return "flow_insufficient_quota"
@@ -83,6 +91,7 @@ func errorCodeFor(err error) string {
 
 func isExplicitUpstreamRejection(err error) bool {
 	return errors.Is(err, ErrUnauthorized) ||
+		errors.Is(err, ErrSessionExpired) ||
 		errors.Is(err, ErrInsufficientQuota) ||
 		errors.Is(err, ErrRateLimited) ||
 		errors.Is(err, ErrBadRequest)
