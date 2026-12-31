@@ -99,9 +99,9 @@ func runAuthFlowLogin(
 	secrets = appendURLSecrets(secrets, proxyURL, endpoint)
 
 	httpClient := hooks.flowHTTPClient
-	if httpClient == nil {
+	if httpClient == nil || proxyURL != "" {
 		var err error
-		httpClient, err = flow.NewHTTPClient(flow.DefaultValidationTimeout, proxyURL, bypassProxy)
+		httpClient, err = flow.NewHTTPClientWithBase(hooks.flowHTTPClient, flow.DefaultValidationTimeout, proxyURL, bypassProxy)
 		if err != nil {
 			_, _ = fmt.Fprintf(stderr, "difflo auth flow-login proxy error: %s\n", scrubSecrets(err.Error(), secrets...))
 			return 1

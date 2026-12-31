@@ -56,6 +56,8 @@ type Config struct {
 	ProbeGranter         func(now time.Time, accounts []domain.AccountState) map[string]bool
 	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
 	OnHealthRecordError func(jobID string, accountID string, err error)
+	// OnAccountDisabled 在账号因连续失败或 429 自动停用时触发同步回调（原因已脱敏）。
+	OnAccountDisabled func(accountID string, reason string)
 	// MediaPersister 在任务进入 Succeeded 前将上游临时媒体落盘并替换为稳定访问地址。
 	MediaPersister func(ctx context.Context, mediaURLs []string) ([]string, error)
 }

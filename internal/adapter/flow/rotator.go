@@ -131,11 +131,12 @@ func (m *SessionManager) rotate(ctx context.Context, forceAll bool, effectiveInt
 		seenKeys[vaultKey] = struct{}{}
 
 		rt, matched := m.matchTarget(vaultKey, rec)
-		if matched && rt.target.Disabled {
-			continue
-		}
 
 		m.mu.Lock()
+		if m.isTargetDisabledLocked(matched, rt, rec) {
+			m.mu.Unlock()
+			continue
+		}
 		if m.inFlight[vaultKey] {
 			m.mu.Unlock()
 			continue

@@ -87,18 +87,27 @@ type CapabilitySet struct {
 
 // AccountState 描述路由决策所需的单个账号快照。
 type AccountState struct {
-	BindingID      string         `json:"-"`
-	ID             string         `json:"id"`
-	Provider       string         `json:"provider"`
-	Alias          string         `json:"alias"`
-	Channel        ChannelKind    `json:"channel"`
-	Enabled        bool           `json:"enabled"`
-	Priority       int            `json:"priority"`
-	ActiveSlots    int            `json:"active_slots"`
-	MaxConcurrency int            `json:"max_concurrency"`
-	Capabilities   CapabilitySet  `json:"capabilities"`
-	Buckets        []CreditBucket `json:"buckets"`
-	Health         HealthSnapshot `json:"health"`
+	BindingID           string         `json:"-"`
+	ID                  string         `json:"id"`
+	Provider            string         `json:"provider"`
+	Alias               string         `json:"alias"`
+	Email               string         `json:"email,omitempty"`
+	Tier                FlowTier       `json:"tier,omitempty"`
+	ProxyURL            string         `json:"proxy_url,omitempty"`
+	Channel             ChannelKind    `json:"channel"`
+	Enabled             bool           `json:"enabled"`
+	DisabledReason      string         `json:"disabled_reason,omitempty"`
+	ConsecutiveFailures int            `json:"consecutive_failures,omitempty"`
+	Priority            int            `json:"priority"`
+	ActiveSlots         int            `json:"active_slots"`
+	MaxConcurrency      int            `json:"max_concurrency"`
+	ImageConcurrency    int            `json:"image_concurrency,omitempty"`
+	VideoConcurrency    int            `json:"video_concurrency,omitempty"`
+	ActiveImageSlots    int            `json:"active_image_slots,omitempty"`
+	ActiveVideoSlots    int            `json:"active_video_slots,omitempty"`
+	Capabilities        CapabilitySet  `json:"capabilities"`
+	Buckets             []CreditBucket `json:"buckets"`
+	Health              HealthSnapshot `json:"health"`
 }
 
 // JobSpec 描述上游提交的一次标准化媒体生成请求。

@@ -277,6 +277,7 @@ func TestFlowVideoEndToEndRESTAndMCP(t *testing.T) {
 				Accounts: []config.AccountConfig{
 					{
 						ID:             "flow-1",
+						Tier:           "Plus",
 						Enabled:        true,
 						MaxConcurrency: 2,
 						Buckets: []config.BucketConfig{

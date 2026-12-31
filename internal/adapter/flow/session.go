@@ -58,8 +58,18 @@ type Validator struct {
 
 // NewHTTPClient 构造用于 Flow 请求的 HTTP 客户端，支持按账号配置代理或跳过系统代理。
 func NewHTTPClient(timeout time.Duration, proxyURL string, bypassProxy bool) (*http.Client, error) {
+	return NewHTTPClientWithBase(nil, timeout, proxyURL, bypassProxy)
+}
+
+// NewHTTPClientWithBase 基于可选的基准客户端（保留 TLS/RootCA 配置）构造 HTTP 客户端。
+// 当显式提供 proxyURL 时，始终优先生效该代理（即使 bypassProxy 为 true 或 base 非空）。
+func NewHTTPClientWithBase(base *http.Client, timeout time.Duration, proxyURL string, bypassProxy bool) (*http.Client, error) {
 	if timeout <= 0 {
-		timeout = DefaultValidationTimeout
+		if base != nil && base.Timeout > 0 {
+			timeout = base.Timeout
+		} else {
+			timeout = DefaultValidationTimeout
+		}
 	}
 
 	var parsedProxy *url.URL
@@ -71,11 +81,24 @@ func NewHTTPClient(timeout time.Duration, proxyURL string, bypassProxy bool) (*h
 		parsedProxy = u
 	}
 
+	if base != nil && parsedProxy == nil && !bypassProxy {
+		cloned := *base
+		cloned.Timeout = timeout
+		return &cloned, nil
+	}
+
 	var transport *http.Transport
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
-		transport = base.Clone()
-	} else {
-		transport = &http.Transport{}
+	if base != nil {
+		if bt, ok := base.Transport.(*http.Transport); ok && bt != nil {
+			transport = bt.Clone()
+		}
+	}
+	if transport == nil {
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+			transport = dt.Clone()
+		} else {
+			transport = &http.Transport{}
+		}
 	}
 
 	switch {

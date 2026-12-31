@@ -194,9 +194,18 @@ func (s *Server) handleQuoteMedia(w http.ResponseWriter, r *http.Request) {
 	decisions := router.Plan(now, spec, accounts, nil)
 	if len(decisions) == 0 {
 		rejections := diagnoseQuoteRejections(now, spec, accounts)
+		msg := fmt.Sprintf("no eligible account for %s model %q under route_mode %q", spec.Kind, spec.Model, spec.RouteMode)
+		if reqTier, tierReason := domain.RequiredFlowTier(spec); reqTier != domain.FlowTierUnknown {
+			for _, rej := range rejections {
+				if rej.Reason == "insufficient_tier" {
+					msg = fmt.Sprintf("%s (requires Flow tier %s: %s)", msg, reqTier, tierReason)
+					break
+				}
+			}
+		}
 		writeJSON(w, http.StatusUnprocessableEntity, QuoteUnprocessableResponse{
 			Error:      "no_eligible_account",
-			Message:    SanitizeMessage(fmt.Sprintf("no eligible account for %s model %q under route_mode %q", spec.Kind, spec.Model, spec.RouteMode)),
+			Message:    SanitizeMessage(msg),
 			Kind:       spec.Kind,
 			Model:      spec.Model,
 			RouteMode:  spec.RouteMode,
@@ -248,16 +257,30 @@ func diagnoseQuoteRejections(now time.Time, spec domain.JobSpec, accounts []doma
 
 func explainAccountExclusion(now time.Time, spec domain.JobSpec, acc domain.AccountState) (string, string) {
 	if !acc.Enabled {
+		if strings.TrimSpace(acc.DisabledReason) != "" {
+			return "account_disabled", fmt.Sprintf("account is disabled: %s", acc.DisabledReason)
+		}
 		return "account_disabled", "account is disabled"
 	}
 	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
 		return "concurrency_exhausted", fmt.Sprintf("active_slots %d reached max_concurrency %d", acc.ActiveSlots, acc.MaxConcurrency)
+	}
+	if spec.Kind == domain.MediaImage && acc.ImageConcurrency > 0 && acc.ActiveImageSlots >= acc.ImageConcurrency {
+		return "concurrency_exhausted", fmt.Sprintf("active_image_slots %d reached image_concurrency %d", acc.ActiveImageSlots, acc.ImageConcurrency)
+	}
+	if spec.Kind == domain.MediaVideo && acc.VideoConcurrency > 0 && acc.ActiveVideoSlots >= acc.VideoConcurrency {
+		return "concurrency_exhausted", fmt.Sprintf("active_video_slots %d reached video_concurrency %d", acc.ActiveVideoSlots, acc.VideoConcurrency)
 	}
 	if acc.Health.CooldownUntil != nil && acc.Health.CooldownUntil.After(now) {
 		return "account_in_cooldown", fmt.Sprintf("account is in cooldown until %s", acc.Health.CooldownUntil.UTC().Format(time.RFC3339))
 	}
 	if acc.Health.RequiresProbe {
 		return "probe_required", "account requires health probe before normal traffic"
+	}
+	if strings.EqualFold(strings.TrimSpace(acc.Provider), "flow") {
+		if reqTier, tierReason := domain.RequiredFlowTier(spec); reqTier != domain.FlowTierUnknown && !acc.Tier.Satisfies(reqTier) {
+			return "insufficient_tier", fmt.Sprintf("account Flow tier %s does not meet required tier %s (%s)", acc.Tier.Display(), reqTier, tierReason)
+		}
 	}
 	capSet := acc.Capabilities
 	if len(capSet.MediaKinds) > 0 && !slices.Contains(capSet.MediaKinds, spec.Kind) {

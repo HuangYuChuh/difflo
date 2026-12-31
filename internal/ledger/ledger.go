@@ -7,11 +7,14 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
+const DefaultAutoDisableFailureThreshold = 3
+
 // Reservation 表示为一次任务预占的账号并发槽位与影子积分。
 type Reservation struct {
 	ID         string
 	AccountID  string
 	BucketKind domain.BucketKind
+	MediaKind  domain.MediaKind
 	Estimated  float64
 	ReservedAt time.Time
 	ExpiresAt  time.Time
@@ -25,6 +28,19 @@ type Ledger interface {
 	ReclaimExpired(ctx context.Context, now time.Time) (int, error)
 	MarkCooldown(ctx context.Context, accountID string, duration time.Duration, reason string) error
 	Snapshot(ctx context.Context) ([]domain.AccountState, error)
+}
+
+// MediaSlotAcquirer 按媒体类型（图片/视频）独立校验并发槽位上限并分配预占租约。
+type MediaSlotAcquirer interface {
+	AcquireMediaSlot(ctx context.Context, accountID string, mediaKind domain.MediaKind, bucket domain.BucketKind, estimatedCost float64, leaseTTL time.Duration) (Reservation, error)
+}
+
+// AccountStatusManager 管理账号连续失败计数、自动停用（3 次连续失败或 429）与手动恢复。
+type AccountStatusManager interface {
+	RecordAccountFailure(ctx context.Context, accountID string, immediateDisable bool, reason string) (consecutiveFailures int, disabled bool, err error)
+	ResetAccountFailures(ctx context.Context, accountID string) error
+	DisableAccount(ctx context.Context, accountID string, reason string) error
+	EnableAccount(ctx context.Context, accountID string) error
 }
 
 // HealthRecorder 记录账号单次任务的成败与端到端耗时，用于驱动 smart_fast 路由的 EWMA 指标。

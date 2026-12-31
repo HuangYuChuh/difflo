@@ -20,6 +20,19 @@ type reservationHold struct {
 
 type accountHolds []*reservationHold
 
+func (hs accountHolds) slotCounts() (total, image, video int) {
+	total = len(hs)
+	for _, h := range hs {
+		switch h.reservation.MediaKind {
+		case domain.MediaImage:
+			image++
+		case domain.MediaVideo:
+			video++
+		}
+	}
+	return total, image, video
+}
+
 // 先还原整个积分桶，再扣除未入账的费用并重新分配剩余冻结，避免余额截断后凭空退款。
 func (hs accountHolds) charge(b *domain.CreditBucket, target *reservationHold, cost float64) {
 	gross := hs.gross(b.Remaining)

@@ -93,7 +93,10 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 	}
 
 	inFlight := l.activeReservationsForAccountLocked(cloned.ID)
-	cloned.ActiveSlots = len(inFlight)
+	totalSlots, imgSlots, vidSlots := inFlight.slotCounts()
+	cloned.ActiveSlots = totalSlots
+	cloned.ActiveImageSlots = imgSlots
+	cloned.ActiveVideoSlots = vidSlots
 
 	if configure && hasExisting && existing.state.BindingID == cloned.BindingID && existing.state.Provider == cloned.Provider {
 		cloned.Buckets = configuredBuckets(existing.state.Buckets, cloned.Buckets)
@@ -104,7 +107,18 @@ func (l *MemoryLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		now := normalizeTime(l.clock())
 		inFlight.rebase(existing.state.Buckets, cloned.Buckets, true, now)
 		buckets := MergeQuotaBuckets(existing.state.Buckets, cloned.Buckets, now)
+		incomingTier := cloned.Tier
+		incomingEmail := cloned.Email
 		cloned = cloneAccountState(existing.state)
+		cloned.ActiveSlots = totalSlots
+		cloned.ActiveImageSlots = imgSlots
+		cloned.ActiveVideoSlots = vidSlots
+		if incomingTier != domain.FlowTierUnknown {
+			cloned.Tier = incomingTier
+		}
+		if incomingEmail != "" {
+			cloned.Email = incomingEmail
+		}
 		cloned.Buckets = buckets
 	} else {
 		inFlight.rebase(nil, cloned.Buckets, false, time.Time{})
@@ -282,7 +296,22 @@ func (l *MemoryLedger) AcquireSlot(
 	estimatedCost float64,
 	leaseTTL time.Duration,
 ) (Reservation, error) {
+	return l.AcquireMediaSlot(ctx, accountID, "", bucket, estimatedCost, leaseTTL)
+}
+
+// AcquireMediaSlot 按媒体类型（图片/视频）独立校验并发上限并分配预占租约。
+func (l *MemoryLedger) AcquireMediaSlot(
+	ctx context.Context,
+	accountID string,
+	mediaKind domain.MediaKind,
+	bucket domain.BucketKind,
+	estimatedCost float64,
+	leaseTTL time.Duration,
+) (Reservation, error) {
 	if err := ctx.Err(); err != nil {
+		return Reservation{}, err
+	}
+	if err := validateMediaKind(mediaKind); err != nil {
 		return Reservation{}, err
 	}
 	if err := validateAcquireArgs(accountID, bucket, estimatedCost, leaseTTL); err != nil {
@@ -315,6 +344,16 @@ func (l *MemoryLedger) AcquireSlot(
 	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
 		return Reservation{}, fmt.Errorf("%w: account %q (%d/%d)", ErrConcurrencyLimitReached, accountID, acc.ActiveSlots, acc.MaxConcurrency)
 	}
+	switch mediaKind {
+	case domain.MediaImage:
+		if acc.ImageConcurrency > 0 && acc.ActiveImageSlots >= acc.ImageConcurrency {
+			return Reservation{}, fmt.Errorf("%w: account %q image (%d/%d)", ErrConcurrencyLimitReached, accountID, acc.ActiveImageSlots, acc.ImageConcurrency)
+		}
+	case domain.MediaVideo:
+		if acc.VideoConcurrency > 0 && acc.ActiveVideoSlots >= acc.VideoConcurrency {
+			return Reservation{}, fmt.Errorf("%w: account %q video (%d/%d)", ErrConcurrencyLimitReached, accountID, acc.ActiveVideoSlots, acc.VideoConcurrency)
+		}
+	}
 
 	bucketIdx := -1
 	for i := range acc.Buckets {
@@ -340,6 +379,12 @@ func (l *MemoryLedger) AcquireSlot(
 	}
 
 	acc.ActiveSlots++
+	switch mediaKind {
+	case domain.MediaImage:
+		acc.ActiveImageSlots++
+	case domain.MediaVideo:
+		acc.ActiveVideoSlots++
+	}
 	accRec.mutationEpoch++
 	preDeducted := 0.0
 	if estimatedCost > 0 {
@@ -351,6 +396,7 @@ func (l *MemoryLedger) AcquireSlot(
 		ID:         resID,
 		AccountID:  accountID,
 		BucketKind: bucket,
+		MediaKind:  mediaKind,
 		Estimated:  estimatedCost,
 		ReservedAt: now,
 		ExpiresAt:  now.Add(leaseTTL),
@@ -406,8 +452,12 @@ func (l *MemoryLedger) commit(ctx context.Context, reservationID string, actualC
 	if accRec, exists := l.accounts[rec.reservation.AccountID]; exists {
 		accRec.mutationEpoch++
 		acc := &accRec.state
-		if acc.ActiveSlots > 0 {
-			acc.ActiveSlots--
+		acc.ActiveSlots = max(0, acc.ActiveSlots-1)
+		switch rec.reservation.MediaKind {
+		case domain.MediaImage:
+			acc.ActiveImageSlots = max(0, acc.ActiveImageSlots-1)
+		case domain.MediaVideo:
+			acc.ActiveVideoSlots = max(0, acc.ActiveVideoSlots-1)
 		}
 		for i := range acc.Buckets {
 			if acc.Buckets[i].Kind == rec.reservation.BucketKind {
@@ -442,6 +492,12 @@ func (l *MemoryLedger) releaseHoldLocked(rec *memoryReservationRecord) {
 	}
 	acc.mutationEpoch++
 	acc.state.ActiveSlots = max(0, acc.state.ActiveSlots-1)
+	switch rec.reservation.MediaKind {
+	case domain.MediaImage:
+		acc.state.ActiveImageSlots = max(0, acc.state.ActiveImageSlots-1)
+	case domain.MediaVideo:
+		acc.state.ActiveVideoSlots = max(0, acc.state.ActiveVideoSlots-1)
+	}
 	for i := range acc.state.Buckets {
 		b := &acc.state.Buckets[i]
 		if b.Kind != rec.reservation.BucketKind {
@@ -653,7 +709,9 @@ func (l *MemoryLedger) countActiveBucketReservationsLocked(accountID string, buc
 }
 
 var (
-	_ Ledger              = (*MemoryLedger)(nil)
-	_ HealthRecorder      = (*MemoryLedger)(nil)
-	_ SubmittedHoldMarker = (*MemoryLedger)(nil)
+	_ Ledger               = (*MemoryLedger)(nil)
+	_ MediaSlotAcquirer    = (*MemoryLedger)(nil)
+	_ AccountStatusManager = (*MemoryLedger)(nil)
+	_ HealthRecorder       = (*MemoryLedger)(nil)
+	_ SubmittedHoldMarker  = (*MemoryLedger)(nil)
 )

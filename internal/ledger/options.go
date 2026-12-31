@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 type reservationStatus string
@@ -110,6 +111,15 @@ func isValidCost(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }
 
+func validateMediaKind(kind domain.MediaKind) error {
+	switch kind {
+	case "", domain.MediaImage, domain.MediaVideo:
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported media kind %q", ErrInvalidArgument, kind)
+	}
+}
+
 func validateAccountState(state domain.AccountState) error {
 	if strings.TrimSpace(state.ID) == "" {
 		return fmt.Errorf("%w: account ID must not be empty", ErrInvalidArgument)
@@ -117,8 +127,17 @@ func validateAccountState(state domain.AccountState) error {
 	if state.MaxConcurrency < 0 {
 		return fmt.Errorf("%w: max_concurrency must be >= 0", ErrInvalidArgument)
 	}
-	if state.ActiveSlots < 0 {
+	if state.ImageConcurrency < 0 {
+		return fmt.Errorf("%w: image_concurrency must be >= 0", ErrInvalidArgument)
+	}
+	if state.VideoConcurrency < 0 {
+		return fmt.Errorf("%w: video_concurrency must be >= 0", ErrInvalidArgument)
+	}
+	if state.ActiveSlots < 0 || state.ActiveImageSlots < 0 || state.ActiveVideoSlots < 0 {
 		return fmt.Errorf("%w: active_slots must be >= 0", ErrInvalidArgument)
+	}
+	if state.ConsecutiveFailures < 0 {
+		return fmt.Errorf("%w: consecutive_failures must be >= 0", ErrInvalidArgument)
 	}
 	seenBuckets := make(map[domain.BucketKind]struct{}, len(state.Buckets))
 	for _, b := range state.Buckets {
@@ -192,6 +211,10 @@ func cloneSliceOrNil[T any](src []T) []T {
 
 func cloneAccountState(src domain.AccountState) domain.AccountState {
 	out := src
+	out.Tier = src.Tier.Canonical()
+	out.Email = strings.TrimSpace(src.Email)
+	out.ProxyURL = vault.RedactURL(src.ProxyURL)
+	out.DisabledReason = strings.TrimSpace(vault.Redact(src.DisabledReason))
 	out.Capabilities.MediaKinds = cloneSliceOrNil(src.Capabilities.MediaKinds)
 	out.Capabilities.Models = cloneSliceOrNil(src.Capabilities.Models)
 	out.Capabilities.AspectRatios = cloneSliceOrNil(src.Capabilities.AspectRatios)

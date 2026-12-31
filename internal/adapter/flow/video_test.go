@@ -192,7 +192,7 @@ func TestOmniFlashTextToVideoAndDurationBounds(t *testing.T) {
 		Vault:              v,
 		VideoSubmitTimeout: 5 * time.Second,
 		VideoPollInterval:  10 * time.Millisecond,
-		Accounts:           map[string]AccountConfig{"flow-1": {}},
+		Accounts:           map[string]AccountConfig{"flow-1": {Tier: domain.FlowTierPlus}},
 		Captcha:            solver,
 	})
 	if err != nil {

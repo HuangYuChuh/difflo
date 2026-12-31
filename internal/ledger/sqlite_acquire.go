@@ -19,7 +19,22 @@ func (l *SQLiteLedger) AcquireSlot(
 	estimatedCost float64,
 	leaseTTL time.Duration,
 ) (Reservation, error) {
+	return l.AcquireMediaSlot(ctx, accountID, "", bucket, estimatedCost, leaseTTL)
+}
+
+// AcquireMediaSlot 在单次 BEGIN IMMEDIATE 事务中按媒体类型（图片/视频）独立校验并发限额并分配预占租约。
+func (l *SQLiteLedger) AcquireMediaSlot(
+	ctx context.Context,
+	accountID string,
+	mediaKind domain.MediaKind,
+	bucket domain.BucketKind,
+	estimatedCost float64,
+	leaseTTL time.Duration,
+) (Reservation, error) {
 	if err := ctx.Err(); err != nil {
+		return Reservation{}, err
+	}
+	if err := validateMediaKind(mediaKind); err != nil {
 		return Reservation{}, err
 	}
 	if err := validateAcquireArgs(accountID, bucket, estimatedCost, leaseTTL); err != nil {
@@ -34,18 +49,23 @@ func (l *SQLiteLedger) AcquireSlot(
 	var out Reservation
 	err = l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		var (
-			enabledInt   int
-			activeSlots  int
-			maxConc      int
-			cooldownSec  sql.NullInt64
-			cooldownNsec sql.NullInt64
+			enabledInt       int
+			activeSlots      int
+			maxConc          int
+			imgConc          int
+			vidConc          int
+			activeImageSlots int
+			activeVideoSlots int
+			cooldownSec      sql.NullInt64
+			cooldownNsec     sql.NullInt64
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT enabled, active_slots, max_concurrency, cooldown_until_sec, cooldown_until_nsec
+			`SELECT enabled, active_slots, max_concurrency, image_concurrency, video_concurrency,
+			        active_image_slots, active_video_slots, cooldown_until_sec, cooldown_until_nsec
 			 FROM accounts WHERE id = ?`,
 			accountID,
-		).Scan(&enabledInt, &activeSlots, &maxConc, &cooldownSec, &cooldownNsec)
+		).Scan(&enabledInt, &activeSlots, &maxConc, &imgConc, &vidConc, &activeImageSlots, &activeVideoSlots, &cooldownSec, &cooldownNsec)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
 		}
@@ -67,6 +87,16 @@ func (l *SQLiteLedger) AcquireSlot(
 
 		if maxConc > 0 && activeSlots >= maxConc {
 			return fmt.Errorf("%w: account %q (%d/%d)", ErrConcurrencyLimitReached, accountID, activeSlots, maxConc)
+		}
+		switch mediaKind {
+		case domain.MediaImage:
+			if imgConc > 0 && activeImageSlots >= imgConc {
+				return fmt.Errorf("%w: account %q image (%d/%d)", ErrConcurrencyLimitReached, accountID, activeImageSlots, imgConc)
+			}
+		case domain.MediaVideo:
+			if vidConc > 0 && activeVideoSlots >= vidConc {
+				return fmt.Errorf("%w: account %q video (%d/%d)", ErrConcurrencyLimitReached, accountID, activeVideoSlots, vidConc)
+			}
 		}
 
 		var (
@@ -109,9 +139,24 @@ func (l *SQLiteLedger) AcquireSlot(
 			}
 		}
 
+		imgDelta := 0
+		vidDelta := 0
+		switch mediaKind {
+		case domain.MediaImage:
+			imgDelta = 1
+		case domain.MediaVideo:
+			vidDelta = 1
+		}
 		if _, err := conn.ExecContext(
 			ctx,
-			`UPDATE accounts SET active_slots = active_slots + 1, mutation_epoch = mutation_epoch + 1 WHERE id = ?`,
+			`UPDATE accounts
+			 SET active_slots = active_slots + 1,
+			     active_image_slots = active_image_slots + ?,
+			     active_video_slots = active_video_slots + ?,
+			     mutation_epoch = mutation_epoch + 1
+			 WHERE id = ?`,
+			imgDelta,
+			vidDelta,
 			accountID,
 		); err != nil {
 			return fmt.Errorf("ledger: increment active_slots: %w", err)
@@ -136,12 +181,13 @@ func (l *SQLiteLedger) AcquireSlot(
 		if _, err := conn.ExecContext(
 			ctx,
 			`INSERT INTO reservations (
-				id, account_id, bucket_kind, estimated, pre_deducted, status,
+				id, account_id, bucket_kind, media_kind, estimated, pre_deducted, status,
 				reserved_at_sec, reserved_at_nsec, expires_at_sec, expires_at_nsec
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			resID,
 			accountID,
 			string(bucket),
+			string(mediaKind),
 			estimatedCost,
 			preDeducted,
 			string(statusActive),
@@ -157,6 +203,7 @@ func (l *SQLiteLedger) AcquireSlot(
 			ID:         resID,
 			AccountID:  accountID,
 			BucketKind: bucket,
+			MediaKind:  mediaKind,
 			Estimated:  estimatedCost,
 			ReservedAt: now,
 			ExpiresAt:  expiresAt,

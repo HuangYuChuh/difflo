@@ -50,6 +50,8 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		var (
 			existingBinding  string
 			existingProvider string
+			existingEmail    string
+			existingTier     string
 			existingSR       float64
 			existingEWMANS   int64
 			existingSamples  int64
@@ -59,9 +61,19 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		)
 		qErr := conn.QueryRowContext(
 			ctx,
-			`SELECT binding_id, provider, success_rate, ewma_latency_ns, health_samples, cooldown_reason, mutation_epoch FROM accounts WHERE id = ?`,
+			`SELECT binding_id, provider, email, tier, success_rate, ewma_latency_ns, health_samples, cooldown_reason, mutation_epoch FROM accounts WHERE id = ?`,
 			cloned.ID,
-		).Scan(&existingBinding, &existingProvider, &existingSR, &existingEWMANS, &existingSamples, &existingReason, &existingEpoch)
+		).Scan(
+			&existingBinding,
+			&existingProvider,
+			&existingEmail,
+			&existingTier,
+			&existingSR,
+			&existingEWMANS,
+			&existingSamples,
+			&existingReason,
+			&existingEpoch,
+		)
 		if qErr == nil {
 			hasExisting = true
 		} else if !errors.Is(qErr, sql.ErrNoRows) {
@@ -80,7 +92,10 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		if err != nil {
 			return err
 		}
-		cloned.ActiveSlots = len(holds)
+		totalSlots, imgSlots, vidSlots := holds.slotCounts()
+		cloned.ActiveSlots = totalSlots
+		cloned.ActiveImageSlots = imgSlots
+		cloned.ActiveVideoSlots = vidSlots
 
 		if expectedEpoch != nil && (!configure || sameIdentity) {
 			existingBuckets, bErr := queryAccountBucketsTx(ctx, conn, cloned.ID)
@@ -102,7 +117,27 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		}
 
 		if !configure && expectedEpoch != nil && hasExisting {
-			if _, err := conn.ExecContext(ctx, "UPDATE accounts SET mutation_epoch = mutation_epoch + 1 WHERE id = ?", cloned.ID); err != nil {
+			tierVal := existingTier
+			if cloned.Tier != domain.FlowTierUnknown {
+				tierVal = string(cloned.Tier)
+			}
+			emailVal := existingEmail
+			if cloned.Email != "" {
+				emailVal = cloned.Email
+			}
+			if _, err := conn.ExecContext(
+				ctx,
+				`UPDATE accounts
+				 SET tier = ?, email = ?, active_slots = ?, active_image_slots = ?, active_video_slots = ?,
+				     mutation_epoch = mutation_epoch + 1
+				 WHERE id = ?`,
+				tierVal,
+				emailVal,
+				cloned.ActiveSlots,
+				cloned.ActiveImageSlots,
+				cloned.ActiveVideoSlots,
+				cloned.ID,
+			); err != nil {
 				return fmt.Errorf("ledger: advance quota epoch: %w", err)
 			}
 			applied = true
@@ -132,20 +167,31 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 		if _, err := conn.ExecContext(
 			ctx,
 			`INSERT INTO accounts (
-				id, binding_id, provider, alias, channel, enabled, priority,
-				active_slots, max_concurrency, capabilities_json,
+				id, binding_id, provider, alias, email, channel, tier, proxy_url,
+				enabled, disabled_reason, consecutive_failures, priority,
+				active_slots, max_concurrency, image_concurrency, video_concurrency,
+				active_image_slots, active_video_slots, capabilities_json,
 				success_rate, ewma_latency_ns, queue_depth,
 				cooldown_until_sec, cooldown_until_nsec, requires_probe, cooldown_reason, health_samples, mutation_epoch
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				binding_id = excluded.binding_id,
 				provider = excluded.provider,
 				alias = excluded.alias,
+				email = excluded.email,
 				channel = excluded.channel,
+				tier = excluded.tier,
+				proxy_url = excluded.proxy_url,
 				enabled = excluded.enabled,
+				disabled_reason = excluded.disabled_reason,
+				consecutive_failures = excluded.consecutive_failures,
 				priority = excluded.priority,
 				active_slots = excluded.active_slots,
 				max_concurrency = excluded.max_concurrency,
+				image_concurrency = excluded.image_concurrency,
+				video_concurrency = excluded.video_concurrency,
+				active_image_slots = excluded.active_image_slots,
+				active_video_slots = excluded.active_video_slots,
 				capabilities_json = excluded.capabilities_json,
 				success_rate = excluded.success_rate,
 				ewma_latency_ns = excluded.ewma_latency_ns,
@@ -160,11 +206,20 @@ func (l *SQLiteLedger) upsertAccountWithGuard(ctx context.Context, state domain.
 			cloned.BindingID,
 			cloned.Provider,
 			cloned.Alias,
+			cloned.Email,
 			string(cloned.Channel),
+			string(cloned.Tier),
+			cloned.ProxyURL,
 			boolToInt(cloned.Enabled),
+			cloned.DisabledReason,
+			cloned.ConsecutiveFailures,
 			cloned.Priority,
 			cloned.ActiveSlots,
 			cloned.MaxConcurrency,
+			cloned.ImageConcurrency,
+			cloned.VideoConcurrency,
+			cloned.ActiveImageSlots,
+			cloned.ActiveVideoSlots,
 			string(capJSON),
 			cloned.Health.SuccessRate,
 			int64(cloned.Health.EWMALatency),
@@ -542,8 +597,10 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 	err := l.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		rows, err := conn.QueryContext(
 			ctx,
-			`SELECT id, binding_id, provider, alias, channel, enabled, priority,
-			        active_slots, max_concurrency, capabilities_json,
+			`SELECT id, binding_id, provider, alias, email, channel, tier, proxy_url,
+			        enabled, disabled_reason, consecutive_failures, priority,
+			        active_slots, max_concurrency, image_concurrency, video_concurrency,
+			        active_image_slots, active_video_slots, capabilities_json,
 			        success_rate, ewma_latency_ns, queue_depth,
 			        cooldown_until_sec, cooldown_until_nsec, requires_probe, mutation_epoch
 			 FROM accounts
@@ -559,6 +616,7 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 			var (
 				acc           domain.AccountState
 				channelStr    string
+				tierStr       string
 				enabledInt    int
 				capJSON       string
 				ewmaNS        int64
@@ -572,11 +630,20 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 				&acc.BindingID,
 				&acc.Provider,
 				&acc.Alias,
+				&acc.Email,
 				&channelStr,
+				&tierStr,
+				&acc.ProxyURL,
 				&enabledInt,
+				&acc.DisabledReason,
+				&acc.ConsecutiveFailures,
 				&acc.Priority,
 				&acc.ActiveSlots,
 				&acc.MaxConcurrency,
+				&acc.ImageConcurrency,
+				&acc.VideoConcurrency,
+				&acc.ActiveImageSlots,
+				&acc.ActiveVideoSlots,
 				&capJSON,
 				&acc.Health.SuccessRate,
 				&ewmaNS,
@@ -590,6 +657,7 @@ func (l *SQLiteLedger) snapshot(ctx context.Context, epochs map[string]uint64) (
 				return fmt.Errorf("ledger: scan account snapshot: %w", err)
 			}
 			acc.Channel = domain.ChannelKind(channelStr)
+			acc.Tier = domain.FlowTier(tierStr).Canonical()
 			if epochs != nil {
 				epochs[acc.ID] = epoch
 			}

@@ -30,11 +30,12 @@ const (
 	paramIdempotencyKey       = "idempotency_key"
 )
 
-// AccountConfig 描述单个 Flow 账号的端点、凭据键与代理配置。
+// AccountConfig 描述单个 Flow 账号的端点、凭据键、代理与初始等级配置。
 type AccountConfig struct {
 	BaseURL  string
 	VaultKey string
 	ProxyURL string
+	Tier     domain.FlowTier
 }
 
 // Config 描述 Flow 适配器的初始化参数。
@@ -77,6 +78,9 @@ type Adapter struct {
 	videoPollInterval  time.Duration
 	clock              func() time.Time
 
+	tierMu       sync.RWMutex
+	accountTiers map[string]domain.FlowTier
+
 	projectMu sync.Mutex
 	projLocks map[string]*sync.Mutex
 
@@ -109,7 +113,15 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		defaultBase = DefaultBaseURL
 	}
 
+	var captchaBaseClient *http.Client
+	if cfg.CaptchaConfig != nil && cfg.CaptchaConfig.HTTPClient != nil {
+		captchaBaseClient = cfg.CaptchaConfig.HTTPClient
+	} else {
+		captchaBaseClient = cfg.HTTPClient
+	}
+
 	accounts := make(map[string]accountRuntime, len(cfg.Accounts))
+	initialTiers := make(map[string]domain.FlowTier, len(cfg.Accounts))
 	for id, acc := range cfg.Accounts {
 		cleanID := strings.TrimSpace(id)
 		if cleanID == "" {
@@ -124,32 +136,39 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 			return nil, fmt.Errorf("flow: account %q has invalid base_url: %w", cleanID, err)
 		}
 
+		cleanProxy := strings.TrimSpace(acc.ProxyURL)
+		clientTimeout := max(max(imageTimeout, videoTimeout)+30*time.Second, DefaultValidationTimeout)
 		httpClient := cfg.HTTPClient
-		var captchaClient *http.Client
-		if httpClient == nil {
-			clientTimeout := max(max(imageTimeout, videoTimeout)+30*time.Second, DefaultValidationTimeout)
-			httpClient, err = NewHTTPClient(clientTimeout, acc.ProxyURL, bypassProxy)
+		if httpClient == nil || cleanProxy != "" {
+			httpClient, err = NewHTTPClientWithBase(cfg.HTTPClient, clientTimeout, cleanProxy, bypassProxy)
 			if err != nil {
 				return nil, fmt.Errorf("flow: account %q proxy config: %w", cleanID, err)
 			}
 		}
-		if strings.TrimSpace(acc.ProxyURL) != "" {
-			captchaClient, err = NewHTTPClient(DefaultValidationTimeout, acc.ProxyURL, bypassProxy)
+
+		var captchaClient *http.Client
+		if cleanProxy != "" {
+			captchaClient, err = NewHTTPClientWithBase(captchaBaseClient, DefaultValidationTimeout, cleanProxy, bypassProxy)
 			if err != nil {
 				return nil, fmt.Errorf("flow: account %q captcha proxy config: %w", cleanID, err)
 			}
+		}
+
+		if canonicalTier := acc.Tier.Canonical(); canonicalTier != domain.FlowTierUnknown {
+			initialTiers[cleanID] = canonicalTier
 		}
 
 		accounts[cleanID] = accountRuntime{
 			cfg: AccountConfig{
 				BaseURL:  rawBase,
 				VaultKey: strings.TrimSpace(acc.VaultKey),
-				ProxyURL: strings.TrimSpace(acc.ProxyURL),
+				ProxyURL: cleanProxy,
+				Tier:     acc.Tier.Canonical(),
 			},
 			baseURL:       parsedBase,
 			httpClient:    httpClient,
 			captchaClient: captchaClient,
-			secrets:       appendURLSecrets(nil, acc.ProxyURL, rawBase),
+			secrets:       appendURLSecrets(nil, cleanProxy, rawBase),
 		}
 	}
 
@@ -199,6 +218,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		videoSubmitTimeout: videoTimeout,
 		videoPollInterval:  videoPoll,
 		clock:              clock,
+		accountTiers:       initialTiers,
 		projLocks:          make(map[string]*sync.Mutex),
 	}, nil
 }
@@ -236,7 +256,7 @@ func (a *Adapter) Capabilities() domain.CapabilitySet {
 	}
 }
 
-// Prepare 校验账号配置、Vault 会话 Cookie、打码配置与请求参数（零上游调用，零扣费）。
+// Prepare 校验账号配置、Vault 会话 Cookie、打码配置、请求参数与账号等级门槛（零上游调用，零扣费）。
 func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.JobSpec) (adapter.PreparedPayload, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -305,6 +325,10 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 		return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: unsupported media kind %q", adapter.ErrCandidateIneligible, ErrInvalidParameter, spec.Kind)
 	}
 
+	if err := a.checkAccountTierEligibility(accountID, spec); err != nil {
+		return adapter.PreparedPayload{}, err
+	}
+
 	return adapter.PreparedPayload{
 		Provider:  ProviderName,
 		AccountID: accountID,
@@ -353,7 +377,11 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		HTTPClient: acc.captchaClient,
 	})
 	if err != nil {
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
+		cleanMsg := redactSecrets(err.Error(), acc.secrets...)
+		if errors.Is(err, ErrCaptchaFailed) {
+			return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: %s", adapter.ErrSubmitRejectedBeforeCommit, ErrCaptchaFailed, cleanMsg)
+		}
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitRejectedBeforeCommit, cleanMsg)
 	}
 
 	jobID := "flow_" + uuid.NewString()
@@ -497,11 +525,6 @@ func (a *Adapter) Reconcile(ctx context.Context, accountID string, idempotencyKe
 		return adapter.UpstreamStatus{}, err
 	}
 	return statusFromJournalRecord(rec)
-}
-
-// Quota 返回 ErrQuotaUnsupported（余额同步属于后续议题）。
-func (a *Adapter) Quota(_ context.Context, _ string) (adapter.QuotaSnapshot, error) {
-	return adapter.QuotaSnapshot{}, adapter.ErrQuotaUnsupported
 }
 
 func (a *Adapter) account(accountID string) (accountRuntime, error) {
