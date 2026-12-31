@@ -72,6 +72,7 @@ type Adapter struct {
 	journal            *Journal
 	client             *rpcClient
 	captcha            CaptchaSolver
+	providerSecrets    []string
 	accounts           map[string]accountRuntime
 	imageSubmitTimeout time.Duration
 	videoSubmitTimeout time.Duration
@@ -112,6 +113,8 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 	if defaultBase == "" {
 		defaultBase = DefaultBaseURL
 	}
+
+	providerSecrets := collectProviderSecrets(cfg, defaultBase)
 
 	var captchaBaseClient *http.Client
 	if cfg.CaptchaConfig != nil && cfg.CaptchaConfig.HTTPClient != nil {
@@ -158,6 +161,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 			initialTiers[cleanID] = canonicalTier
 		}
 
+		accSecrets := appendURLSecrets(slices.Clone(providerSecrets), cleanProxy, rawBase)
 		accounts[cleanID] = accountRuntime{
 			cfg: AccountConfig{
 				BaseURL:  rawBase,
@@ -168,7 +172,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 			baseURL:       parsedBase,
 			httpClient:    httpClient,
 			captchaClient: captchaClient,
-			secrets:       appendURLSecrets(nil, cleanProxy, rawBase),
+			secrets:       accSecrets,
 		}
 	}
 
@@ -213,6 +217,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		journal:            journal,
 		client:             newRPCClient(cfg.Vault, cfg.Sessions, clock),
 		captcha:            captchaSolver,
+		providerSecrets:    providerSecrets,
 		accounts:           accounts,
 		imageSubmitTimeout: imageTimeout,
 		videoSubmitTimeout: videoTimeout,

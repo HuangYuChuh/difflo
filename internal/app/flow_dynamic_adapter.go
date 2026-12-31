@@ -157,6 +157,39 @@ func (d *dynamicFlowAdapter) SeedAccountTier(accountID string, tier domain.FlowT
 	d.mu.Unlock()
 }
 
+func (d *dynamicFlowAdapter) AccountEmail(accountID string) string {
+	adp, release := d.acquire()
+	defer release()
+	if adp == nil {
+		return ""
+	}
+	return adp.AccountEmail(accountID)
+}
+
+func (d *dynamicFlowAdapter) RedactText(text string) string {
+	adp, release := d.acquire()
+	defer release()
+	if adp == nil {
+		return text
+	}
+	return adp.RedactText(text)
+}
+
+func (d *dynamicFlowAdapter) CheckAccountSession(ctx context.Context, accountID string) (flow.AccountSessionCheck, error) {
+	adp, release := d.acquire()
+	defer release()
+	if adp == nil {
+		return flow.AccountSessionCheck{AccountID: strings.TrimSpace(accountID)}, gateway.ErrServiceUnavailable
+	}
+	return adp.CheckAccountSession(ctx, accountID)
+}
+
+var (
+	_ flowTierAccessor  = (*dynamicFlowAdapter)(nil)
+	_ flowEmailAccessor = (*dynamicFlowAdapter)(nil)
+	_ flowInspector     = (*dynamicFlowAdapter)(nil)
+)
+
 func (d *dynamicFlowAdapter) Name() string                { return flow.ProviderName }
 func (d *dynamicFlowAdapter) Channel() domain.ChannelKind { return domain.ChannelWebSession }
 

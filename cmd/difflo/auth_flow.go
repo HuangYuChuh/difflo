@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"io"
@@ -221,11 +222,21 @@ func appendURLSecrets(secrets []string, rawURLs ...string) []string {
 			continue
 		}
 		if parsed, err := url.Parse(trimmed); err == nil && parsed.User != nil {
-			if pass, hasPass := parsed.User.Password(); hasPass && pass != "" {
+			user := parsed.User.Username()
+			if len(user) >= 3 {
+				secrets = append(secrets, user)
+			}
+			pass, hasPass := parsed.User.Password()
+			if hasPass && len(pass) >= 3 {
 				secrets = append(secrets, pass)
 			}
-			if userinfo := parsed.User.String(); userinfo != "" {
+			if userinfo := parsed.User.String(); userinfo != "" && (strings.Contains(userinfo, ":") || len(userinfo) >= 3) {
 				secrets = append(secrets, userinfo)
+			}
+			if user != "" || hasPass {
+				if encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass)); len(encoded) >= 4 {
+					secrets = append(secrets, encoded)
+				}
 			}
 		}
 	}
