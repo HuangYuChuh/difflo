@@ -15,16 +15,19 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 const (
 	DefaultImageSubmitTimeout  = 300 * time.Second
 	DefaultVideoSubmitTimeout  = 1500 * time.Second
+	DefaultVideoPollInterval   = 3 * time.Second
 	DefaultEngineSubmitTimeout = 26 * time.Minute
 
-	paramResolvedRequest = "resolved_image_request"
-	paramIdempotencyKey  = "idempotency_key"
+	paramResolvedRequest      = "resolved_image_request"
+	paramResolvedVideoRequest = "resolved_video_request"
+	paramIdempotencyKey       = "idempotency_key"
 )
 
 // AccountConfig 描述单个 Flow 账号的端点、凭据键与代理配置。
@@ -40,11 +43,14 @@ type Config struct {
 	BypassProxy        *bool
 	Vault              vault.Vault
 	Sessions           *SessionManager
+	AssetStore         staging.AssetStore
 	JournalPath        string
 	Accounts           map[string]AccountConfig
 	Captcha            CaptchaSolver
 	CaptchaConfig      *CaptchaConfig
 	ImageSubmitTimeout time.Duration
+	VideoSubmitTimeout time.Duration
+	VideoPollInterval  time.Duration
 	HTTPClient         *http.Client
 	Clock              func() time.Time
 }
@@ -57,15 +63,18 @@ type accountRuntime struct {
 	secrets       []string
 }
 
-// Adapter 实现基于 Google Flow web_session 的图片生成官方通道适配器。
+// Adapter 实现基于 Google Flow web_session 的图片与视频生成通道适配器。
 type Adapter struct {
 	vault              vault.Vault
 	sessions           *SessionManager
+	assets             staging.AssetStore
 	journal            *Journal
 	client             *rpcClient
 	captcha            CaptchaSolver
 	accounts           map[string]accountRuntime
 	imageSubmitTimeout time.Duration
+	videoSubmitTimeout time.Duration
+	videoPollInterval  time.Duration
 	clock              func() time.Time
 
 	projectMu sync.Mutex
@@ -84,6 +93,14 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 	imageTimeout := cfg.ImageSubmitTimeout
 	if imageTimeout <= 0 {
 		imageTimeout = DefaultImageSubmitTimeout
+	}
+	videoTimeout := cfg.VideoSubmitTimeout
+	if videoTimeout <= 0 {
+		videoTimeout = DefaultVideoSubmitTimeout
+	}
+	videoPoll := cfg.VideoPollInterval
+	if videoPoll <= 0 {
+		videoPoll = DefaultVideoPollInterval
 	}
 
 	bypassProxy := cfg.BypassProxy != nil && *cfg.BypassProxy
@@ -110,7 +127,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		httpClient := cfg.HTTPClient
 		var captchaClient *http.Client
 		if httpClient == nil {
-			clientTimeout := max(imageTimeout+30*time.Second, DefaultValidationTimeout)
+			clientTimeout := max(max(imageTimeout, videoTimeout)+30*time.Second, DefaultValidationTimeout)
 			httpClient, err = NewHTTPClient(clientTimeout, acc.ProxyURL, bypassProxy)
 			if err != nil {
 				return nil, fmt.Errorf("flow: account %q proxy config: %w", cleanID, err)
@@ -173,11 +190,14 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 	return &Adapter{
 		vault:              cfg.Vault,
 		sessions:           cfg.Sessions,
+		assets:             cfg.AssetStore,
 		journal:            journal,
 		client:             newRPCClient(cfg.Vault, cfg.Sessions, clock),
 		captcha:            captchaSolver,
 		accounts:           accounts,
 		imageSubmitTimeout: imageTimeout,
+		videoSubmitTimeout: videoTimeout,
+		videoPollInterval:  videoPoll,
 		clock:              clock,
 		projLocks:          make(map[string]*sync.Mutex),
 	}, nil
@@ -206,16 +226,17 @@ func (a *Adapter) Channel() domain.ChannelKind {
 
 func (a *Adapter) Capabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{
-		MediaKinds:    []domain.MediaKind{domain.MediaImage},
-		Models:        SupportedImageModels(),
-		AspectRatios:  SupportedAspectRatios(),
-		Resolutions:   SupportedResolutions(),
-		MaxReferences: 0,
-		SupportsRelax: false,
+		MediaKinds:     []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
+		Models:         SupportedModels(),
+		AspectRatios:   CapabilitiesAspectRatios(),
+		Resolutions:    CapabilitiesResolutions(),
+		MaxDurationSec: MaxVideoDurationSec,
+		MaxReferences:  MaxVideoReferences,
+		SupportsRelax:  false,
 	}
 }
 
-// Prepare 校验账号配置、Vault 会话 Cookie、打码配置与图片参数（零上游调用，零扣费）。
+// Prepare 校验账号配置、Vault 会话 Cookie、打码配置与请求参数（零上游调用，零扣费）。
 func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.JobSpec) (adapter.PreparedPayload, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -258,22 +279,40 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 		}
 	}
 
-	resolved, err := ResolveImageModel(spec)
-	if err != nil {
-		return adapter.PreparedPayload{}, err
+	params := map[string]any{
+		paramIdempotencyKey: strings.TrimSpace(spec.IdempotencyKey),
+	}
+	switch spec.Kind {
+	case domain.MediaImage:
+		resolved, err := ResolveImageModel(spec)
+		if err != nil {
+			if errors.Is(err, ErrInvalidParameter) {
+				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
+			}
+			return adapter.PreparedPayload{}, err
+		}
+		params[paramResolvedRequest] = resolved
+	case domain.MediaVideo:
+		resolved, err := a.resolveVideoWithAssets(ctx, spec)
+		if err != nil {
+			if errors.Is(err, ErrInvalidParameter) {
+				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
+			}
+			return adapter.PreparedPayload{}, err
+		}
+		params[paramResolvedVideoRequest] = resolved
+	default:
+		return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: unsupported media kind %q", adapter.ErrCandidateIneligible, ErrInvalidParameter, spec.Kind)
 	}
 
 	return adapter.PreparedPayload{
 		Provider:  ProviderName,
 		AccountID: accountID,
-		Params: map[string]any{
-			paramResolvedRequest: resolved,
-			paramIdempotencyKey:  strings.TrimSpace(spec.IdempotencyKey),
-		},
+		Params:    params,
 	}, nil
 }
 
-// Submit 通过 SQLite 提交日志防双扣，自动复用账号默认项目、求解 reCAPTCHA 并执行 Flow 生图。
+// Submit 通过 SQLite 提交日志防双扣，自动复用账号默认项目、求解 reCAPTCHA 并执行 Flow 生图或生视频。
 func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -282,14 +321,17 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	if err != nil {
 		return adapter.UpstreamReceipt{}, err
 	}
-	resolved, ok := prepared.Params[paramResolvedRequest].(ResolvedImageRequest)
-	if !ok {
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: prepared payload missing resolved image request", ErrInvalidParameter)
-	}
 	idemKey, _ := prepared.Params[paramIdempotencyKey].(string)
 	idemKey = strings.TrimSpace(idemKey)
 	if idemKey == "" {
 		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: idempotency_key is required", ErrInvalidParameter)
+	}
+	if resolvedVideo, ok := prepared.Params[paramResolvedVideoRequest].(ResolvedVideoRequest); ok {
+		return a.submitVideo(ctx, prepared.AccountID, acc, resolvedVideo, idemKey)
+	}
+	resolved, ok := prepared.Params[paramResolvedRequest].(ResolvedImageRequest)
+	if !ok {
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: prepared payload missing resolved request", ErrInvalidParameter)
 	}
 
 	if receipt, handled, err := a.checkExistingJournal(ctx, prepared.AccountID, idemKey); handled {
@@ -485,7 +527,7 @@ func statusFromJournalRecord(rec JournalRecord) (adapter.UpstreamStatus, error) 
 		}
 		errText := strings.TrimSpace(rec.ErrorText)
 		if errText == "" {
-			errText = "flow image generation failed"
+			errText = "flow generation failed"
 		}
 		return adapter.UpstreamStatus{
 			Phase:     domain.PhaseFailed,
