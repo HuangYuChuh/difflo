@@ -19,6 +19,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
+	"github.com/HuangYuChuh/difflo/internal/ledger"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -32,6 +33,11 @@ const (
 
 type cooldownReasonReader interface {
 	CooldownReason(ctx context.Context, accountID string) (string, error)
+}
+
+type accountHealthEnableDisabler interface {
+	EnableAccount(ctx context.Context, accountID string) error
+	DisableAccount(ctx context.Context, accountID string, reason string) error
 }
 
 type flowConsoleRecord struct {
@@ -57,201 +63,6 @@ type persistedFlowCatalog struct {
 	Version  int                 `json:"version"`
 	Accounts []flowConsoleRecord `json:"accounts"`
 	Deleted  map[string]bool     `json:"deleted,omitempty"`
-}
-
-type flowAdapterSlot struct {
-	adapter *flow.Adapter
-	refs    int
-	retired bool
-	closed  bool
-}
-
-type dynamicFlowAdapter struct {
-	mu       sync.Mutex
-	closed   bool
-	current  *flowAdapterSlot
-	draining []*flowAdapterSlot
-}
-
-func newDynamicFlowAdapter(initial *flow.Adapter) *dynamicFlowAdapter {
-	d := &dynamicFlowAdapter{}
-	if initial != nil {
-		d.current = &flowAdapterSlot{adapter: initial}
-	}
-	return d
-}
-
-func (d *dynamicFlowAdapter) acquire() (*flow.Adapter, func()) {
-	if d == nil {
-		return nil, func() {}
-	}
-	d.mu.Lock()
-	if d.closed || d.current == nil || d.current.adapter == nil {
-		d.mu.Unlock()
-		return nil, func() {}
-	}
-	slot := d.current
-	slot.refs++
-	d.mu.Unlock()
-	return slot.adapter, func() { d.release(slot) }
-}
-
-func (d *dynamicFlowAdapter) release(slot *flowAdapterSlot) {
-	if d == nil || slot == nil {
-		return
-	}
-	var toClose *flow.Adapter
-	d.mu.Lock()
-	slot.refs--
-	if slot.retired && slot.refs <= 0 && !slot.closed {
-		slot.closed = true
-		toClose = slot.adapter
-		d.draining = slices.DeleteFunc(d.draining, func(s *flowAdapterSlot) bool { return s == slot })
-	}
-	d.mu.Unlock()
-	if toClose != nil {
-		_ = toClose.Close()
-	}
-}
-
-func (d *dynamicFlowAdapter) swap(next *flow.Adapter) {
-	if d == nil {
-		if next != nil {
-			_ = next.Close()
-		}
-		return
-	}
-	var toClose *flow.Adapter
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		if next != nil {
-			_ = next.Close()
-		}
-		return
-	}
-	prev := d.current
-	if next != nil {
-		d.current = &flowAdapterSlot{adapter: next}
-	} else {
-		d.current = nil
-	}
-	if prev != nil {
-		prev.retired = true
-		if prev.refs <= 0 && !prev.closed {
-			prev.closed = true
-			toClose = prev.adapter
-		} else if !prev.closed {
-			d.draining = append(d.draining, prev)
-		}
-	}
-	d.mu.Unlock()
-	if toClose != nil {
-		_ = toClose.Close()
-	}
-}
-
-func (d *dynamicFlowAdapter) Name() string                { return flow.ProviderName }
-func (d *dynamicFlowAdapter) Channel() domain.ChannelKind { return domain.ChannelWebSession }
-
-func (d *dynamicFlowAdapter) Capabilities() domain.CapabilitySet {
-	adp, release := d.acquire()
-	defer release()
-	if adp != nil {
-		return adp.Capabilities()
-	}
-	return defaultFlowCapabilities()
-}
-
-func (d *dynamicFlowAdapter) Prepare(ctx context.Context, accountID string, spec domain.JobSpec) (adapter.PreparedPayload, error) {
-	adp, release := d.acquire()
-	defer release()
-	if adp == nil {
-		return adapter.PreparedPayload{}, gateway.ErrServiceUnavailable
-	}
-	return adp.Prepare(ctx, accountID, spec)
-}
-
-func (d *dynamicFlowAdapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
-	adp, release := d.acquire()
-	defer release()
-	if adp == nil {
-		return adapter.UpstreamReceipt{}, gateway.ErrServiceUnavailable
-	}
-	return adp.Submit(ctx, prepared)
-}
-
-func (d *dynamicFlowAdapter) Poll(ctx context.Context, receipt adapter.UpstreamReceipt) (adapter.UpstreamStatus, error) {
-	adp, release := d.acquire()
-	defer release()
-	if adp == nil {
-		return adapter.UpstreamStatus{}, gateway.ErrServiceUnavailable
-	}
-	return adp.Poll(ctx, receipt)
-}
-
-func (d *dynamicFlowAdapter) Reconcile(ctx context.Context, accountID, idempotencyKey string) (adapter.UpstreamStatus, error) {
-	adp, release := d.acquire()
-	defer release()
-	if adp == nil {
-		return adapter.UpstreamStatus{}, gateway.ErrServiceUnavailable
-	}
-	return adp.Reconcile(ctx, accountID, idempotencyKey)
-}
-
-func (d *dynamicFlowAdapter) Quota(ctx context.Context, accountID string) (adapter.QuotaSnapshot, error) {
-	adp, release := d.acquire()
-	defer release()
-	if adp == nil {
-		return adapter.QuotaSnapshot{}, adapter.ErrQuotaUnsupported
-	}
-	return adp.Quota(ctx, accountID)
-}
-
-func (d *dynamicFlowAdapter) Close() error {
-	if d == nil {
-		return nil
-	}
-	var toClose []*flow.Adapter
-	d.mu.Lock()
-	d.closed = true
-	if d.current != nil && !d.current.closed {
-		d.current.retired = true
-		d.current.closed = true
-		if d.current.adapter != nil {
-			toClose = append(toClose, d.current.adapter)
-		}
-	}
-	d.current = nil
-	for _, slot := range d.draining {
-		if slot != nil && !slot.closed {
-			slot.closed = true
-			if slot.adapter != nil {
-				toClose = append(toClose, slot.adapter)
-			}
-		}
-	}
-	d.draining = nil
-	d.mu.Unlock()
-	var errs []error
-	for _, adp := range toClose {
-		if err := adp.Close(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func defaultFlowCapabilities() domain.CapabilitySet {
-	return domain.CapabilitySet{
-		MediaKinds:     []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
-		Models:         flow.SupportedModels(),
-		AspectRatios:   flow.CapabilitiesAspectRatios(),
-		Resolutions:    flow.CapabilitiesResolutions(),
-		MaxDurationSec: flow.MaxVideoDurationSec,
-		MaxReferences:  flow.MaxVideoReferences,
-		SupportsRelax:  false,
-	}
 }
 
 type flowConsoleService struct {
@@ -348,7 +159,7 @@ func initFlowConsole(
 			BaseURL:          acc.BaseURL,
 			ProxyURL:         acc.ProxyURL,
 			Enabled:          acc.Enabled,
-			Tier:             "unknown",
+			Tier:             normalizeConsoleTier(acc.Tier),
 			Credits:          initCredits,
 			SeedBuckets:      slices.Clone(acc.Buckets),
 			Priority:         acc.Priority,
@@ -369,6 +180,14 @@ func initFlowConsole(
 			persisted.VaultKey = firstNonEmptyStr(persisted.VaultKey, prev.VaultKey)
 			persisted.Email = firstNonEmptyStr(persisted.Email, prev.Email)
 			persisted.SeedBuckets = slices.Clone(prev.SeedBuckets)
+			if _, hasPersistedTier := domain.ParseFlowTier(persisted.Tier); !hasPersistedTier {
+				if prevTier, hasPrevTier := domain.ParseFlowTier(prev.Tier); hasPrevTier {
+					persisted.Tier = string(prevTier)
+				}
+			}
+			if persisted.MaxConcurrency == 0 && persisted.ImageConcurrency == 0 && persisted.VideoConcurrency == 0 && prev.MaxConcurrency > 0 {
+				persisted.MaxConcurrency = prev.MaxConcurrency
+			}
 		}
 		if persisted.ID == "" {
 			persisted.ID = flow.CanonicalEmail(persisted.Email)
@@ -488,20 +307,33 @@ func (s *flowConsoleService) persistCatalogLocked() error {
 	return setErr
 }
 
-func (s *flowConsoleService) commitCatalogMutationLocked(mutate func()) error {
+func (s *flowConsoleService) commitCatalogMutationLocked(mutate func(), syncAfter ...func() error) error {
 	prevRecords := make(map[string]flowConsoleRecord, len(s.records))
 	for id, rec := range s.records {
 		prevRecords[id] = cloneFlowRecord(rec)
 	}
 	prevOrder := slices.Clone(s.order)
 	prevDeleted := maps.Clone(s.deleted)
-
-	mutate()
-	if err := s.persistCatalogLocked(); err != nil {
+	rollback := func() {
 		s.records = prevRecords
 		s.order = prevOrder
 		s.deleted = prevDeleted
+	}
+
+	mutate()
+	if err := s.persistCatalogLocked(); err != nil {
+		rollback()
 		return err
+	}
+	for _, fn := range syncAfter {
+		if fn == nil {
+			continue
+		}
+		if err := fn(); err != nil {
+			rollback()
+			_ = s.persistCatalogLocked()
+			return err
+		}
 	}
 	return nil
 }
@@ -540,15 +372,21 @@ func (s *flowConsoleService) findMatchingIDLocked(id, email string) string {
 	return ""
 }
 
+func normalizeConsoleTier(raw string) string {
+	if parsed, ok := domain.ParseFlowTier(raw); ok {
+		return string(parsed)
+	}
+	if norm, err := gateway.NormalizeFlowTier(raw); err == nil && norm != "" {
+		return norm
+	}
+	return "unknown"
+}
+
 func (s *flowConsoleService) upsertRecordLocked(rec flowConsoleRecord) {
 	rec.ID = strings.TrimSpace(rec.ID)
 	rec.Email = flow.CanonicalEmail(rec.Email)
 	rec.Alias = firstNonEmptyStr(rec.Alias, rec.Email, rec.ID)
-	if tier, err := gateway.NormalizeFlowTier(rec.Tier); err == nil {
-		rec.Tier = tier
-	} else {
-		rec.Tier = "unknown"
-	}
+	rec.Tier = normalizeConsoleTier(rec.Tier)
 	if _, exists := s.records[rec.ID]; !exists {
 		s.order = append(s.order, rec.ID)
 	}
@@ -592,12 +430,12 @@ func (s *flowConsoleService) syncStandaloneVaultSessionsLocked() {
 	}
 }
 
-func (s *flowConsoleService) effectiveMaxConcurrency(rec flowConsoleRecord) int {
-	if rec.ImageConcurrency > 0 || rec.VideoConcurrency > 0 {
-		return max(1, rec.ImageConcurrency+rec.VideoConcurrency)
-	}
+func defaultDisplayMaxConcurrency(rec flowConsoleRecord) int {
 	if rec.MaxConcurrency > 0 {
 		return rec.MaxConcurrency
+	}
+	if rec.ImageConcurrency > 0 || rec.VideoConcurrency > 0 {
+		return 0
 	}
 	return 1
 }
@@ -620,16 +458,21 @@ func (s *flowConsoleService) toAccountConfig(rec flowConsoleRecord) config.Accou
 			KnownExact: false,
 		}}
 	}
+	var cfgTier string
+	if parsedTier, ok := domain.ParseFlowTier(rec.Tier); ok {
+		cfgTier = string(parsedTier)
+	}
 	return config.AccountConfig{
 		ID:               rec.ID,
 		Provider:         flow.ProviderName,
 		Alias:            firstNonEmptyStr(rec.Alias, rec.Email, rec.ID),
+		Tier:             cfgTier,
 		Channel:          domain.ChannelWebSession,
 		Enabled:          rec.Enabled && s.providerActive,
 		Priority:         rec.Priority,
-		MaxConcurrency:   s.effectiveMaxConcurrency(rec),
-		ImageConcurrency: rec.ImageConcurrency,
-		VideoConcurrency: rec.VideoConcurrency,
+		MaxConcurrency:   max(0, rec.MaxConcurrency),
+		ImageConcurrency: max(0, rec.ImageConcurrency),
+		VideoConcurrency: max(0, rec.VideoConcurrency),
 		ProxyURL:         rec.ProxyURL,
 		BaseURL:          rec.BaseURL,
 		VaultKey:         rec.VaultKey,
@@ -651,14 +494,113 @@ func (s *flowConsoleService) toLedgerState(rec flowConsoleRecord) domain.Account
 	} else if s.dynAdapter != nil {
 		caps = s.dynAdapter.Capabilities()
 	}
-	return toAccountState(s.toAccountConfig(rec), staticCapsAdapter{caps: caps})
+	st := toAccountState(s.toAccountConfig(rec), staticCapsAdapter{caps: caps})
+	if st.Email == "" && rec.Email != "" {
+		st.Email = rec.Email
+	}
+	if !st.Enabled && rec.DisabledReason != "" {
+		st.DisabledReason = vault.Redact(rec.DisabledReason)
+	}
+	return st
 }
 
-func (s *flowConsoleService) syncAccountToLedgerLocked(ctx context.Context, rec flowConsoleRecord, overwriteCredits bool) error {
+func (s *flowConsoleService) lookupLedgerAccountLocked(ctx context.Context, accountID string) (domain.AccountState, bool) {
+	if s.rt == nil || s.rt.Ledger == nil {
+		return domain.AccountState{}, false
+	}
+	snap, err := s.rt.Ledger.Snapshot(ctx)
+	if err != nil {
+		return domain.AccountState{}, false
+	}
+	for _, st := range snap {
+		if st.ID == accountID {
+			return st, true
+		}
+	}
+	return domain.AccountState{}, false
+}
+
+func (s *flowConsoleService) syncSessionDisabledLocked(accountID string, disabled bool) {
+	if s.rt != nil && s.rt.FlowSessions != nil {
+		s.rt.FlowSessions.SetAccountDisabled(accountID, disabled)
+	}
+	if s.sessions != nil && (s.rt == nil || s.sessions != s.rt.FlowSessions) {
+		s.sessions.SetAccountDisabled(accountID, disabled)
+	}
+}
+
+func (s *flowConsoleService) OnAccountDisabled(accountID string) {
+	s.mu.Lock()
+	s.syncSessionDisabledLocked(accountID, true)
+	s.mu.Unlock()
+}
+
+func (s *flowConsoleService) setLedgerAccountEnabledLocked(ctx context.Context, accountID string, enabled bool, reason string) error {
+	s.syncSessionDisabledLocked(accountID, !enabled)
 	if s.rt == nil || s.rt.Ledger == nil {
 		return nil
 	}
-	state := s.toLedgerState(rec)
+	if !enabled && strings.TrimSpace(reason) == "" && !s.providerActive {
+		reason = "flow provider disabled in config"
+	}
+	if mgr, ok := s.rt.Ledger.(accountHealthEnableDisabler); ok {
+		if enabled {
+			return mgr.EnableAccount(ctx, accountID)
+		}
+		return mgr.DisableAccount(ctx, accountID, reason)
+	}
+	cleanReason := vault.Redact(strings.TrimSpace(reason))
+	if !enabled && cleanReason == "" {
+		cleanReason = "manually disabled"
+	}
+	if registrar, ok := s.rt.Ledger.(accountRegistrar); ok {
+		for attempt := 0; attempt < 4; attempt++ {
+			existing, epochs, err := registrar.QuotaSnapshot(ctx)
+			if err != nil {
+				return err
+			}
+			for _, prev := range existing {
+				if prev.ID == accountID {
+					prev.Enabled = enabled
+					if enabled {
+						prev.DisabledReason = ""
+						prev.ConsecutiveFailures = 0
+						prev.Health.CooldownUntil = nil
+						prev.Health.RequiresProbe = false
+					} else {
+						prev.DisabledReason = cleanReason
+					}
+					applied, cErr := registrar.ConfigureAccount(ctx, prev, epochs[accountID])
+					if cErr != nil || applied {
+						return cErr
+					}
+					break
+				}
+			}
+		}
+	}
+	if upserter, ok := s.rt.Ledger.(accountUpserter); ok {
+		if prev, found := s.lookupLedgerAccountLocked(ctx, accountID); found {
+			prev.Enabled = enabled
+			if enabled {
+				prev.DisabledReason = ""
+				prev.ConsecutiveFailures = 0
+				prev.Health.CooldownUntil = nil
+				prev.Health.RequiresProbe = false
+			} else {
+				prev.DisabledReason = cleanReason
+			}
+			return upserter.UpsertAccount(ctx, prev)
+		}
+	}
+	return nil
+}
+
+func (s *flowConsoleService) syncAccountToLedgerLocked(ctx context.Context, rec flowConsoleRecord, overwriteCredits bool, clearTier bool) error {
+	if s.rt == nil || s.rt.Ledger == nil {
+		return nil
+	}
+	baseState := s.toLedgerState(rec)
 	if !overwriteCredits {
 		if registrar, ok := s.rt.Ledger.(accountRegistrar); ok {
 			for attempt := 0; attempt < 4; attempt++ {
@@ -666,9 +608,13 @@ func (s *flowConsoleService) syncAccountToLedgerLocked(ctx context.Context, rec 
 				if err != nil {
 					return err
 				}
+				state := baseState
 				for _, prev := range existing {
 					if prev.ID == state.ID {
-						state.Health = prev.Health
+						state = mergePersistedAccountState(state, prev)
+						if clearTier {
+							state.Tier = domain.FlowTierUnknown
+						}
 						break
 					}
 				}
@@ -677,20 +623,51 @@ func (s *flowConsoleService) syncAccountToLedgerLocked(ctx context.Context, rec 
 					return err
 				}
 				if applied {
+					if s.dynAdapter != nil {
+						if clearTier {
+							s.dynAdapter.SeedAccountTier(state.ID, domain.FlowTierUnknown)
+						} else if state.Tier != domain.FlowTierUnknown {
+							s.dynAdapter.SeedAccountTier(state.ID, state.Tier)
+						}
+					}
 					return nil
 				}
 			}
 		}
 	}
+	state := baseState
+	if prev, ok := s.lookupLedgerAccountLocked(ctx, state.ID); ok {
+		state = mergePersistedAccountState(state, prev)
+		if clearTier {
+			state.Tier = domain.FlowTierUnknown
+		}
+	}
 	if upserter, ok := s.rt.Ledger.(accountUpserter); ok {
-		return upserter.UpsertAccount(ctx, state)
+		if err := upserter.UpsertAccount(ctx, state); err != nil {
+			return err
+		}
+	}
+	if s.dynAdapter != nil {
+		if clearTier {
+			s.dynAdapter.SeedAccountTier(state.ID, domain.FlowTierUnknown)
+		} else if state.Tier != domain.FlowTierUnknown {
+			s.dynAdapter.SeedAccountTier(state.ID, state.Tier)
+		}
 	}
 	return nil
 }
 
-func (s *flowConsoleService) disableInLedgerLocked(ctx context.Context, accountID string) error {
+func (s *flowConsoleService) disableInLedgerLocked(ctx context.Context, accountID string, reason string) error {
+	s.syncSessionDisabledLocked(accountID, true)
 	if s.rt == nil || s.rt.Ledger == nil {
 		return nil
+	}
+	if mgr, ok := s.rt.Ledger.(accountHealthEnableDisabler); ok {
+		err := mgr.DisableAccount(ctx, accountID, reason)
+		if errors.Is(err, ledger.ErrAccountNotFound) {
+			return nil
+		}
+		return err
 	}
 	registrar, ok := s.rt.Ledger.(accountRegistrar)
 	if !ok {
@@ -728,9 +705,26 @@ func (s *flowConsoleService) refreshDynamicAdapterLocked(ctx context.Context) er
 	if !s.providerActive {
 		return nil
 	}
+	ledgerByID := make(map[string]domain.AccountState)
+	if s.rt != nil && s.rt.Ledger != nil {
+		if snap, err := s.rt.Ledger.Snapshot(ctx); err == nil {
+			for _, st := range snap {
+				ledgerByID[st.ID] = st
+			}
+		}
+	}
 	accounts := make([]config.AccountConfig, 0, len(s.order))
 	for _, id := range s.order {
-		accounts = append(accounts, s.toAccountConfig(s.records[id]))
+		acc := s.toAccountConfig(s.records[id])
+		if st, ok := ledgerByID[id]; ok {
+			if !st.Enabled {
+				acc.Enabled = false
+			}
+			if acc.Tier == "" && st.Tier.Canonical() != domain.FlowTierUnknown {
+				acc.Tier = string(st.Tier.Canonical())
+			}
+		}
+		accounts = append(accounts, acc)
 	}
 	sessions, _, err := configuredFlowSessions(s.cfg, accounts, s.vault, s.flowHTTPClient)
 	if err != nil {

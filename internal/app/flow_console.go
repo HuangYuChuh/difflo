@@ -141,18 +141,41 @@ func (s *flowConsoleService) buildViewLocked(
 	}
 
 	var (
-		credits        *float64
-		creditsKnown   bool
-		creditsDisplay = "unknown"
-		activeSlots    int
-		maxConc        = s.effectiveMaxConcurrency(rec)
-		inCooldown     bool
-		cooldownReason string
+		credits             *float64
+		creditsKnown        bool
+		creditsDisplay      = "unknown"
+		tier                = normalizeConsoleTier(rec.Tier)
+		imgConc             = max(0, rec.ImageConcurrency)
+		vidConc             = max(0, rec.VideoConcurrency)
+		maxConc             = defaultDisplayMaxConcurrency(rec)
+		activeSlots         int
+		activeImageSlots    int
+		activeVideoSlots    int
+		consecutiveFailures int
+		inCooldown          bool
+		cooldownReason      string
+		effectiveEnabled    = rec.Enabled && s.providerActive
+		disabledReason      = vault.Redact(rec.DisabledReason)
 	)
 	if st, hasLedger := ledgerByID[rec.ID]; hasLedger {
+		if stEmail := flow.CanonicalEmail(st.Email); stEmail != "" {
+			email = stEmail
+		}
+		if stTier := st.Tier.Canonical(); stTier != domain.FlowTierUnknown {
+			tier = string(stTier)
+		}
 		activeSlots = st.ActiveSlots
-		if st.MaxConcurrency > 0 {
-			maxConc = st.MaxConcurrency
+		activeImageSlots = st.ActiveImageSlots
+		activeVideoSlots = st.ActiveVideoSlots
+		consecutiveFailures = st.ConsecutiveFailures
+		maxConc = st.MaxConcurrency
+		imgConc = st.ImageConcurrency
+		vidConc = st.VideoConcurrency
+		if !st.Enabled {
+			effectiveEnabled = false
+			disabledReason = firstNonEmptyStr(vault.Redact(st.DisabledReason), disabledReason)
+		} else if !effectiveEnabled && disabledReason == "" && st.DisabledReason != "" {
+			disabledReason = vault.Redact(st.DisabledReason)
 		}
 		for _, b := range st.Buckets {
 			if b.Kind == domain.BucketMonthlySub && b.KnownExact {
@@ -182,11 +205,9 @@ func (s *flowConsoleService) buildViewLocked(
 		creditsDisplay = strconv.FormatFloat(val, 'f', -1, 64)
 	}
 
-	effectiveEnabled := rec.Enabled && s.providerActive
 	var (
-		status         gateway.FlowAccountStatus
-		disabledReason = rec.DisabledReason
-		statusReason   string
+		status       gateway.FlowAccountStatus
+		statusReason string
 	)
 	switch {
 	case !effectiveEnabled:
@@ -207,27 +228,30 @@ func (s *flowConsoleService) buildViewLocked(
 
 	redactedProxy := gateway.RedactProxyURL(rec.ProxyURL)
 	return gateway.FlowAccountView{
-		ID:               rec.ID,
-		Email:            email,
-		Alias:            firstNonEmptyStr(rec.Alias, email, rec.ID),
-		Tier:             firstNonEmptyStr(rec.Tier, "unknown"),
-		Credits:          credits,
-		CreditsKnown:     creditsKnown,
-		CreditsDisplay:   creditsDisplay,
-		Status:           status,
-		Enabled:          effectiveEnabled,
-		DisabledReason:   gateway.SanitizeMessage(disabledReason),
-		StatusReason:     gateway.SanitizeMessage(statusReason),
-		Proxy:            redactedProxy,
-		HasProxy:         redactedProxy != "",
-		HasProxyPassword: gateway.ProxyHasPassword(rec.ProxyURL),
-		Priority:         rec.Priority,
-		ImageConcurrency: rec.ImageConcurrency,
-		VideoConcurrency: rec.VideoConcurrency,
-		MaxConcurrency:   maxConc,
-		ActiveSlots:      activeSlots,
-		HasSession:       hasSession,
-		UpdatedAt:        rec.UpdatedAt,
+		ID:                  rec.ID,
+		Email:               email,
+		Alias:               firstNonEmptyStr(rec.Alias, email, rec.ID),
+		Tier:                tier,
+		Credits:             credits,
+		CreditsKnown:        creditsKnown,
+		CreditsDisplay:      creditsDisplay,
+		Status:              status,
+		Enabled:             effectiveEnabled,
+		DisabledReason:      gateway.SanitizeMessage(disabledReason),
+		StatusReason:        gateway.SanitizeMessage(statusReason),
+		ConsecutiveFailures: consecutiveFailures,
+		Proxy:               redactedProxy,
+		HasProxy:            redactedProxy != "",
+		HasProxyPassword:    gateway.ProxyHasPassword(rec.ProxyURL),
+		Priority:            rec.Priority,
+		ImageConcurrency:    imgConc,
+		VideoConcurrency:    vidConc,
+		MaxConcurrency:      maxConc,
+		ActiveSlots:         activeSlots,
+		ActiveImageSlots:    activeImageSlots,
+		ActiveVideoSlots:    activeVideoSlots,
+		HasSession:          hasSession,
+		UpdatedAt:           rec.UpdatedAt,
 	}
 }
 
@@ -269,7 +293,7 @@ func (s *flowConsoleService) ImportAccount(ctx context.Context, input gateway.Fl
 	if updated && credits == nil {
 		credits = cloneFloatPtr(prev.Credits)
 	}
-	disabledReason := input.DisabledReason
+	disabledReason := vault.Redact(gateway.SanitizeMessage(input.DisabledReason))
 	if !input.Enabled && disabledReason == "" {
 		disabledReason = "disabled on import"
 	}
@@ -277,6 +301,10 @@ func (s *flowConsoleService) ImportAccount(ctx context.Context, input gateway.Fl
 		disabledReason = ""
 	}
 
+	maxConc := input.MaxConcurrency
+	if updated && maxConc == 0 && input.ImageConcurrency == 0 && input.VideoConcurrency == 0 && prev.MaxConcurrency > 0 {
+		maxConc = prev.MaxConcurrency
+	}
 	rec := flowConsoleRecord{
 		ID:               accountID,
 		Email:            email,
@@ -291,19 +319,22 @@ func (s *flowConsoleService) ImportAccount(ctx context.Context, input gateway.Fl
 		Priority:         input.Priority,
 		ImageConcurrency: input.ImageConcurrency,
 		VideoConcurrency: input.VideoConcurrency,
+		MaxConcurrency:   maxConc,
 		UpdatedAt:        now,
 	}
 	if err := s.commitCatalogMutationLocked(func() {
 		delete(s.deleted, accountID)
 		delete(s.deleted, email)
 		s.upsertRecordLocked(rec)
+	}, func() error {
+		if err := s.syncAccountToLedgerLocked(ctx, s.records[accountID], input.Credits != nil || !updated, false); err != nil {
+			return err
+		}
+		if err := s.setLedgerAccountEnabledLocked(ctx, accountID, input.Enabled && s.providerActive, s.records[accountID].DisabledReason); err != nil {
+			return err
+		}
+		return s.refreshDynamicAdapterLocked(ctx)
 	}); err != nil {
-		return gateway.FlowAccountView{}, false, err
-	}
-	if err := s.syncAccountToLedgerLocked(ctx, s.records[accountID], input.Credits != nil || !updated); err != nil {
-		return gateway.FlowAccountView{}, false, err
-	}
-	if err := s.refreshDynamicAdapterLocked(ctx); err != nil {
 		return gateway.FlowAccountView{}, false, err
 	}
 
@@ -376,6 +407,7 @@ func (s *flowConsoleService) UpdateAccount(ctx context.Context, accountID string
 		rec.VaultKey = vk
 	}
 
+	prevLedger, hasPrevLedger := s.lookupLedgerAccountLocked(ctx, rec.ID)
 	if patch.Alias != nil {
 		rec.Alias = firstNonEmptyStr(*patch.Alias, rec.Email, rec.ID)
 	}
@@ -385,11 +417,17 @@ func (s *flowConsoleService) UpdateAccount(ctx context.Context, accountID string
 	if patch.VideoConcurrency != nil {
 		rec.VideoConcurrency = *patch.VideoConcurrency
 	}
+	if patch.MaxConcurrency != nil {
+		rec.MaxConcurrency = *patch.MaxConcurrency
+	}
 	if patch.Priority != nil {
 		rec.Priority = *patch.Priority
 	}
+	var clearTier bool
 	if patch.Tier != nil {
 		rec.Tier = *patch.Tier
+		_, validTier := domain.ParseFlowTier(*patch.Tier)
+		clearTier = !validTier
 	}
 	overwriteCredits := false
 	if patch.ClearCredits {
@@ -399,28 +437,45 @@ func (s *flowConsoleService) UpdateAccount(ctx context.Context, accountID string
 		rec.Credits = cloneFloatPtr(patch.Credits)
 		overwriteCredits = true
 	}
+	var shouldSyncEnable, targetEnable bool
 	if patch.Enabled != nil {
 		rec.Enabled = *patch.Enabled
+		shouldSyncEnable = true
+		targetEnable = rec.Enabled && s.providerActive
 		if rec.Enabled {
 			rec.DisabledReason = ""
+		} else if patch.DisabledReason == nil && hasPrevLedger && !prevLedger.Enabled && strings.TrimSpace(prevLedger.DisabledReason) != "" {
+			rec.DisabledReason = vault.Redact(prevLedger.DisabledReason)
 		} else if rec.DisabledReason == "" {
 			rec.DisabledReason = "disabled via web console"
 		}
 	}
 	if patch.DisabledReason != nil {
-		rec.DisabledReason = *patch.DisabledReason
+		cleanPatchReason := vault.Redact(gateway.SanitizeMessage(*patch.DisabledReason))
+		if rec.Enabled && !(hasPrevLedger && !prevLedger.Enabled) {
+			rec.DisabledReason = ""
+		} else {
+			rec.Enabled = false
+			rec.DisabledReason = firstNonEmptyStr(cleanPatchReason, vault.Redact(prevLedger.DisabledReason), "disabled via web console")
+			shouldSyncEnable = true
+			targetEnable = false
+		}
 	}
 	rec.UpdatedAt = now
 
 	if err := s.commitCatalogMutationLocked(func() {
 		s.upsertRecordLocked(rec)
+	}, func() error {
+		if err := s.syncAccountToLedgerLocked(ctx, s.records[rec.ID], overwriteCredits, clearTier); err != nil {
+			return err
+		}
+		if shouldSyncEnable {
+			if err := s.setLedgerAccountEnabledLocked(ctx, rec.ID, targetEnable, s.records[rec.ID].DisabledReason); err != nil {
+				return err
+			}
+		}
+		return s.refreshDynamicAdapterLocked(ctx)
 	}); err != nil {
-		return gateway.FlowAccountView{}, err
-	}
-	if err := s.syncAccountToLedgerLocked(ctx, s.records[rec.ID], overwriteCredits); err != nil {
-		return gateway.FlowAccountView{}, err
-	}
-	if err := s.refreshDynamicAdapterLocked(ctx); err != nil {
 		return gateway.FlowAccountView{}, err
 	}
 	return s.singleViewLocked(ctx, rec.ID)
@@ -486,18 +541,20 @@ func (s *flowConsoleService) SetAccountEnabled(ctx context.Context, accountID st
 	if enabled {
 		rec.DisabledReason = ""
 	} else {
-		rec.DisabledReason = firstNonEmptyStr(gateway.SanitizeMessage(reason), "disabled via web console")
+		rec.DisabledReason = firstNonEmptyStr(vault.Redact(gateway.SanitizeMessage(reason)), "disabled via web console")
 	}
 	rec.UpdatedAt = time.Now().UTC()
 	if err := s.commitCatalogMutationLocked(func() {
 		s.upsertRecordLocked(rec)
+	}, func() error {
+		if err := s.syncAccountToLedgerLocked(ctx, s.records[rec.ID], false, false); err != nil {
+			return err
+		}
+		if err := s.setLedgerAccountEnabledLocked(ctx, rec.ID, enabled && s.providerActive, s.records[rec.ID].DisabledReason); err != nil {
+			return err
+		}
+		return s.refreshDynamicAdapterLocked(ctx)
 	}); err != nil {
-		return gateway.FlowAccountView{}, err
-	}
-	if err := s.syncAccountToLedgerLocked(ctx, s.records[rec.ID], false); err != nil {
-		return gateway.FlowAccountView{}, err
-	}
-	if err := s.refreshDynamicAdapterLocked(ctx); err != nil {
 		return gateway.FlowAccountView{}, err
 	}
 	return s.singleViewLocked(ctx, rec.ID)
@@ -530,7 +587,7 @@ func (s *flowConsoleService) DeleteAccount(ctx context.Context, accountID string
 	}); err != nil {
 		return err
 	}
-	if err := s.disableInLedgerLocked(ctx, targetID); err != nil {
+	if err := s.disableInLedgerLocked(ctx, targetID, "deleted via web console"); err != nil {
 		return err
 	}
 	return s.refreshDynamicAdapterLocked(ctx)
@@ -610,17 +667,22 @@ func (s *flowConsoleService) ExportAccounts(ctx context.Context, includeCredenti
 			credits = cloneFloatPtr(rec.Credits)
 		}
 
+		exportEnabled := rec.Enabled
+		if s.providerActive {
+			exportEnabled = view.Enabled
+		}
 		entry := gateway.FlowAccountExportEntry{
 			ID:               rec.ID,
-			Email:            firstNonEmptyStr(rec.Email, view.Email),
+			Email:            firstNonEmptyStr(view.Email, rec.Email),
 			Alias:            rec.Alias,
-			Enabled:          rec.Enabled,
-			DisabledReason:   rec.DisabledReason,
-			Tier:             rec.Tier,
+			Enabled:          exportEnabled,
+			DisabledReason:   firstNonEmptyStr(view.DisabledReason, rec.DisabledReason),
+			Tier:             firstNonEmptyStr(view.Tier, rec.Tier),
 			Credits:          credits,
 			Priority:         rec.Priority,
 			ImageConcurrency: rec.ImageConcurrency,
 			VideoConcurrency: rec.VideoConcurrency,
+			MaxConcurrency:   rec.MaxConcurrency,
 		}
 		if includeCredentials {
 			entry.ProxyURL = rec.ProxyURL
@@ -657,77 +719,6 @@ func (s *flowConsoleService) singleViewLocked(ctx context.Context, accountID str
 		}
 	}
 	return gateway.FlowAccountView{}, fmt.Errorf("%w: %s", gateway.ErrFlowAccountNotFound, gateway.SanitizeMessage(accountID))
-}
-
-func cloneFlowRecord(rec flowConsoleRecord) flowConsoleRecord {
-	out := rec
-	out.Credits = cloneFloatPtr(rec.Credits)
-	return out
-}
-
-func cloneFloatPtr(p *float64) *float64 {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
-}
-
-func collectAppFlowSecrets(rawCookies, proxyURL, endpoint string) []string {
-	var secrets []string
-	add := func(v string) {
-		trimmed := strings.TrimSpace(v)
-		if len(trimmed) >= minAppSecretScrubLen {
-			secrets = append(secrets, trimmed)
-		}
-	}
-	add(rawCookies)
-	if parsed, err := flow.ParseCookies(rawCookies); err == nil {
-		for _, c := range parsed {
-			add(c.Value)
-		}
-	}
-	for _, rawURL := range []string{proxyURL, endpoint} {
-		trimmed := strings.TrimSpace(rawURL)
-		if trimmed == "" {
-			continue
-		}
-		if u, err := url.Parse(trimmed); err == nil && u.User != nil {
-			if pass, ok := u.User.Password(); ok && pass != "" {
-				secrets = append(secrets, pass)
-			}
-			if ui := u.User.String(); ui != "" {
-				secrets = append(secrets, ui)
-			}
-		}
-	}
-	return secrets
-}
-
-func scrubAppSecrets(msg string, secrets ...string) string {
-	out := msg
-	for _, s := range secrets {
-		if s == "" || strings.EqualFold(s, vault.RedactedPlaceholder) {
-			continue
-		}
-		out = strings.ReplaceAll(out, s, vault.RedactedPlaceholder)
-		if esc := url.QueryEscape(s); esc != "" && esc != s {
-			out = strings.ReplaceAll(out, esc, vault.RedactedPlaceholder)
-		}
-		if pathEsc := url.PathEscape(s); pathEsc != "" && pathEsc != s {
-			out = strings.ReplaceAll(out, pathEsc, vault.RedactedPlaceholder)
-		}
-	}
-	return gateway.SanitizeMessage(out)
-}
-
-func firstNonEmptyStr(vals ...string) string {
-	for _, v := range vals {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }
 
 var _ gateway.FlowConsoleService = (*flowConsoleService)(nil)

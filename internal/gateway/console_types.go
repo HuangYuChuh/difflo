@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/HuangYuChuh/difflo/internal/domain"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -36,27 +37,30 @@ const (
 )
 
 type FlowAccountView struct {
-	ID               string            `json:"id"`
-	Email            string            `json:"email"`
-	Alias            string            `json:"alias"`
-	Tier             string            `json:"tier"`
-	Credits          *float64          `json:"credits"`
-	CreditsKnown     bool              `json:"credits_known"`
-	CreditsDisplay   string            `json:"credits_display"`
-	Status           FlowAccountStatus `json:"status"`
-	Enabled          bool              `json:"enabled"`
-	DisabledReason   string            `json:"disabled_reason,omitempty"`
-	StatusReason     string            `json:"status_reason,omitempty"`
-	Proxy            string            `json:"proxy"`
-	HasProxy         bool              `json:"has_proxy"`
-	HasProxyPassword bool              `json:"has_proxy_password"`
-	Priority         int               `json:"priority"`
-	ImageConcurrency int               `json:"image_concurrency"`
-	VideoConcurrency int               `json:"video_concurrency"`
-	MaxConcurrency   int               `json:"max_concurrency"`
-	ActiveSlots      int               `json:"active_slots"`
-	HasSession       bool              `json:"has_session"`
-	UpdatedAt        time.Time         `json:"updated_at,omitempty"`
+	ID                  string            `json:"id"`
+	Email               string            `json:"email"`
+	Alias               string            `json:"alias"`
+	Tier                string            `json:"tier"`
+	Credits             *float64          `json:"credits"`
+	CreditsKnown        bool              `json:"credits_known"`
+	CreditsDisplay      string            `json:"credits_display"`
+	Status              FlowAccountStatus `json:"status"`
+	Enabled             bool              `json:"enabled"`
+	DisabledReason      string            `json:"disabled_reason,omitempty"`
+	StatusReason        string            `json:"status_reason,omitempty"`
+	ConsecutiveFailures int               `json:"consecutive_failures,omitempty"`
+	Proxy               string            `json:"proxy"`
+	HasProxy            bool              `json:"has_proxy"`
+	HasProxyPassword    bool              `json:"has_proxy_password"`
+	Priority            int               `json:"priority"`
+	ImageConcurrency    int               `json:"image_concurrency"`
+	VideoConcurrency    int               `json:"video_concurrency"`
+	MaxConcurrency      int               `json:"max_concurrency"`
+	ActiveSlots         int               `json:"active_slots"`
+	ActiveImageSlots    int               `json:"active_image_slots"`
+	ActiveVideoSlots    int               `json:"active_video_slots"`
+	HasSession          bool              `json:"has_session"`
+	UpdatedAt           time.Time         `json:"updated_at,omitempty"`
 }
 
 type FlowAccountImportInput struct {
@@ -66,6 +70,7 @@ type FlowAccountImportInput struct {
 	ProxyURL         string
 	ImageConcurrency int
 	VideoConcurrency int
+	MaxConcurrency   int
 	Priority         int
 	Tier             string
 	Credits          *float64
@@ -79,6 +84,7 @@ type FlowAccountPatchInput struct {
 	ClearProxy       bool
 	ImageConcurrency *int
 	VideoConcurrency *int
+	MaxConcurrency   *int
 	Priority         *int
 	Tier             *string
 	Credits          *float64
@@ -125,6 +131,7 @@ type FlowAccountExportEntry struct {
 	Priority         int             `json:"priority"`
 	ImageConcurrency int             `json:"image_concurrency"`
 	VideoConcurrency int             `json:"video_concurrency"`
+	MaxConcurrency   int             `json:"max_concurrency,omitempty"`
 	ProxyURL         string          `json:"proxy_url,omitempty"`
 	Cookies          json.RawMessage `json:"cookies,omitempty"`
 }
@@ -148,20 +155,14 @@ type FlowConsoleService interface {
 }
 
 func NormalizeFlowTier(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "unknown":
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "unknown") {
 		return "unknown", nil
-	case "free":
-		return "Free", nil
-	case "plus":
-		return "Plus", nil
-	case "ult":
-		return "Ult", nil
-	case "ultra":
-		return "Ultra", nil
-	default:
-		return "", fmt.Errorf("%w: unsupported Flow tier %q", ErrInvalidRequest, raw)
 	}
+	if tier, ok := domain.ParseFlowTier(trimmed); ok {
+		return string(tier), nil
+	}
+	return "", fmt.Errorf("%w: unsupported Flow tier %q", ErrInvalidRequest, raw)
 }
 
 func ReplaceRedactedPlaceholder(raw, replacement string) string {

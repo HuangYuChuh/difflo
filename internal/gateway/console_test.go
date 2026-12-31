@@ -51,7 +51,10 @@ func (f *fakeFlowConsoleService) toView(a *fakeFlowConsoleAccount) FlowAccountVi
 	} else if status == "" {
 		status = FlowStatusActive
 	}
-	maxConc := max(1, a.imageConcurrency+a.videoConcurrency)
+	maxConc := 0
+	if a.imageConcurrency <= 0 && a.videoConcurrency <= 0 {
+		maxConc = 1
+	}
 	var credits *float64
 	creditsKnown := false
 	creditsDisplay := "unknown"

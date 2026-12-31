@@ -254,10 +254,20 @@
       const tdConc = document.createElement("td");
       const concMain = document.createElement("div");
       concMain.className = "mono";
-      concMain.textContent = `img:${acc.image_concurrency ?? 0} / vid:${acc.video_concurrency ?? 0}`;
+      const maxConc = acc.max_concurrency ?? 0;
+      const imgConc = acc.image_concurrency ?? 0;
+      const vidConc = acc.video_concurrency ?? 0;
+      concMain.textContent = maxConc > 0
+        ? `img:${imgConc} / vid:${vidConc} · max:${maxConc}`
+        : `img:${imgConc} / vid:${vidConc}`;
       const concSub = document.createElement("div");
       concSub.className = "cell-sub";
-      concSub.textContent = `priority ${acc.priority ?? 0} · active ${acc.active_slots ?? 0}/${acc.max_concurrency ?? 1}`;
+      const slotBreakdown = (imgConc > 0 || vidConc > 0)
+        ? ` (img ${acc.active_image_slots ?? 0}/${imgConc}, vid ${acc.active_video_slots ?? 0}/${vidConc})`
+        : "";
+      concSub.textContent = maxConc > 0
+        ? `priority ${acc.priority ?? 0} · active ${acc.active_slots ?? 0}/${maxConc}${slotBreakdown}`
+        : `priority ${acc.priority ?? 0} · active ${acc.active_slots ?? 0}${slotBreakdown}`;
       tdConc.append(concMain, concSub);
       tr.appendChild(tdConc);
 

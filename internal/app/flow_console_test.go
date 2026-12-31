@@ -137,7 +137,7 @@ func assertDiskFilesLeakNoSecrets(t *testing.T, dataDir string, secrets ...strin
 		t.Fatalf("ReadDir(%s): %v", dataDir, err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if entry.IsDir() || strings.HasSuffix(strings.ToLower(entry.Name()), ".lock") {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dataDir, entry.Name()))
@@ -430,9 +430,9 @@ func TestFlowConsoleEndToEndPersistenceLedgerRoutingAndRestart(t *testing.T) {
 		case "dreamina-keep":
 			sawDreamina = true
 		case aliceEmail:
-			sawAlice = st.Enabled && st.Priority == 4 && st.MaxConcurrency == 5
+			sawAlice = st.Enabled && st.Priority == 4 && st.MaxConcurrency == 0 && st.ImageConcurrency == 3 && st.VideoConcurrency == 2
 		case bobEmail:
-			sawBob = st.Enabled && st.MaxConcurrency == 2
+			sawBob = st.Enabled && st.MaxConcurrency == 0 && st.ImageConcurrency == 2 && st.VideoConcurrency == 0
 		}
 	}
 	if !sawDreamina || !sawAlice || !sawBob {

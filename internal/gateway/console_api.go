@@ -53,6 +53,7 @@ type flowAccountImportPayload struct {
 	ProxyURL         string          `json:"proxy_url"`
 	ImageConcurrency int             `json:"image_concurrency"`
 	VideoConcurrency int             `json:"video_concurrency"`
+	MaxConcurrency   int             `json:"max_concurrency"`
 	Priority         int             `json:"priority"`
 	Tier             string          `json:"tier"`
 	Credits          *float64        `json:"credits"`
@@ -106,6 +107,7 @@ type flowAccountPatchPayload struct {
 	ClearProxy       bool            `json:"clear_proxy"`
 	ImageConcurrency *int            `json:"image_concurrency"`
 	VideoConcurrency *int            `json:"video_concurrency"`
+	MaxConcurrency   *int            `json:"max_concurrency"`
 	Priority         *int            `json:"priority"`
 	Tier             *string         `json:"tier"`
 	Credits          *float64        `json:"credits"`
@@ -403,6 +405,9 @@ func buildImportInputFromPayload(p flowAccountImportPayload) (FlowAccountImportI
 	if p.VideoConcurrency < 0 {
 		return FlowAccountImportInput{}, fmt.Errorf("%w: video_concurrency must be >= 0", ErrInvalidRequest)
 	}
+	if p.MaxConcurrency < 0 {
+		return FlowAccountImportInput{}, fmt.Errorf("%w: max_concurrency must be >= 0", ErrInvalidRequest)
+	}
 	proxyURL := strings.TrimSpace(p.ProxyURL)
 	if proxyURL != "" {
 		if ProxyContainsRedactedPlaceholder(proxyURL) {
@@ -435,6 +440,7 @@ func buildImportInputFromPayload(p flowAccountImportPayload) (FlowAccountImportI
 		ProxyURL:         proxyURL,
 		ImageConcurrency: p.ImageConcurrency,
 		VideoConcurrency: p.VideoConcurrency,
+		MaxConcurrency:   p.MaxConcurrency,
 		Priority:         p.Priority,
 		Tier:             tier,
 		Credits:          credits,
@@ -472,6 +478,13 @@ func buildPatchInputFromPayload(p flowAccountPatchPayload) (FlowAccountPatchInpu
 		}
 		val := *p.VideoConcurrency
 		out.VideoConcurrency = &val
+	}
+	if p.MaxConcurrency != nil {
+		if *p.MaxConcurrency < 0 {
+			return FlowAccountPatchInput{}, fmt.Errorf("%w: max_concurrency must be >= 0", ErrInvalidRequest)
+		}
+		val := *p.MaxConcurrency
+		out.MaxConcurrency = &val
 	}
 	if p.Priority != nil {
 		val := *p.Priority

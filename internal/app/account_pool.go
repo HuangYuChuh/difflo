@@ -49,6 +49,11 @@ type accountRegistrar interface {
 	ConfigureAccount(ctx context.Context, state domain.AccountState, epoch uint64) (bool, error)
 }
 
+type flowTierAccessor interface {
+	AccountTier(accountID string) domain.FlowTier
+	SeedAccountTier(accountID string, tier domain.FlowTier)
+}
+
 func sameAccount(a, b domain.AccountState) bool {
 	return a.Provider == b.Provider && a.BindingID == b.BindingID
 }
@@ -131,8 +136,8 @@ func toAccountState(acc config.AccountConfig, adp adapter.ProviderAdapter) domai
 
 	tier, _ := domain.ParseFlowTier(acc.Tier)
 	if tier == domain.FlowTierUnknown {
-		if flowAdp, ok := adp.(*flow.Adapter); ok && flowAdp != nil {
-			tier = flowAdp.AccountTier(acc.ID)
+		if tierAcc, ok := adp.(flowTierAccessor); ok && tierAcc != nil {
+			tier = tierAcc.AccountTier(acc.ID)
 		}
 	}
 
@@ -175,13 +180,13 @@ func (r *Runtime) syncFlowAccountRuntimeState(states []domain.AccountState) {
 	if r == nil {
 		return
 	}
-	flowAdp, _ := r.adaptersByName[flow.ProviderName].(*flow.Adapter)
+	tierAcc, _ := r.adaptersByName[flow.ProviderName].(flowTierAccessor)
 	for _, state := range states {
 		if !strings.EqualFold(state.Provider, flow.ProviderName) {
 			continue
 		}
-		if flowAdp != nil && state.Tier != domain.FlowTierUnknown {
-			flowAdp.SeedAccountTier(state.ID, state.Tier)
+		if tierAcc != nil && state.Tier != domain.FlowTierUnknown {
+			tierAcc.SeedAccountTier(state.ID, state.Tier)
 		}
 		if r.FlowSessions != nil {
 			r.FlowSessions.SetAccountDisabled(state.ID, !state.Enabled)
@@ -334,8 +339,8 @@ func (r *Runtime) SyncQuotas(ctx context.Context) []QuotaSyncResult {
 		syncedTier := snap.Tier.Canonical()
 		if syncedTier != domain.FlowTierUnknown {
 			acc.Tier = syncedTier
-			if flowAdp, ok := adp.(*flow.Adapter); ok && flowAdp != nil {
-				flowAdp.SeedAccountTier(acc.ID, syncedTier)
+			if tierAcc, ok := adp.(flowTierAccessor); ok && tierAcc != nil {
+				tierAcc.SeedAccountTier(acc.ID, syncedTier)
 			}
 		}
 		if email := strings.TrimSpace(snap.Email); email != "" {

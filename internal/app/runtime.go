@@ -190,10 +190,18 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	engineCfg.JournalProviders[kling.ProviderName] = true
 	engineCfg.JournalProviders[flow.ProviderName] = true
-	if engineCfg.OnAccountDisabled == nil && cfg.FlowSessions != nil {
+	if engineCfg.OnAccountDisabled == nil && (cfg.FlowSessions != nil || cfg.FlowConsole != nil) {
 		flowSessions := cfg.FlowSessions
-		engineCfg.OnAccountDisabled = func(accountID string, _ string) {
-			flowSessions.SetAccountDisabled(accountID, true)
+		consoleHook, _ := cfg.FlowConsole.(interface{ OnAccountDisabled(string) })
+		if flowSessions != nil || consoleHook != nil {
+			engineCfg.OnAccountDisabled = func(accountID string, _ string) {
+				if flowSessions != nil {
+					flowSessions.SetAccountDisabled(accountID, true)
+				}
+				if consoleHook != nil {
+					consoleHook.OnAccountDisabled(accountID)
+				}
+			}
 		}
 	}
 	var jobStoreCloser io.Closer
