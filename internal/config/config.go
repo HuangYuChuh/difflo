@@ -31,6 +31,12 @@ const (
 	VaultFileName         = "vault.enc"
 	LedgerDBFileName      = "difflo.db"
 	MasterKeyBytes        = 32
+
+	CaptchaProviderYesCaptcha = "yescaptcha"
+	CaptchaProviderCapSolver  = "capsolver"
+	CaptchaProviderCaptchaRun = "captcha.run"
+	CaptchaProviderTwoCaptcha = "2captcha"
+	DefaultCaptchaProvider    = CaptchaProviderYesCaptcha
 )
 
 var (
@@ -291,6 +297,22 @@ func DefaultChannelForProvider(provider string) domain.ChannelKind {
 	}
 }
 
+// NormalizeCaptchaProvider maps supported captcha provider aliases to their canonical name.
+func NormalizeCaptchaProvider(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", CaptchaProviderYesCaptcha, "yes_captcha", "yes-captcha":
+		return CaptchaProviderYesCaptcha, true
+	case CaptchaProviderCapSolver, "cap_solver", "cap-solver":
+		return CaptchaProviderCapSolver, true
+	case CaptchaProviderCaptchaRun, "captcharun", "captcha_run", "captcha-run":
+		return CaptchaProviderCaptchaRun, true
+	case CaptchaProviderTwoCaptcha, "2_captcha", "2-captcha", "twocaptcha", "two_captcha", "two-captcha":
+		return CaptchaProviderTwoCaptcha, true
+	default:
+		return "", false
+	}
+}
+
 func (c *Config) normalize() {
 	c.DataDir = strings.TrimSpace(c.DataDir)
 	if c.DataDir != "" {
@@ -308,7 +330,11 @@ func (c *Config) normalize() {
 	for name, prov := range c.Providers {
 		if prov.Captcha != nil {
 			normalized := *prov.Captcha
-			normalized.Provider = strings.ToLower(strings.TrimSpace(normalized.Provider))
+			if canonical, ok := NormalizeCaptchaProvider(normalized.Provider); ok {
+				normalized.Provider = canonical
+			} else {
+				normalized.Provider = strings.ToLower(strings.TrimSpace(normalized.Provider))
+			}
 			normalized.APIKey = strings.TrimSpace(normalized.APIKey)
 			normalized.VaultKey = strings.TrimSpace(normalized.VaultKey)
 			normalized.BaseURL = strings.TrimRight(strings.TrimSpace(normalized.BaseURL), "/")
@@ -348,12 +374,11 @@ func (c Config) validate() error {
 				return fmt.Errorf("provider %q: %w", name, err)
 			}
 			if prov.Captcha != nil {
-				captchaProvider := strings.ToLower(strings.TrimSpace(prov.Captcha.Provider))
-				if captchaProvider != "" && captchaProvider != "yescaptcha" {
-					return fmt.Errorf("%w: provider %q has unsupported captcha provider %q", ErrInvalidConfig, name, captchaProvider)
+				if _, ok := NormalizeCaptchaProvider(prov.Captcha.Provider); !ok {
+					return fmt.Errorf("%w: provider %q has unsupported captcha provider %q", ErrInvalidConfig, name, strings.ToLower(strings.TrimSpace(prov.Captcha.Provider)))
 				}
 				if baseURL := strings.TrimSpace(prov.Captcha.BaseURL); baseURL != "" {
-					if err := validateHTTPURL(baseURL); err != nil {
+					if err := validateCaptchaBaseURL(baseURL); err != nil {
 						return fmt.Errorf("%w: provider %q has invalid captcha base_url", ErrInvalidConfig, name)
 					}
 				}
@@ -463,6 +488,17 @@ func validateHTTPURL(raw string) error {
 	default:
 		return ErrInvalidConfig
 	}
+}
+
+func validateCaptchaBaseURL(raw string) error {
+	if err := validateHTTPURL(raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return ErrInvalidConfig
+	}
+	return nil
 }
 
 func validateProxyURL(raw string) error {

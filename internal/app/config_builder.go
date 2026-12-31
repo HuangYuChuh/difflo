@@ -393,9 +393,10 @@ func configuredFlow(ctx context.Context, cfg config.Config, accounts []config.Ac
 	if dbPath == "" {
 		dbPath = ":memory:"
 	}
-	var captchaCfg *flow.YesCaptchaConfig
+	var captchaCfg *flow.CaptchaConfig
 	if prov.Captcha != nil {
-		captchaCfg = &flow.YesCaptchaConfig{
+		captchaCfg = &flow.CaptchaConfig{
+			Provider: prov.Captcha.Provider,
 			BaseURL:  prov.Captcha.BaseURL,
 			APIKey:   prov.Captcha.APIKey,
 			VaultKey: prov.Captcha.VaultKey,

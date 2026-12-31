@@ -659,7 +659,7 @@ func TestFlowCaptchaConfigValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load failed: %v", err)
 		}
-		if cfg.Providers["flow"].Captcha == nil || cfg.Providers["flow"].Captcha.Provider != "" {
+		if cfg.Providers["flow"].Captcha == nil || cfg.Providers["flow"].Captcha.Provider != DefaultCaptchaProvider {
 			t.Fatalf("unexpected captcha config: %+v", cfg.Providers["flow"].Captcha)
 		}
 	})
@@ -672,7 +672,7 @@ func TestFlowCaptchaConfigValidation(t *testing.T) {
 	}{
 		{
 			name: "unsupported_provider",
-			body: `{"providers":{"flow":{"captcha":{"provider":"capsolver"}}}}`,
+			body: `{"providers":{"flow":{"captcha":{"provider":"unsupported_vendor"}}}}`,
 		},
 		{
 			name:         "invalid_base_url_scheme_no_secret_leak",
