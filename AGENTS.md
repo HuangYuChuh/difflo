@@ -15,7 +15,7 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/app/`: Runtime wiring (`Build`, `BuildFromConfig`, `Runtime`, `StartBackground`, `DoctorReport`, `QuotaReport`) and `EngineJobService` bridge between `internal/engine` and `internal/gateway`, plus end-to-end integration tests.
 - `internal/config/`: JSON configuration loader, account resolution, and `master.key` / `DIFFLO_MASTER_KEY` resolution.
 - `internal/domain/`: Core types for jobs, media assets, accounts, credit buckets, capabilities, and route modes.
-- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`dreamina/`, `kling/`, `libtv/`, `payg/`).
+- `internal/adapter/`: Official provider adapter interface (`Prepare`, `Submit`, `Poll`, `Reconcile`, `Quota`) and provider implementations (`dreamina/`, `flow/`, `kling/`, `libtv/`, `payg/`).
 - `internal/staging/`: Content-addressed local/memory reference media store with magic-byte validation and size guards.
 - `internal/router/`: Deterministic route planner (`smart_burn`, `smart_value`, `smart_fast`, `order`).
 - `internal/ledger/`: Memory and pure-Go SQLite shadow credit ledger, concurrency slot locks, lease reclamation, EWMA health writeback, and cooldown tracking.
@@ -25,8 +25,9 @@ Difflo is a single-binary Go gateway for AI image and video creation models. It 
 - `internal/mcp/`: Dual-mode MCP server (stdio and Streamable HTTP) for `generate_image`, `submit_video_job`, and `get_media_job`.
 - `internal/mcpclient/`: Shared Remote MCP transport, JSON-RPC and SSE decoding, session negotiation, OAuth discovery and encrypted token storage.
 - `internal/adapter/kling/`: Regional Kling Remote MCP with read-only login by default. Generation requires explicit OAuth consent and verified regional media hosts. Keep the SQLite submit journal with the engine database and use the original account for recovery. Contract samples live in `docs/fixtures/kling/`.
-- `internal/e2e/`: Offline smoke tests and Kling SQLite recovery. The `klinglive` build tag enables verification of an existing Kling task without new generation. `DIFFLO_LIVE_DREAMINA=1` enables live Dreamina generation.
-- `docs/`: Architecture specification, handoff guide, and sanitized official provider contract fixtures (`docs/fixtures/`).
+- `internal/adapter/flow/`: Built-in Google Flow (`provider: flow`, `channel: web_session`) multi-account pool with startup and 5-minute quota sync, tier routing (`Free` / `Plus` / `Ult` / `Ultra`), background cookie rotation, four global captcha providers (`yescaptcha`, `capsolver`, `captcha.run`, `2captcha`) following each account's proxy, image (`n` / `extra.image_count`, up to 14 reference images) and video (`omni-1.2-flash`, `omni-1.2-flash-extend`, `veo-3.1-lite`) generation, SQLite submit journal (`flow_submit_journal`), CLI management (`difflo auth flow-login`, `difflo quota`, `difflo doctor`), and local web console (`/console` reusing Bearer auth, account management & batch import/export, test generation page, and latest 1000 request logs). Contract samples live in `docs/fixtures/flow/`.
+- `internal/e2e/`: Offline smoke tests and Kling SQLite recovery. The `klinglive` build tag enables verification of an existing Kling task without new generation. `DIFFLO_LIVE_DREAMINA=1` enables live Dreamina generation. `DIFFLO_LIVE_FLOW=1` enables live Flow image and video verification.
+- `docs/`: Architecture specification, handoff guide, and sanitized provider contract fixtures (`docs/fixtures/`).
 
 ## Local Verification
 ```sh
