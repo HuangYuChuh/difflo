@@ -6,42 +6,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 const (
-	DefaultCaptchaProvider   = "yescaptcha"
+	CaptchaProviderYesCaptcha = "yescaptcha"
+	CaptchaProviderCapSolver  = "capsolver"
+	CaptchaProviderCaptchaRun = "captcha.run"
+	CaptchaProviderTwoCaptcha = "2captcha"
+
+	DefaultCaptchaProvider   = CaptchaProviderYesCaptcha
 	DefaultYesCaptchaBaseURL = "https://api.yescaptcha.com"
 	DefaultYesCaptchaTask    = "RecaptchaV3TaskProxylessM1S9"
-	DefaultRecaptchaSiteKey  = "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV"
-	ImageGenerationAction    = "IMAGE_GENERATION"
+	DefaultCapSolverBaseURL  = "https://api.capsolver.com"
+	DefaultCapSolverTask     = "ReCaptchaV3EnterpriseTaskProxyLess"
+	DefaultCaptchaRunBaseURL = "https://api.captcha.run"
+	DefaultCaptchaRunTask    = "ReCaptchaV3"
+	DefaultTwoCaptchaBaseURL = "https://api.2captcha.com"
+	DefaultTwoCaptchaTask    = "RecaptchaV3TaskProxyless"
 
-	yesCaptchaSoftID        = "33424"
+	DefaultRecaptchaSiteKey = "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV"
+	ImageGenerationAction   = "IMAGE_GENERATION"
+
 	defaultCaptchaPollDelay = 3 * time.Second
 	defaultCaptchaMaxPolls  = 40
 	maxCaptchaResponseBytes = 2 << 20
 )
 
-var (
-	// ErrCaptchaFailed 表示第三方 reCAPTCHA 打码配置缺失、请求失败或轮询超时。
-	ErrCaptchaFailed = errors.New("flow: captcha solving failed")
+// ErrCaptchaFailed indicates missing captcha credentials, upstream errors, or polling timeouts.
+var ErrCaptchaFailed = errors.New("flow: captcha solving failed")
 
-	defaultYesCaptchaSlotBackoff = []time.Duration{
-		3 * time.Second,
-		5 * time.Second,
-		8 * time.Second,
-		13 * time.Second,
-		20 * time.Second,
-	}
-)
-
-// CaptchaRequest 描述一次 reCAPTCHA v3 令牌求解请求。
+// CaptchaRequest describes a single reCAPTCHA token request.
 type CaptchaRequest struct {
 	WebsiteURL string
 	WebsiteKey string
@@ -50,24 +54,25 @@ type CaptchaRequest struct {
 	HTTPClient *http.Client
 }
 
-// CaptchaSolution 保存打码服务返回的 reCAPTCHA 令牌与可选浏览器 UA。
+// CaptchaSolution holds a solved reCAPTCHA token and optional browser User-Agent.
 type CaptchaSolution struct {
 	Token     string
 	UserAgent string
 }
 
-// CaptchaSolver 定义可替换的第三方打码求解接口。
+// CaptchaSolver solves reCAPTCHA challenges through a configured provider.
 type CaptchaSolver interface {
 	Solve(ctx context.Context, req CaptchaRequest) (CaptchaSolution, error)
 }
 
-// CaptchaConfigValidator 允许适配器在 Prepare 阶段无网络验证打码凭据是否齐备。
+// CaptchaConfigValidator checks offline during Prepare whether captcha credentials are present.
 type CaptchaConfigValidator interface {
 	ValidateConfigured() error
 }
 
-// YesCaptchaConfig 配置 YesCaptcha 打码客户端参数。
-type YesCaptchaConfig struct {
+// CaptchaConfig configures a third-party captcha solver.
+type CaptchaConfig struct {
+	Provider        string
 	BaseURL         string
 	APIKey          string
 	VaultKey        string
@@ -79,9 +84,51 @@ type YesCaptchaConfig struct {
 	SlotBackoff     []time.Duration
 }
 
-// YesCaptchaSolver 实现基于 YesCaptcha API 的 reCAPTCHA v3 求解器。
-type YesCaptchaSolver struct {
+// YesCaptchaConfig aliases CaptchaConfig for compatibility with existing YesCaptcha callers.
+type YesCaptchaConfig = CaptchaConfig
+
+// NormalizeCaptchaProvider normalizes supported captcha provider aliases to canonical names.
+func NormalizeCaptchaProvider(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	switch trimmed {
+	case "", CaptchaProviderYesCaptcha, "yes_captcha", "yes-captcha":
+		return CaptchaProviderYesCaptcha, nil
+	case CaptchaProviderCapSolver, "cap_solver", "cap-solver":
+		return CaptchaProviderCapSolver, nil
+	case CaptchaProviderCaptchaRun, "captcharun", "captcha_run", "captcha-run":
+		return CaptchaProviderCaptchaRun, nil
+	case CaptchaProviderTwoCaptcha, "2_captcha", "2-captcha", "twocaptcha", "two_captcha", "two-captcha":
+		return CaptchaProviderTwoCaptcha, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported captcha provider %q", ErrCaptchaFailed, redactSecrets(trimmed))
+	}
+}
+
+// NewCaptchaSolver constructs a CaptchaSolver for the configured provider.
+func NewCaptchaSolver(cfg CaptchaConfig) (CaptchaSolver, error) {
+	provider, err := NormalizeCaptchaProvider(cfg.Provider)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Provider = provider
+	switch provider {
+	case CaptchaProviderYesCaptcha:
+		return NewYesCaptchaSolver(cfg)
+	case CaptchaProviderCapSolver:
+		return NewCapSolver(cfg)
+	case CaptchaProviderCaptchaRun:
+		return NewCaptchaRunSolver(cfg)
+	case CaptchaProviderTwoCaptcha:
+		return NewTwoCaptchaSolver(cfg)
+	default:
+		return nil, fmt.Errorf("%w: unsupported captcha provider %q", ErrCaptchaFailed, provider)
+	}
+}
+
+type captchaCore struct {
+	provider        string
 	baseURL         string
+	parsedBaseURL   *url.URL
 	apiKey          string
 	vaultKey        string
 	vault           vault.Vault
@@ -89,22 +136,21 @@ type YesCaptchaSolver struct {
 	httpClient      *http.Client
 	pollInterval    time.Duration
 	maxPollAttempts int
-	slotBackoff     []time.Duration
 }
 
-// NewYesCaptchaSolver 构造并校验 YesCaptcha 求解器。
-func NewYesCaptchaSolver(cfg YesCaptchaConfig) (*YesCaptchaSolver, error) {
+func newCaptchaCore(provider, defaultBaseURL, defaultTaskType string, cfg CaptchaConfig) (captchaCore, error) {
 	rawBase := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if rawBase == "" {
-		rawBase = DefaultYesCaptchaBaseURL
+		rawBase = defaultBaseURL
 	}
-	if _, err := parseEndpointURL(rawBase); err != nil {
-		return nil, fmt.Errorf("%w: invalid yescaptcha base_url", ErrCaptchaFailed)
+	parsedBase, err := parseCaptchaBaseURL(rawBase)
+	if err != nil {
+		return captchaCore{}, fmt.Errorf("%w: %s: invalid base_url", ErrCaptchaFailed, provider)
 	}
 
 	taskType := strings.TrimSpace(cfg.TaskType)
 	if taskType == "" {
-		taskType = DefaultYesCaptchaTask
+		taskType = defaultTaskType
 	}
 
 	pollInterval := cfg.PollInterval
@@ -115,22 +161,19 @@ func NewYesCaptchaSolver(cfg YesCaptchaConfig) (*YesCaptchaSolver, error) {
 	if maxPolls <= 0 {
 		maxPolls = defaultCaptchaMaxPolls
 	}
-	backoff := slices.Clone(cfg.SlotBackoff)
-	if len(backoff) == 0 {
-		backoff = slices.Clone(defaultYesCaptchaSlotBackoff)
-	}
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		var err error
 		httpClient, err = NewHTTPClient(DefaultValidationTimeout, "", false)
 		if err != nil {
-			return nil, fmt.Errorf("%w: init http client: %s", ErrCaptchaFailed, redactSecrets(err.Error()))
+			return captchaCore{}, fmt.Errorf("%w: %s: init http client: %s", ErrCaptchaFailed, provider, redactSecrets(err.Error()))
 		}
 	}
 
-	return &YesCaptchaSolver{
+	return captchaCore{
+		provider:        provider,
 		baseURL:         rawBase,
+		parsedBaseURL:   parsedBase,
 		apiKey:          strings.TrimSpace(cfg.APIKey),
 		vaultKey:        strings.TrimSpace(cfg.VaultKey),
 		vault:           cfg.Vault,
@@ -138,288 +181,166 @@ func NewYesCaptchaSolver(cfg YesCaptchaConfig) (*YesCaptchaSolver, error) {
 		httpClient:      httpClient,
 		pollInterval:    pollInterval,
 		maxPollAttempts: maxPolls,
-		slotBackoff:     backoff,
 	}, nil
 }
 
-// ValidateConfigured 校验 YesCaptcha clientKey 是否可从 Vault 或配置中读取。
-func (s *YesCaptchaSolver) ValidateConfigured() error {
-	if s == nil {
-		return fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
-	}
-	_, err := s.resolveClientKey()
-	return err
-}
-
-func (s *YesCaptchaSolver) resolveClientKey() (string, error) {
-	if s.vaultKey != "" {
-		if s.vault == nil {
-			return "", fmt.Errorf("%w: vault is required for captcha vault_key", ErrCaptchaFailed)
+func (c *captchaCore) resolveAPIKey() (string, error) {
+	if c.vaultKey != "" {
+		if c.vault == nil {
+			return "", fmt.Errorf("%w: %s: vault is required for captcha vault_key", ErrCaptchaFailed, c.provider)
 		}
-		secret, err := s.vault.Get(s.vaultKey)
+		secret, err := c.vault.Get(c.vaultKey)
 		if err != nil {
-			return "", fmt.Errorf("%w: load captcha key from vault: %s", ErrCaptchaFailed, redactSecrets(err.Error()))
+			return "", fmt.Errorf("%w: %s: load captcha key from vault: %s", ErrCaptchaFailed, c.provider, redactSecrets(err.Error()))
 		}
 		key := strings.TrimSpace(secret.Expose())
 		if key == "" {
-			return "", fmt.Errorf("%w: captcha key in vault is empty", ErrCaptchaFailed)
+			return "", fmt.Errorf("%w: %s: captcha key in vault is empty", ErrCaptchaFailed, c.provider)
 		}
 		return key, nil
 	}
-	if s.apiKey == "" {
-		return "", fmt.Errorf("%w: captcha api_key is not configured", ErrCaptchaFailed)
+	if c.apiKey == "" {
+		return "", fmt.Errorf("%w: %s: captcha api_key is not configured", ErrCaptchaFailed, c.provider)
 	}
-	return s.apiKey, nil
+	return c.apiKey, nil
 }
 
-type yesCaptchaCreateResponse struct {
-	ErrorID          int             `json:"errorId"`
-	ErrorCode        string          `json:"errorCode"`
-	ErrorDescription string          `json:"errorDescription"`
-	TaskID           json.RawMessage `json:"taskId"`
-}
-
-type yesCaptchaResultResponse struct {
-	ErrorID          int    `json:"errorId"`
-	ErrorCode        string `json:"errorCode"`
-	ErrorDescription string `json:"errorDescription"`
-	Status           string `json:"status"`
-	Solution         struct {
-		GRecaptchaResponse string `json:"gRecaptchaResponse"`
-		UserAgent          string `json:"userAgent"`
-	} `json:"solution"`
-}
-
-// Solve 提交 YesCaptcha 打码任务并轮询直到返回可用的 reCAPTCHA 令牌。
-func (s *YesCaptchaSolver) Solve(ctx context.Context, req CaptchaRequest) (CaptchaSolution, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if s == nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
-	}
-
-	clientKey, err := s.resolveClientKey()
-	if err != nil {
-		return CaptchaSolution{}, err
-	}
-
-	websiteURL := strings.TrimSpace(req.WebsiteURL)
+func (c *captchaCore) resolveRequest(req CaptchaRequest) (websiteURL, websiteKey, pageAction string, client *http.Client) {
+	websiteURL = strings.TrimSpace(req.WebsiteURL)
 	if websiteURL == "" {
 		websiteURL = DefaultBaseURL + "/projects"
 	}
-	websiteKey := strings.TrimSpace(req.WebsiteKey)
+	websiteKey = strings.TrimSpace(req.WebsiteKey)
 	if websiteKey == "" {
 		websiteKey = DefaultRecaptchaSiteKey
 	}
-	pageAction := strings.TrimSpace(req.PageAction)
+	pageAction = strings.TrimSpace(req.PageAction)
 	if pageAction == "" {
 		pageAction = ImageGenerationAction
 	}
-
-	task := map[string]any{
-		"type":       s.taskType,
-		"websiteURL": websiteURL,
-		"websiteKey": websiteKey,
-		"pageAction": pageAction,
+	client = req.HTTPClient
+	if client == nil {
+		client = c.httpClient
 	}
-	if ua := strings.TrimSpace(req.UserAgent); ua != "" {
-		task["userAgent"] = ua
-	}
-	if minScore, ok := yesCaptchaMinScore(s.taskType); ok {
-		task["minScore"] = minScore
-	}
-
-	createBody := map[string]any{
-		"clientKey": clientKey,
-		"softID":    yesCaptchaSoftID,
-		"task":      task,
-	}
-
-	httpClient := req.HTTPClient
-	if httpClient == nil {
-		httpClient = s.httpClient
-	}
-
-	taskID, err := s.createTaskWithBackoff(ctx, httpClient, createBody, clientKey)
-	if err != nil {
-		return CaptchaSolution{}, err
-	}
-
-	return s.pollTaskResult(ctx, httpClient, taskID, clientKey)
+	return websiteURL, websiteKey, pageAction, client
 }
 
-func (s *YesCaptchaSolver) createTaskWithBackoff(ctx context.Context, httpClient *http.Client, body map[string]any, clientKey string) (any, error) {
-	createURL := s.baseURL + "/createTask"
-	maxAttempts := len(s.slotBackoff) + 1
-
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("%w: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
-		}
-
-		var resp yesCaptchaCreateResponse
-		if err := s.postJSON(ctx, httpClient, createURL, body, &resp, clientKey); err != nil {
-			return nil, err
-		}
-
-		if resp.ErrorID != 0 {
-			if isYesCaptchaNoSlotError(resp.ErrorCode) && attempt < len(s.slotBackoff) {
-				if err := sleepWithContext(ctx, s.slotBackoff[attempt]); err != nil {
-					return nil, fmt.Errorf("%w: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
-				}
-				continue
-			}
-			return nil, formatYesCaptchaError("createTask", resp.ErrorID, resp.ErrorCode, resp.ErrorDescription, clientKey)
-		}
-
-		taskID, ok := parseYesCaptchaTaskID(resp.TaskID)
-		if !ok {
-			return nil, fmt.Errorf("%w: createTask returned empty taskId", ErrCaptchaFailed)
-		}
-		return taskID, nil
+func (c *captchaCore) doHTTP(
+	ctx context.Context,
+	httpClient *http.Client,
+	op string,
+	method string,
+	endpoint string,
+	headers map[string]string,
+	body []byte,
+	apiKey string,
+) ([]byte, error) {
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = bytes.NewReader(body)
 	}
-
-	return nil, fmt.Errorf("%w: createTask exhausted slot retries", ErrCaptchaFailed)
-}
-
-func (s *YesCaptchaSolver) pollTaskResult(ctx context.Context, httpClient *http.Client, taskID any, clientKey string) (CaptchaSolution, error) {
-	resultURL := s.baseURL + "/getTaskResult"
-	body := map[string]any{
-		"clientKey": clientKey,
-		"taskId":    taskID,
-	}
-
-	for attempt := 0; attempt < s.maxPollAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return CaptchaSolution{}, fmt.Errorf("%w: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
-		}
-
-		var resp yesCaptchaResultResponse
-		if err := s.postJSON(ctx, httpClient, resultURL, body, &resp, clientKey); err != nil {
-			return CaptchaSolution{}, err
-		}
-
-		if resp.ErrorID != 0 {
-			return CaptchaSolution{}, formatYesCaptchaError("getTaskResult", resp.ErrorID, resp.ErrorCode, resp.ErrorDescription, clientKey)
-		}
-
-		switch strings.ToLower(strings.TrimSpace(resp.Status)) {
-		case "ready":
-			token := strings.TrimSpace(resp.Solution.GRecaptchaResponse)
-			if token == "" {
-				return CaptchaSolution{}, fmt.Errorf("%w: getTaskResult returned ready with empty token", ErrCaptchaFailed)
-			}
-			return CaptchaSolution{
-				Token:     token,
-				UserAgent: strings.TrimSpace(resp.Solution.UserAgent),
-			}, nil
-		case "failed", "error":
-			return CaptchaSolution{}, formatYesCaptchaError("getTaskResult", resp.ErrorID, resp.ErrorCode, resp.ErrorDescription, clientKey)
-		}
-
-		if attempt+1 < s.maxPollAttempts {
-			if err := sleepWithContext(ctx, s.pollInterval); err != nil {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
-			}
-		}
-	}
-
-	return CaptchaSolution{}, fmt.Errorf("%w: polling timed out after %d attempts", ErrCaptchaFailed, s.maxPollAttempts)
-}
-
-func (s *YesCaptchaSolver) postJSON(ctx context.Context, httpClient *http.Client, endpoint string, payload any, out any, clientKey string) error {
-	encoded, err := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
-		return fmt.Errorf("%w: encode request: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
+		return nil, fmt.Errorf("%w: %s %s: build request: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
-	if err != nil {
-		return fmt.Errorf("%w: build request: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
-	}
-	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 
-	resp, err := httpClient.Do(req)
+	resp, err := noRedirectClient(httpClient).Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: request failed: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
+		return nil, fmt.Errorf("%w: %s %s: request failed: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxCaptchaResponseBytes+1))
 	if readErr != nil {
-		return fmt.Errorf("%w: read response: %s", ErrCaptchaFailed, redactSecrets(readErr.Error(), clientKey))
+		return nil, fmt.Errorf("%w: %s %s: read response: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(readErr, apiKey))
 	}
 	if len(raw) > maxCaptchaResponseBytes {
-		return fmt.Errorf("%w: response exceeded %d bytes", ErrCaptchaFailed, maxCaptchaResponseBytes)
+		return nil, fmt.Errorf("%w: %s %s: response exceeded %d bytes", ErrCaptchaFailed, c.provider, op, maxCaptchaResponseBytes)
+	}
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		return nil, fmt.Errorf("%w: %s %s: unexpected redirect HTTP %d", ErrCaptchaFailed, c.provider, op, resp.StatusCode)
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		snippet := strings.TrimSpace(redactSecrets(string(raw), clientKey))
-		if len(snippet) > 256 {
-			snippet = snippet[:256]
-		}
+		snippet := truncateUTF8(strings.TrimSpace(redactSecrets(string(raw), apiKey)), 256)
 		if snippet == "" {
-			return fmt.Errorf("%w: HTTP %d", ErrCaptchaFailed, resp.StatusCode)
+			return nil, fmt.Errorf("%w: %s %s: HTTP %d", ErrCaptchaFailed, c.provider, op, resp.StatusCode)
 		}
-		return fmt.Errorf("%w: HTTP %d: %s", ErrCaptchaFailed, resp.StatusCode, snippet)
+		return nil, fmt.Errorf("%w: %s %s: HTTP %d: %s", ErrCaptchaFailed, c.provider, op, resp.StatusCode, snippet)
+	}
+	return raw, nil
+}
+
+func (c *captchaCore) doJSON(
+	ctx context.Context,
+	httpClient *http.Client,
+	op string,
+	method string,
+	endpoint string,
+	headers map[string]string,
+	payload any,
+	out any,
+	apiKey string,
+) error {
+	var body []byte
+	if payload != nil {
+		var err error
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("%w: %s %s: encode request: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
+		}
+	}
+	raw, err := c.doHTTP(ctx, httpClient, op, method, endpoint, headers, body, apiKey)
+	if err != nil {
+		return err
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%w: decode response: %s", ErrCaptchaFailed, redactSecrets(err.Error(), clientKey))
+		return fmt.Errorf("%w: %s %s: decode response: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
 	}
 	return nil
 }
 
-func yesCaptchaMinScore(taskType string) (float64, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(taskType))
-	switch {
-	case strings.HasSuffix(upper, "M1S9"):
-		return 0.9, true
-	case strings.HasSuffix(upper, "M1S7"):
-		return 0.7, true
-	default:
-		return 0, false
-	}
-}
-
-func isYesCaptchaNoSlotError(code string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(code))
-	return upper == "ERROR_NO_SLOT_AVAILABLE" || upper == "ERROR_NO_SLOT_AVAILABLE_BLOCK"
-}
-
-func parseYesCaptchaTaskID(raw json.RawMessage) (any, bool) {
+func parseCaptchaTaskID(raw json.RawMessage) (any, string, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, false
+		return nil, "", false
 	}
 	if trimmed[0] == '"' {
 		var s string
-		if err := json.Unmarshal(trimmed, &s); err != nil || strings.TrimSpace(s) == "" {
-			return nil, false
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, "", false
 		}
-		return strings.TrimSpace(s), true
+		clean := strings.TrimSpace(s)
+		if clean == "" {
+			return nil, "", false
+		}
+		return clean, clean, true
 	}
-	var num json.Number
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	if err := dec.Decode(&num); err != nil || strings.TrimSpace(num.String()) == "" {
-		return nil, false
+	numStr := string(trimmed)
+	if !isAllDigits(numStr) || strings.TrimLeft(numStr, "0") == "" {
+		return nil, "", false
 	}
-	return num, true
+	return json.Number(numStr), numStr, true
 }
 
-func formatYesCaptchaError(op string, errorID int, code, desc, clientKey string) error {
-	cleanCode := strings.TrimSpace(redactSecrets(code, clientKey))
-	cleanDesc := strings.TrimSpace(redactSecrets(desc, clientKey))
+func formatCaptchaTaskError(provider, op string, errorID int, code, desc, apiKey string) error {
+	cleanCode := strings.TrimSpace(redactSecrets(code, apiKey))
+	cleanDesc := strings.TrimSpace(redactSecrets(desc, apiKey))
 	switch {
 	case cleanCode != "" && cleanDesc != "":
-		return fmt.Errorf("%w: %s errorId=%d code=%s: %s", ErrCaptchaFailed, op, errorID, cleanCode, cleanDesc)
+		return fmt.Errorf("%w: %s %s errorId=%d code=%s: %s", ErrCaptchaFailed, provider, op, errorID, cleanCode, cleanDesc)
 	case cleanCode != "":
-		return fmt.Errorf("%w: %s errorId=%d code=%s", ErrCaptchaFailed, op, errorID, cleanCode)
+		return fmt.Errorf("%w: %s %s errorId=%d code=%s", ErrCaptchaFailed, provider, op, errorID, cleanCode)
 	case cleanDesc != "":
-		return fmt.Errorf("%w: %s errorId=%d: %s", ErrCaptchaFailed, op, errorID, cleanDesc)
+		return fmt.Errorf("%w: %s %s errorId=%d: %s", ErrCaptchaFailed, provider, op, errorID, cleanDesc)
 	default:
-		return fmt.Errorf("%w: %s failed (errorId=%d)", ErrCaptchaFailed, op, errorID)
+		return fmt.Errorf("%w: %s %s failed (errorId=%d)", ErrCaptchaFailed, provider, op, errorID)
 	}
 }
 
@@ -437,12 +358,134 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+func redactCaptchaError(err error, secrets ...string) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		cloned := *urlErr
+		cloned.URL = sanitizeURLString(urlErr.URL, secrets...)
+		return redactSecrets(cloned.Error(), secrets...)
+	}
+	return redactSecrets(err.Error(), secrets...)
+}
+
+func sanitizeURLString(rawURL string, secrets ...string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return redactSecrets(rawURL, secrets...)
+	}
+	if parsed.User != nil {
+		parsed.User = nil
+	}
+	if parsed.RawQuery != "" {
+		q := vault.RedactValues(parsed.Query())
+		var parts []string
+		keys := make([]string, 0, len(q))
+		for k := range q {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			for _, v := range q[k] {
+				if v == vault.RedactedPlaceholder {
+					parts = append(parts, url.QueryEscape(k)+"="+vault.RedactedPlaceholder)
+				} else {
+					parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(v))
+				}
+			}
+		}
+		parsed.RawQuery = strings.Join(parts, "&")
+	}
+	return redactSecrets(parsed.String(), secrets...)
+}
+
 func redactSecrets(text string, secrets ...string) string {
-	out := text
-	for _, secret := range secrets {
-		if secret != "" {
-			out = strings.ReplaceAll(out, secret, vault.RedactedPlaceholder)
+	if text == "" {
+		return ""
+	}
+	var variants []string
+	seen := make(map[string]struct{})
+	addVariant := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			variants = append(variants, v)
 		}
 	}
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		addVariant(secret)
+		qe := url.QueryEscape(secret)
+		addVariant(qe)
+		addVariant(lowercasePercentHex(qe))
+		pe := url.PathEscape(secret)
+		addVariant(pe)
+		addVariant(lowercasePercentHex(pe))
+		addVariant(html.EscapeString(secret))
+		if jb, err := json.Marshal(secret); err == nil && len(jb) >= 2 {
+			addVariant(string(jb[1 : len(jb)-1]))
+		}
+	}
+	slices.SortFunc(variants, func(a, b string) int {
+		return len(b) - len(a)
+	})
+	out := text
+	for _, v := range variants {
+		out = strings.ReplaceAll(out, v, vault.RedactedPlaceholder)
+	}
 	return vault.Redact(out)
+}
+
+func lowercasePercentHex(escaped string) string {
+	if !strings.Contains(escaped, "%") {
+		return escaped
+	}
+	b := []byte(escaped)
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' {
+			if b[i+1] >= 'A' && b[i+1] <= 'F' {
+				b[i+1] += 'a' - 'A'
+			}
+			if b[i+2] >= 'A' && b[i+2] <= 'F' {
+				b[i+2] += 'a' - 'A'
+			}
+		}
+	}
+	return string(b)
+}
+
+func parseCaptchaBaseURL(raw string) (*url.URL, error) {
+	if raw == "" || hasWhitespaceOrControl(raw) {
+		return nil, ErrInvalidEndpoint
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, ErrInvalidEndpoint
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return parsed, nil
+	default:
+		return nil, ErrInvalidEndpoint
+	}
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }

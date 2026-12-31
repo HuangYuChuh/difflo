@@ -47,7 +47,7 @@ type Config struct {
 	JournalPath        string
 	Accounts           map[string]AccountConfig
 	Captcha            CaptchaSolver
-	CaptchaConfig      *YesCaptchaConfig
+	CaptchaConfig      *CaptchaConfig
 	ImageSubmitTimeout time.Duration
 	VideoSubmitTimeout time.Duration
 	VideoPollInterval  time.Duration
@@ -166,7 +166,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 			}
 			capCfg.HTTPClient = capClient
 		}
-		solver, err := NewYesCaptchaSolver(capCfg)
+		solver, err := NewCaptchaSolver(capCfg)
 		if err != nil {
 			return nil, err
 		}
