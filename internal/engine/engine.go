@@ -56,6 +56,14 @@ func New(l ledger.Ledger, adapters map[string]adapter.ProviderAdapter, cfg Confi
 	}
 }
 
+// SubmitTimeout 返回引擎当前生效的单次上游提交超时时间。
+func (e *Engine) SubmitTimeout() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.cfg.SubmitTimeout
+}
+
 // Submit 校验任务参数、执行幂等键去重（含持久化存储回查）、立即持久化初始任务并启动后台状态机。
 func (e *Engine) Submit(ctx context.Context, spec domain.JobSpec) (Job, error) {
 	if ctx == nil {

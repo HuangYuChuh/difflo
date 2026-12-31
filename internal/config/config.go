@@ -51,6 +51,15 @@ type Config struct {
 	Accounts            []AccountConfig           `json:"accounts,omitempty"`
 }
 
+// CaptchaConfig configures third-party captcha solving for web_session providers such as Flow.
+type CaptchaConfig struct {
+	Provider string `json:"provider,omitempty"`
+	APIKey   string `json:"api_key,omitempty"`
+	VaultKey string `json:"vault_key,omitempty"`
+	BaseURL  string `json:"base_url,omitempty"`
+	TaskType string `json:"task_type,omitempty"`
+}
+
 // ProviderConfig configures an official provider channel and its pooled accounts.
 type ProviderConfig struct {
 	Enabled              *bool                 `json:"enabled,omitempty"`
@@ -60,6 +69,7 @@ type ProviderConfig struct {
 	CookieRotateInterval string                `json:"cookie_rotate_interval,omitempty"`
 	Channel              domain.ChannelKind    `json:"channel,omitempty"`
 	Capabilities         *domain.CapabilitySet `json:"capabilities,omitempty"`
+	Captcha              *CaptchaConfig        `json:"captcha,omitempty"`
 	Accounts             []AccountConfig       `json:"accounts,omitempty"`
 }
 
@@ -295,6 +305,18 @@ func (c *Config) normalize() {
 	if c.Providers == nil {
 		c.Providers = make(map[string]ProviderConfig)
 	}
+	for name, prov := range c.Providers {
+		if prov.Captcha != nil {
+			normalized := *prov.Captcha
+			normalized.Provider = strings.ToLower(strings.TrimSpace(normalized.Provider))
+			normalized.APIKey = strings.TrimSpace(normalized.APIKey)
+			normalized.VaultKey = strings.TrimSpace(normalized.VaultKey)
+			normalized.BaseURL = strings.TrimRight(strings.TrimSpace(normalized.BaseURL), "/")
+			normalized.TaskType = strings.TrimSpace(normalized.TaskType)
+			prov.Captcha = &normalized
+			c.Providers[name] = prov
+		}
+	}
 }
 
 func (c Config) validate() error {
@@ -324,6 +346,17 @@ func (c Config) validate() error {
 			}
 			if _, _, err := prov.ParseCookieRotateInterval(); err != nil {
 				return fmt.Errorf("provider %q: %w", name, err)
+			}
+			if prov.Captcha != nil {
+				captchaProvider := strings.ToLower(strings.TrimSpace(prov.Captcha.Provider))
+				if captchaProvider != "" && captchaProvider != "yescaptcha" {
+					return fmt.Errorf("%w: provider %q has unsupported captcha provider %q", ErrInvalidConfig, name, captchaProvider)
+				}
+				if baseURL := strings.TrimSpace(prov.Captcha.BaseURL); baseURL != "" {
+					if err := validateHTTPURL(baseURL); err != nil {
+						return fmt.Errorf("%w: provider %q has invalid captcha base_url", ErrInvalidConfig, name)
+					}
+				}
 			}
 			if strings.EqualFold(strings.TrimSpace(name), "flow") {
 				if prov.Channel != "" && prov.Channel != domain.ChannelWebSession {

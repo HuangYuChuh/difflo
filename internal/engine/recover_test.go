@@ -257,6 +257,11 @@ func TestEngineRecover_CommittedAndRunningJobsReconcileAndPollWithoutDoubleSubmi
 		t.Fatalf("unexpected acc-2 ledger state: %+v", snaps[1])
 	}
 
+	// Wait for recovered job runners to finish persisting terminal states before inspecting SQLiteJobStore.
+	if err := eng2.Close(ctx); err != nil {
+		t.Fatalf("eng2.Close: %v", err)
+	}
+
 	// Verify terminal states were durably persisted to SQLiteJobStore.
 	remNonTerm, err := store2.ListNonTerminal(ctx)
 	if err != nil || len(remNonTerm) != 0 {
