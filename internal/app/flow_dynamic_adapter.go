@@ -286,15 +286,7 @@ func (d *dynamicFlowAdapter) Close() error {
 }
 
 func defaultFlowCapabilities() domain.CapabilitySet {
-	return domain.CapabilitySet{
-		MediaKinds:     []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
-		Models:         flow.SupportedModels(),
-		AspectRatios:   flow.CapabilitiesAspectRatios(),
-		Resolutions:    flow.CapabilitiesResolutions(),
-		MaxDurationSec: flow.MaxVideoDurationSec,
-		MaxReferences:  flow.MaxVideoReferences,
-		SupportsRelax:  false,
-	}
+	return flow.DefaultCapabilities()
 }
 
 func cloneFlowRecord(rec flowConsoleRecord) flowConsoleRecord {

@@ -249,19 +249,26 @@ func (a *Adapter) Channel() domain.ChannelKind {
 	return domain.ChannelWebSession
 }
 
-func (a *Adapter) Capabilities() domain.CapabilitySet {
+// DefaultCapabilities 返回 Flow 渠道的标准能力集合（含按图片/视频区分的参考素材数量上限）。
+func DefaultCapabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{
-		MediaKinds:     []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
-		Models:         SupportedModels(),
-		AspectRatios:   CapabilitiesAspectRatios(),
-		Resolutions:    CapabilitiesResolutions(),
-		MaxDurationSec: MaxVideoDurationSec,
-		MaxReferences:  MaxVideoReferences,
-		SupportsRelax:  false,
+		MediaKinds:         []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
+		Models:             SupportedModels(),
+		AspectRatios:       CapabilitiesAspectRatios(),
+		Resolutions:        CapabilitiesResolutions(),
+		MaxDurationSec:     MaxVideoDurationSec,
+		MaxReferences:      MaxImageReferences,
+		MaxImageReferences: MaxImageReferences,
+		MaxVideoReferences: MaxVideoReferences,
+		SupportsRelax:      false,
 	}
 }
 
-// Prepare 校验账号配置、Vault 会话 Cookie、打码配置、请求参数与账号等级门槛（零上游调用，零扣费）。
+func (a *Adapter) Capabilities() domain.CapabilitySet {
+	return DefaultCapabilities()
+}
+
+// Prepare 校验请求参数、参考媒体、账号配置、Vault 会话 Cookie、打码配置与账号等级门槛（零上游调用，零扣费）。
 func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.JobSpec) (adapter.PreparedPayload, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -272,6 +279,33 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 	if err != nil {
 		return adapter.PreparedPayload{}, err
 	}
+
+	params := map[string]any{
+		paramIdempotencyKey: strings.TrimSpace(spec.IdempotencyKey),
+	}
+	switch spec.Kind {
+	case domain.MediaImage:
+		resolved, err := a.resolveImageWithAssets(ctx, spec)
+		if err != nil {
+			if errors.Is(err, ErrInvalidParameter) {
+				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: %w", adapter.ErrCandidateIneligible, adapter.ErrInvalidSpec, err)
+			}
+			return adapter.PreparedPayload{}, err
+		}
+		params[paramResolvedRequest] = resolved
+	case domain.MediaVideo:
+		resolved, err := a.resolveVideoWithAssets(ctx, spec)
+		if err != nil {
+			if errors.Is(err, ErrInvalidParameter) {
+				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: %w", adapter.ErrCandidateIneligible, adapter.ErrInvalidSpec, err)
+			}
+			return adapter.PreparedPayload{}, err
+		}
+		params[paramResolvedVideoRequest] = resolved
+	default:
+		return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: %w: unsupported media kind %q", adapter.ErrCandidateIneligible, adapter.ErrInvalidSpec, ErrInvalidParameter, spec.Kind)
+	}
+
 	if a.sessions != nil {
 		if _, _, err := a.sessions.CookieHeaderForAccount(ctx, accountID, flowValidationURL); err != nil {
 			if errors.Is(err, vault.ErrSecretNotFound) {
@@ -304,32 +338,6 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 		}
 	}
 
-	params := map[string]any{
-		paramIdempotencyKey: strings.TrimSpace(spec.IdempotencyKey),
-	}
-	switch spec.Kind {
-	case domain.MediaImage:
-		resolved, err := ResolveImageModel(spec)
-		if err != nil {
-			if errors.Is(err, ErrInvalidParameter) {
-				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
-			}
-			return adapter.PreparedPayload{}, err
-		}
-		params[paramResolvedRequest] = resolved
-	case domain.MediaVideo:
-		resolved, err := a.resolveVideoWithAssets(ctx, spec)
-		if err != nil {
-			if errors.Is(err, ErrInvalidParameter) {
-				return adapter.PreparedPayload{}, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
-			}
-			return adapter.PreparedPayload{}, err
-		}
-		params[paramResolvedVideoRequest] = resolved
-	default:
-		return adapter.PreparedPayload{}, fmt.Errorf("%w: %w: unsupported media kind %q", adapter.ErrCandidateIneligible, ErrInvalidParameter, spec.Kind)
-	}
-
 	if err := a.checkAccountTierEligibility(accountID, spec); err != nil {
 		return adapter.PreparedPayload{}, err
 	}
@@ -341,7 +349,7 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 	}, nil
 }
 
-// Submit 通过 SQLite 提交日志防双扣，自动复用账号默认项目、求解 reCAPTCHA 并执行 Flow 生图或生视频。
+// Submit 通过 SQLite 提交日志防双扣，自动复用账号默认项目、上传参考图、求解 reCAPTCHA 并执行 Flow 生图或生视频。
 func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -368,17 +376,29 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		return receipt, err
 	}
 
+	allSecrets := slices.Clone(acc.secrets)
 	projectID, err := a.ensureProject(ctx, prepared.AccountID, acc)
 	if err != nil {
-		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, acc.secrets...)
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, allSecrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, allSecrets...)
 	}
 
 	if a.captcha == nil {
 		capErr := fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
-		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", capErr, acc.secrets...)
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, capErr)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", capErr, allSecrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(capErr, allSecrets...)
 	}
+
+	var uploadedMediaIDs []string
+	if len(resolved.ReferenceAssetIDs) > 0 {
+		var upErr error
+		uploadedMediaIDs, upErr = a.uploadReferenceImages(ctx, prepared.AccountID, acc, projectID, resolved.ReferenceAssetIDs, &allSecrets)
+		if upErr != nil {
+			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", upErr, allSecrets...)
+			return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, allSecrets...)
+		}
+	}
+
 	sol, err := a.captcha.Solve(ctx, CaptchaRequest{
 		WebsiteURL: DefaultBaseURL + "/project/" + projectID,
 		WebsiteKey: DefaultRecaptchaSiteKey,
@@ -386,12 +406,11 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		HTTPClient: acc.captchaClient,
 	})
 	if err != nil {
-		cleanMsg := redactSecrets(err.Error(), acc.secrets...)
-		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(cleanMsg), acc.secrets...)
-		if errors.Is(err, ErrCaptchaFailed) {
-			return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: %s", adapter.ErrSubmitRejectedBeforeCommit, ErrCaptchaFailed, cleanMsg)
-		}
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitRejectedBeforeCommit, cleanMsg)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, allSecrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, allSecrets...)
+	}
+	if sol.Token != "" {
+		allSecrets = append(allSecrets, sol.Token)
 	}
 
 	jobID := "flow_" + uuid.NewString()
@@ -414,14 +433,15 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		acc.httpClient,
 		projectID,
 		resolved,
+		uploadedMediaIDs,
 		sol,
-		acc.secrets...,
+		allSecrets...,
 	)
 	genCancel()
 
 	if genErr == nil && len(mediaURLs) > 0 {
 		if err := a.journal.MarkCompleted(ctx, idemKey, jobID, mediaURLs); err != nil {
-			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, append(slices.Clone(acc.secrets), sol.Token)...)
+			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, allSecrets...)
 			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed result: %w", err)
 		}
 		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "succeeded", nil)
@@ -438,15 +458,15 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 
 	if isExplicitUpstreamRejection(genErr) {
 		errCode := errorCodeFor(genErr)
-		errText := redactSecrets(genErr.Error(), append(slices.Clone(acc.secrets), sol.Token)...)
+		errText := redactSecrets(genErr.Error(), allSecrets...)
 		_ = a.journal.MarkFailed(ctx, idemKey, jobID, errCode, errText)
-		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(errText), append(slices.Clone(acc.secrets), sol.Token)...)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(errText), allSecrets...)
 		return adapter.UpstreamReceipt{}, genErr
 	}
 
-	redactedErr := redactSecrets(genErr.Error(), append(slices.Clone(acc.secrets), sol.Token)...)
+	redactedErr := redactSecrets(genErr.Error(), allSecrets...)
 	_ = a.journal.MarkUncertain(ctx, idemKey, jobID, redactedErr)
-	a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "uncertain", errors.New(redactedErr), append(slices.Clone(acc.secrets), sol.Token)...)
+	a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "uncertain", errors.New(redactedErr), allSecrets...)
 	return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, redactedErr)
 }
 
