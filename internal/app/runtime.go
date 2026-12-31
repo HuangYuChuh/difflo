@@ -55,6 +55,7 @@ type Config struct {
 	KlingBypassProxy         *bool
 	FlowSessions             *flow.SessionManager
 	FlowCookieRotateInterval *time.Duration
+	FlowConsole              gateway.FlowConsoleService
 	Adapters                 map[string]adapter.ProviderAdapter
 	EngineConfig             engine.Config
 	GatewayOptions           []gateway.Option
@@ -279,13 +280,16 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL
 	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+5)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+6)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
 		gateway.WithQuoteService(gateway.QuoteServiceFunc(activeLedger.Snapshot)),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
+	if cfg.FlowConsole != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowConsoleService(cfg.FlowConsole))
+	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
 	}
