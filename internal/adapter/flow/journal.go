@@ -118,6 +118,12 @@ func migrateFlowJournal(ctx context.Context, db *sql.DB) error {
 	if _, err := tx.ExecContext(ctx, flowSubmitJournalSchema); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, flowRequestLogsSchema); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, flowRequestLogsIndexSchema); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

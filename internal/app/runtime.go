@@ -56,6 +56,8 @@ type Config struct {
 	FlowSessions             *flow.SessionManager
 	FlowCookieRotateInterval *time.Duration
 	FlowConsole              gateway.FlowConsoleService
+	FlowTestPage             gateway.FlowTestPageService
+	FlowRequestLogs          gateway.FlowRequestLogService
 	Adapters                 map[string]adapter.ProviderAdapter
 	EngineConfig             engine.Config
 	GatewayOptions           []gateway.Option
@@ -108,6 +110,8 @@ type Runtime struct {
 	jobStoreCloser        io.Closer
 	klingCloser           io.Closer
 	flowCloser            io.Closer
+	flowLogsCloser        io.Closer
+	flowTestPageCloser    io.Closer
 	ledgerCloser          io.Closer
 	bg                    backgroundState
 	closeOnce             sync.Once
@@ -297,6 +301,12 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	)
 	if cfg.FlowConsole != nil {
 		gwOpts = append(gwOpts, gateway.WithFlowConsoleService(cfg.FlowConsole))
+	}
+	if cfg.FlowTestPage != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowTestPageService(cfg.FlowTestPage))
+	}
+	if cfg.FlowRequestLogs != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowRequestLogService(cfg.FlowRequestLogs))
 	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
@@ -506,6 +516,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, bgDrainErr)
 			}
 		}
+		if r.flowTestPageCloser != nil {
+			if err := r.flowTestPageCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close flow test page: %w", err))
+			}
+		}
 		if r.klingCloser != nil {
 			if err := r.klingCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close kling submit journal: %w", err))
@@ -514,6 +529,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 		if r.flowCloser != nil {
 			if err := r.flowCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close flow submit journal: %w", err))
+			}
+		}
+		if r.flowLogsCloser != nil {
+			if err := r.flowLogsCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close flow request logs: %w", err))
 			}
 		}
 		if r.jobStoreCloser != nil {

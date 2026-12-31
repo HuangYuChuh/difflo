@@ -35,6 +35,8 @@ func (s *Server) registerConsoleRoutes() {
 	s.mux.HandleFunc("POST /console/api/flow/accounts/{account_id}/enable", s.handleEnableFlowAccount)
 	s.mux.HandleFunc("POST /console/api/flow/accounts/{account_id}/disable", s.handleDisableFlowAccount)
 	s.mux.HandleFunc("DELETE /console/api/flow/accounts/{account_id}", s.handleDeleteFlowAccount)
+	s.registerConsoleTestPageRoutes()
+	s.registerConsoleLogRoutes()
 }
 
 func setConsoleSecurityHeaders(w http.ResponseWriter) {
@@ -120,8 +122,8 @@ func (s *Server) handleConsoleMeta(w http.ResponseWriter, _ *http.Request) {
 		"auth_enabled": s.HasAPIToken(),
 		"sections": []consoleNavSection{
 			{ID: "accounts", Label: "Flow Accounts", Active: true, Available: true},
-			{ID: "playground", Label: "Test Generation", Active: false, Available: false},
-			{ID: "logs", Label: "Request Logs", Active: false, Available: false},
+			{ID: "playground", Label: "Test Generation", Active: false, Available: true},
+			{ID: "logs", Label: "Request Logs", Active: false, Available: true},
 		},
 	})
 }

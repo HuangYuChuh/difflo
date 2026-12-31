@@ -358,17 +358,21 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: prepared payload missing resolved request", ErrInvalidParameter)
 	}
 
+	startedAt := time.Now()
 	if receipt, handled, err := a.checkExistingJournal(ctx, prepared.AccountID, idemKey); handled {
 		return receipt, err
 	}
 
 	projectID, err := a.ensureProject(ctx, prepared.AccountID, acc)
 	if err != nil {
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, acc.secrets...)
 		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, err)
 	}
 
 	if a.captcha == nil {
-		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: captcha solver is not configured", adapter.ErrSubmitRejectedBeforeCommit, ErrCaptchaFailed)
+		capErr := fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", capErr, acc.secrets...)
+		return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, capErr)
 	}
 	sol, err := a.captcha.Solve(ctx, CaptchaRequest{
 		WebsiteURL: DefaultBaseURL + "/project/" + projectID,
@@ -378,6 +382,7 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	})
 	if err != nil {
 		cleanMsg := redactSecrets(err.Error(), acc.secrets...)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(cleanMsg), acc.secrets...)
 		if errors.Is(err, ErrCaptchaFailed) {
 			return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w: %s", adapter.ErrSubmitRejectedBeforeCommit, ErrCaptchaFailed, cleanMsg)
 		}
@@ -411,8 +416,10 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 
 	if genErr == nil && len(mediaURLs) > 0 {
 		if err := a.journal.MarkCompleted(ctx, idemKey, jobID, mediaURLs); err != nil {
+			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, append(slices.Clone(acc.secrets), sol.Token)...)
 			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed result: %w", err)
 		}
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "succeeded", nil)
 		return adapter.UpstreamReceipt{
 			Provider:      ProviderName,
 			AccountID:     prepared.AccountID,
@@ -428,11 +435,13 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		errCode := errorCodeFor(genErr)
 		errText := redactSecrets(genErr.Error(), append(slices.Clone(acc.secrets), sol.Token)...)
 		_ = a.journal.MarkFailed(ctx, idemKey, jobID, errCode, errText)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(errText), append(slices.Clone(acc.secrets), sol.Token)...)
 		return adapter.UpstreamReceipt{}, genErr
 	}
 
 	redactedErr := redactSecrets(genErr.Error(), append(slices.Clone(acc.secrets), sol.Token)...)
 	_ = a.journal.MarkUncertain(ctx, idemKey, jobID, redactedErr)
+	a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "uncertain", errors.New(redactedErr), append(slices.Clone(acc.secrets), sol.Token)...)
 	return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, redactedErr)
 }
 
