@@ -138,8 +138,12 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 		} else if errors.Is(rejectErr, adapter.ErrCandidateIneligible) {
 			ineligibleCount++
 			lastCode = "candidate_ineligible"
+		} else if isExternalInfraError(rejectErr) {
+			lastCode = errorCodeFrom(rejectErr, "external_infra_failed")
 		} else if isTransientThrottleError(rejectErr) {
 			lastCode = "flow_rate_limited"
+		} else if isUnusualActivityError(rejectErr) {
+			lastCode = errorCodeFrom(rejectErr, "flow_captcha_failed")
 		} else {
 			lastCode = "submit_rejected"
 		}
@@ -254,18 +258,13 @@ func (e *Engine) tryPrepareCandidate(
 
 		entry.finishAttemptError(attemptIdx, "prepare", attemptNote, finishTime)
 		_ = e.persistJob(entry)
-		if !errors.Is(prepErr, context.Canceled) {
-			e.recordHealthOutcome(entry.id(), decision.AccountID, false, finishTime.Sub(attemptStartedAt))
-			if isTransientThrottleError(prepErr) {
-				e.markThrottleCooldown(jobCtx, entry.id(), decision.AccountID, cleanReason)
-			} else {
-				e.recordAccountFailure(entry.id(), decision.AccountID, isRateLimitError(prepErr), cleanReason)
-				if e.cfg.PrepareCooldown > 0 {
-					_ = e.ledger.MarkCooldown(jobCtx, decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
-				}
-			}
+		disp, immediateDisable := classifyErrorDisposition(prepErr)
+		e.applyAccountFailure(jobCtx, entry.id(), decision.AccountID, attemptStartedAt, finishTime, disp, immediateDisable, true, cleanReason)
+		prepCode := "prepare_failed"
+		if isExternalInfraError(prepErr) {
+			prepCode = errorCodeFrom(prepErr, "external_infra_failed")
 		}
-		return preparedCandidate{}, true, "prepare_failed", prepErr, false
+		return preparedCandidate{}, true, prepCode, prepErr, false
 	}
 
 	if e.shouldAbortRun(jobCtx, entry) {
@@ -344,17 +343,8 @@ func (e *Engine) commitAndConverge(jobCtx context.Context, entry *jobEntry, cand
 			}
 			entry.finishAttemptError(cand.attemptIdx, stage, attemptNote, finishTime)
 			_ = e.persistJob(entry)
-			if !errors.Is(submitErr, context.Canceled) && !errors.Is(submitErr, adapter.ErrCandidateIneligible) {
-				e.recordHealthOutcome(entry.id(), cand.decision.AccountID, false, finishTime.Sub(cand.startedAt))
-				if isTransientThrottleError(submitErr) {
-					e.markThrottleCooldown(jobCtx, entry.id(), cand.decision.AccountID, cleanReason)
-				} else {
-					e.recordAccountFailure(entry.id(), cand.decision.AccountID, isRateLimitError(submitErr), cleanReason)
-					if e.cfg.PrepareCooldown > 0 {
-						_ = e.ledger.MarkCooldown(jobCtx, cand.decision.AccountID, e.cfg.PrepareCooldown, cleanReason)
-					}
-				}
-			}
+			disp, immediateDisable := classifyErrorDisposition(submitErr)
+			e.applyAccountFailure(jobCtx, entry.id(), cand.decision.AccountID, cand.startedAt, finishTime, disp, immediateDisable, true, cleanReason)
 			return true, submitErr
 		}
 
@@ -568,14 +558,8 @@ func (e *Engine) reconcileOnSameAccount(
 				msg = fmt.Sprintf("reconcile on account %q failed after %s: %s", accountID, sanitizeErrorText(triggerErr.Error()), sanitizeErrorText(recErr.Error()))
 			}
 			finishTime := e.now()
-			e.recordHealthOutcome(entry.id(), ledgerAccountID, false, finishTime.Sub(attemptStartedAt))
-			hasHardRateLimit := (isRateLimitError(triggerErr) && !isTransientThrottleError(triggerErr)) ||
-				(isRateLimitError(recErr) && !isTransientThrottleError(recErr))
-			if !hasHardRateLimit && (isTransientThrottleError(triggerErr) || isTransientThrottleError(recErr)) {
-				e.markThrottleCooldown(context.Background(), entry.id(), ledgerAccountID, msg)
-			} else {
-				e.recordAccountFailure(entry.id(), ledgerAccountID, hasHardRateLimit, msg)
-			}
+			disp, immediateDisable := classifyReconcileErrorDisposition(triggerErr, recErr)
+			e.applyAccountFailure(context.Background(), entry.id(), ledgerAccountID, attemptStartedAt, finishTime, disp, immediateDisable, false, msg)
 			entry.finishFailed(attemptIdx, errCode, msg, 0, finishTime)
 			_ = e.persistJob(entry)
 			return false
@@ -613,12 +597,8 @@ func (e *Engine) reconcileOnSameAccount(
 			_ = settler.Release()
 			finishTime := e.now()
 			timeoutMsg := fmt.Sprintf("reconcile on account %q timed out while upstream remained non-terminal", accountID)
-			e.recordHealthOutcome(entry.id(), ledgerAccountID, false, finishTime.Sub(attemptStartedAt))
-			if isTransientThrottleError(triggerErr) {
-				e.markThrottleCooldown(context.Background(), entry.id(), ledgerAccountID, timeoutMsg)
-			} else {
-				e.recordAccountFailure(entry.id(), ledgerAccountID, isRateLimitError(triggerErr), timeoutMsg)
-			}
+			disp, immediateDisable := classifyErrorDisposition(triggerErr)
+			e.applyAccountFailure(context.Background(), entry.id(), ledgerAccountID, attemptStartedAt, finishTime, disp, immediateDisable, false, timeoutMsg)
 			entry.finishFailed(
 				attemptIdx,
 				"reconcile_timeout",
@@ -706,12 +686,8 @@ func (e *Engine) settleIfTerminal(
 			errText = "upstream job failed"
 		}
 		finishTime := e.now()
-		e.recordHealthOutcome(entry.id(), settler.res.AccountID, false, finishTime.Sub(attemptStartedAt))
-		if isTransientThrottleStatus(status) {
-			e.markThrottleCooldown(context.Background(), entry.id(), settler.res.AccountID, fmt.Sprintf("%s: %s", errCode, errText))
-		} else {
-			e.recordAccountFailure(entry.id(), settler.res.AccountID, isRateLimitStatus(status), fmt.Sprintf("%s: %s", errCode, errText))
-		}
+		disp, immediateDisable := classifyStatusDisposition(status)
+		e.applyAccountFailure(context.Background(), entry.id(), settler.res.AccountID, attemptStartedAt, finishTime, disp, immediateDisable, false, fmt.Sprintf("%s: %s", errCode, errText))
 		entry.finishFailed(attemptIdx, errCode, errText, status.Progress, finishTime)
 		_ = e.persistJob(entry)
 		return true
