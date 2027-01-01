@@ -137,7 +137,7 @@ func TestFlowUpsample2K4KBase64AndURLPersistedEndToEnd(t *testing.T) {
 		if err != nil || st.Phase != domain.PhaseSucceeded {
 			t.Fatalf("%s Poll: st=%+v err=%v", tc.idem, st, err)
 		}
-		persisted, err := persister(ctx, st.MediaURLs)
+		persisted, err := persister(ctx, domain.MediaImage, st.MediaURLs)
 		if err != nil || len(persisted) != 1 {
 			t.Fatalf("%s persister: urls=%v err=%v", tc.idem, persisted, err)
 		}
