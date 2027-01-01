@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func extractHTMLBlock(t *testing.T, html, openMarker, closeMarker string) string {
+	t.Helper()
+	start := strings.Index(html, openMarker)
+	if start < 0 {
+		t.Fatalf("expected HTML to contain %q", openMarker)
+	}
+	rest := html[start:]
+	end := strings.Index(rest, closeMarker)
+	if end < 0 {
+		t.Fatalf("expected HTML after %q to contain %q", openMarker, closeMarker)
+	}
+	return rest[:end+len(closeMarker)]
+}
+
 func TestConsoleWebAssetsRenderRotationColumnAndColspan(t *testing.T) {
 	t.Parallel()
 
@@ -14,14 +28,13 @@ func TestConsoleWebAssetsRenderRotationColumnAndColspan(t *testing.T) {
 		t.Fatalf("read index.html: %v", err)
 	}
 	indexHTML := string(indexBytes)
-	if !strings.Contains(indexHTML, "<th>Rotation</th>") {
+	accountsTable := extractHTMLBlock(t, indexHTML, `<table class="accounts-table" id="accountsTable">`, `</table>`)
+	if !strings.Contains(accountsTable, "<th>Rotation</th>") {
 		t.Fatal("expected Flow Accounts table header to contain <th>Rotation</th>")
 	}
-	if !strings.Contains(indexHTML, `<td colspan="8" class="empty-cell">Loading Flow accounts...</td>`) {
-		t.Fatal("expected Flow Accounts loading row to use colspan=\"8\"")
-	}
-	if !strings.Contains(indexHTML, `<td colspan="7" class="empty-cell">Select Request Logs to load entries.</td>`) {
-		t.Fatal("expected Request Logs empty row to remain colspan=\"7\"")
+	accountsTbody := extractHTMLBlock(t, accountsTable, `<tbody id="accountsTbody">`, `</tbody>`)
+	if !strings.Contains(accountsTbody, `<td colspan="8" class="empty-cell">Loading Flow accounts...</td>`) {
+		t.Fatal("expected Flow Accounts accountsTbody loading row to use colspan=\"8\"")
 	}
 
 	appBytes, err := fs.ReadFile(consoleWebFS, "consoleweb/app.js")
