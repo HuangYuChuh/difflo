@@ -64,8 +64,6 @@ var aspectRatioCatalog = []aspectRatioEntry{
 	{ratio: "21:9", enum: 10},
 	{ratio: "1:4", enum: 11},
 	{ratio: "4:1", enum: 12},
-	{ratio: "1:8", enum: 13},
-	{ratio: "8:1", enum: 14},
 }
 
 var aspectRatioEnums = func() map[string]int {

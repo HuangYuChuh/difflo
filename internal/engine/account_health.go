@@ -61,6 +61,12 @@ func (e *Engine) acquireAccountSlot(
 	return e.ledger.AcquireSlot(ctx, accountID, bucket, estimatedCost, e.cfg.LeaseTTL)
 }
 
+func isAccountUnavailableSlotError(err error) bool {
+	return err != nil && (errors.Is(err, ledger.ErrAccountProbeBusy) ||
+		errors.Is(err, ledger.ErrAccountInCooldown) ||
+		errors.Is(err, ledger.ErrAccountDisabled))
+}
+
 func (e *Engine) diagnoseNoEligibleAccount(spec domain.JobSpec, accounts []domain.AccountState) (code, msg string) {
 	if len(spec.ReferenceIDs) > 0 {
 		matchingAccounts := 0
