@@ -102,6 +102,15 @@ func (t FlowTier) Satisfies(required FlowTier) bool {
 	return t.Rank() >= req.Rank()
 }
 
+// IsFlowZeroCreditJob 判断该任务是否属于 Flow Ult/Ultra 零积分图片生成任务。
+// 仅当 provider 为 flow（忽略大小写与首尾空白）、kind 为 image 且等级满足 Ult/Ultra 时返回 true。
+// Free、Plus、unknown 以及所有 video 任务严格返回 false。
+func IsFlowZeroCreditJob(provider string, tier FlowTier, kind MediaKind) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), "flow") &&
+		kind == MediaImage &&
+		tier.Satisfies(FlowTierUlt)
+}
+
 // RequiredFlowTier 根据任务规格推导所需的最低 Flow 账号等级与可读原因。
 // 无特殊等级门槛时返回 (FlowTierUnknown, "")。
 func RequiredFlowTier(spec JobSpec) (FlowTier, string) {
