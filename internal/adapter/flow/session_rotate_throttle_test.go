@@ -192,6 +192,14 @@ func TestRenewCookiesMultiAccountEndToEndAndVaultPersistence(t *testing.T) {
 	if !strings.Contains(hdr, "__Secure-OSID="+newOSID) || !strings.Contains(hdr, "__Secure-1PSIDTS="+newPSIDTS) {
 		t.Fatalf("vault did not persist rotated cookies: %q", hdr)
 	}
+
+	allRes := mgr.RotateAll(context.Background())
+	if len(allRes) != 1 || allRes[0].Err != nil || allRes[0].Status != RotationStatusHealthy {
+		t.Fatalf("unexpected RotateAll result: %+v", allRes)
+	}
+	if rotateCalls.Load() != 2 || projectsCalls.Load() != 2 {
+		t.Fatalf("expected RotateAll to trigger a second RotateCookies + /u/2/projects pass, got rotate=%d projects=%d", rotateCalls.Load(), projectsCalls.Load())
+	}
 }
 
 func TestTransientThrottleClassificationAndWrap(t *testing.T) {

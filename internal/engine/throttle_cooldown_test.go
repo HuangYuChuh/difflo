@@ -216,11 +216,17 @@ func TestTransientThrottleBurstRoutingAndProbeRecovery(t *testing.T) {
 			seedFlowAccount(t, h, "flow-primary", 1, 10)
 
 			var (
-				modeMu         sync.Mutex
-				mode           = "throttle"
-				disabledCalled atomic.Bool
-				probeEntered   = make(chan struct{}, 1)
-				probeRelease   = make(chan struct{})
+				modeMu          sync.Mutex
+				mode            = "throttle_burst"
+				disabledCalled  atomic.Bool
+				burstHits       atomic.Int32
+				burstAllEntered = make(chan struct{})
+				burstRelease    = make(chan struct{})
+				probeEntered    = make(chan struct{}, 1)
+				probeRelease    = make(chan struct{})
+				concHits        atomic.Int32
+				concAllEntered  = make(chan struct{})
+				concRelease     = make(chan struct{})
 			)
 			setMode := func(m string) {
 				modeMu.Lock()
@@ -239,7 +245,15 @@ func TestTransientThrottleBurstRoutingAndProbeRecovery(t *testing.T) {
 					return adapter.UpstreamReceipt{Provider: "flow", AccountID: p.AccountID, UpstreamJobID: "sib-ok"}, nil
 				}
 				switch getMode() {
-				case "throttle":
+				case "throttle_burst":
+					if burstHits.Add(1) == 10 {
+						close(burstAllEntered)
+					}
+					select {
+					case <-burstRelease:
+					case <-sCtx.Done():
+						return adapter.UpstreamReceipt{}, sCtx.Err()
+					}
 					return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, fakeThrottleErr{msg: "PUBLIC_ERROR_USER_REQUESTS_THROTTLED"})
 				case "hold_then_throttle":
 					select {
@@ -252,6 +266,16 @@ func TestTransientThrottleBurstRoutingAndProbeRecovery(t *testing.T) {
 						return adapter.UpstreamReceipt{}, sCtx.Err()
 					}
 					return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %w", adapter.ErrSubmitRejectedBeforeCommit, fakeThrottleErr{msg: "PUBLIC_ERROR_USER_REQUESTS_THROTTLED"})
+				case "hold_concurrent_ok":
+					if concHits.Add(1) == 2 {
+						close(concAllEntered)
+					}
+					select {
+					case <-concRelease:
+					case <-sCtx.Done():
+						return adapter.UpstreamReceipt{}, sCtx.Err()
+					}
+					return adapter.UpstreamReceipt{Provider: "flow", AccountID: p.AccountID, UpstreamJobID: "primary-conc-ok"}, nil
 				default:
 					return adapter.UpstreamReceipt{Provider: "flow", AccountID: p.AccountID, UpstreamJobID: "primary-ok"}, nil
 				}
@@ -280,8 +304,18 @@ func TestTransientThrottleBurstRoutingAndProbeRecovery(t *testing.T) {
 					_ = waitJobDone(t, eng, j.ID)
 				}()
 			}
+			select {
+			case <-burstAllEntered:
+				close(burstRelease)
+			case <-time.After(3 * time.Second):
+				close(burstRelease)
+				t.Fatalf("timed out waiting for all 10 concurrent throttle requests to enter submit, got %d", burstHits.Load())
+			}
 			wg.Wait()
 
+			if burstHits.Load() != 10 {
+				t.Fatalf("expected all 10 concurrent requests to receive transient throttle, got %d", burstHits.Load())
+			}
 			if disabledCalled.Load() {
 				t.Fatal("OnAccountDisabled must not fire during 10-concurrent throttle burst")
 			}
@@ -345,6 +379,123 @@ func TestTransientThrottleBurstRoutingAndProbeRecovery(t *testing.T) {
 			if !acc.Enabled || acc.Health.RequiresProbe || acc.Health.CooldownUntil != nil {
 				t.Fatalf("expected cooldown and probe flag cleared after probe success, got %+v", acc)
 			}
+
+			setMode("hold_concurrent_ok")
+			var concWG sync.WaitGroup
+			for i := 0; i < 2; i++ {
+				concWG.Add(1)
+				go func() {
+					defer concWG.Done()
+					j, sErr := eng.Submit(ctx, domain.JobSpec{Kind: domain.MediaImage, Model: "imagen-4", Prompt: "post-recovery-conc"})
+					if sErr != nil {
+						t.Errorf("Submit post-recovery concurrent job: %v", sErr)
+						return
+					}
+					if done := waitJobDone(t, eng, j.ID); done.Phase != domain.PhaseSucceeded {
+						t.Errorf("expected post-recovery concurrent job to succeed, got %+v", done)
+					}
+				}()
+			}
+			select {
+			case <-concAllEntered:
+				close(concRelease)
+			case <-time.After(3 * time.Second):
+				close(concRelease)
+				t.Fatalf("expected full concurrent routing resumed after probe recovery, got %d concurrent entries", concHits.Load())
+			}
+			concWG.Wait()
 		})
 	}
+}
+
+func TestTransientThrottleDefaultDurationAndReconcileErrors(t *testing.T) {
+	t.Parallel()
+
+	if got := engine.DefaultConfig().ThrottleCooldown; got != 90*time.Second {
+		t.Fatalf("DefaultConfig().ThrottleCooldown = %v, want 90s", got)
+	}
+
+	ctx := context.Background()
+	t0 := time.Date(2026, 4, 20, 16, 0, 0, 0, time.UTC)
+
+	t.Run("reconcile_error_preserves_transient_throttle_default_90s", func(t *testing.T) {
+		clock := newManualClock(t0)
+		h := throttleBackends()[1].open(t, clock)
+		seedFlowAccount(t, h, "flow-rec-throttle", 1, 2)
+
+		adp := newScriptedAdapter("flow", domain.MediaImage)
+		adp.submitFn = func(_ context.Context, _ adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
+			return adapter.UpstreamReceipt{}, fakeThrottleErr{msg: "PUBLIC_ERROR_USER_REQUESTS_THROTTLED"}
+		}
+		adp.reconcileFn = func(_ context.Context, _ string, _ string) (adapter.UpstreamStatus, error) {
+			return adapter.UpstreamStatus{}, fmt.Errorf("temporary reconcile network error")
+		}
+
+		var disabledCalled atomic.Bool
+		eng := engine.New(h.ledger, map[string]adapter.ProviderAdapter{"flow": adp}, engine.Config{
+			PollInterval: 5 * time.Millisecond,
+			Clock:        clock.Now,
+			OnAccountDisabled: func(string, string) {
+				disabledCalled.Store(true)
+			},
+		})
+		t.Cleanup(func() { _ = eng.Close(ctx) })
+
+		j, err := eng.Submit(ctx, domain.JobSpec{Kind: domain.MediaImage, Model: "imagen-4", Prompt: "rec-err"})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		done := waitJobDone(t, eng, j.ID)
+		if done.Phase != domain.PhaseFailed || done.ErrorCode != "reconcile_error" {
+			t.Fatalf("unexpected job result: %+v", done)
+		}
+		if disabledCalled.Load() {
+			t.Fatal("OnAccountDisabled must not fire for transient throttle + transient reconcile error")
+		}
+		acc := findAccountSnapshot(t, h.ledger, "flow-rec-throttle")
+		if !acc.Enabled || acc.ConsecutiveFailures != 0 || !acc.Health.RequiresProbe {
+			t.Fatalf("expected enabled cooldown account, got %+v", acc)
+		}
+		wantUntil := t0.Add(90 * time.Second)
+		if acc.Health.CooldownUntil == nil || !acc.Health.CooldownUntil.Equal(wantUntil) {
+			t.Fatalf("default ThrottleCooldown CooldownUntil = %v, want %v", acc.Health.CooldownUntil, wantUntil)
+		}
+	})
+
+	t.Run("reconcile_hard_429_still_disables_account", func(t *testing.T) {
+		clock := newManualClock(t0)
+		h := throttleBackends()[1].open(t, clock)
+		seedFlowAccount(t, h, "flow-rec-429", 1, 2)
+
+		adp := newScriptedAdapter("flow", domain.MediaImage)
+		adp.submitFn = func(_ context.Context, _ adapter.PreparedPayload) (adapter.UpstreamReceipt, error) {
+			return adapter.UpstreamReceipt{}, fakeThrottleErr{msg: "PUBLIC_ERROR_USER_REQUESTS_THROTTLED"}
+		}
+		adp.reconcileFn = func(_ context.Context, _ string, _ string) (adapter.UpstreamStatus, error) {
+			return adapter.UpstreamStatus{}, fakeRateLimitErr{msg: "HTTP 429 hard quota block"}
+		}
+
+		var disabledCalled atomic.Bool
+		eng := engine.New(h.ledger, map[string]adapter.ProviderAdapter{"flow": adp}, engine.Config{
+			PollInterval: 5 * time.Millisecond,
+			Clock:        clock.Now,
+			OnAccountDisabled: func(string, string) {
+				disabledCalled.Store(true)
+			},
+		})
+		t.Cleanup(func() { _ = eng.Close(ctx) })
+
+		j, err := eng.Submit(ctx, domain.JobSpec{Kind: domain.MediaImage, Model: "imagen-4", Prompt: "rec-429"})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		_ = waitJobDone(t, eng, j.ID)
+		if !disabledCalled.Load() {
+			t.Fatal("expected OnAccountDisabled when reconcile returns hard HTTP 429")
+		}
+		acc := findAccountSnapshot(t, h.ledger, "flow-rec-429")
+		if acc.Enabled {
+			t.Fatalf("expected account disabled on hard HTTP 429 reconcile error, got %+v", acc)
+		}
+	})
 }
