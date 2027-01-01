@@ -27,7 +27,7 @@ func NewCaptchaRunSolver(cfg CaptchaConfig) (*CaptchaRunSolver, error) {
 // ValidateConfigured checks whether the Captcha.run API key can be loaded.
 func (s *CaptchaRunSolver) ValidateConfigured() error {
 	if s == nil {
-		return fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return captchaProviderErrorf("captcha solver is not configured")
 	}
 	_, err := s.resolveAPIKey()
 	return err
@@ -67,7 +67,7 @@ func (s *CaptchaRunSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 		ctx = context.Background()
 	}
 	if s == nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return CaptchaSolution{}, captchaProviderErrorf("captcha solver is not configured")
 	}
 
 	apiKey, err := s.resolveAPIKey()
@@ -77,7 +77,7 @@ func (s *CaptchaRunSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 	websiteURL, websiteKey, pageAction, httpClient := s.resolveRequest(req)
 
 	if err := ctx.Err(); err != nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+		return CaptchaSolution{}, captchaProviderCtxError(s.provider, "createTask", err, apiKey)
 	}
 
 	headers := map[string]string{
@@ -109,13 +109,13 @@ func (s *CaptchaRunSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 
 	taskID := extractCaptchaRunTaskID(createResp)
 	if taskID == "" {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask returned empty taskId", ErrCaptchaFailed, s.provider)
+		return CaptchaSolution{}, captchaProviderErrorf("%s createTask returned empty taskId", s.provider)
 	}
 
 	pollURL := s.baseURL + "/v2/tasks/" + url.PathEscape(taskID)
 	for attempt := 0; attempt < s.maxPollAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+			return CaptchaSolution{}, captchaProviderCtxError(s.provider, "getTaskResult", err, apiKey)
 		}
 
 		var pollResp captchaRunEnvelope
@@ -131,7 +131,7 @@ func (s *CaptchaRunSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 			}
 			tok, ua := extractCaptchaRunSolution(pollResp)
 			if tok == "" {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult returned %s with empty token", ErrCaptchaFailed, s.provider, status)
+				return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult returned %s with empty token", s.provider, status)
 			}
 			return CaptchaSolution{Token: tok, UserAgent: ua}, nil
 		case "fail", "failed", "failure", "error", "cancelled", "canceled", "timeout":
@@ -141,17 +141,17 @@ func (s *CaptchaRunSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 				return CaptchaSolution{}, err
 			}
 		default:
-			return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult returned unexpected status %q", ErrCaptchaFailed, s.provider, redactSecrets(status, apiKey))
+			return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult returned unexpected status %q", s.provider, redactSecrets(status, apiKey))
 		}
 
 		if attempt+1 < s.maxPollAttempts {
 			if err := sleepWithContext(ctx, s.pollInterval); err != nil {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+				return CaptchaSolution{}, captchaProviderCtxError(s.provider, "getTaskResult", err, apiKey)
 			}
 		}
 	}
 
-	return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: polling timed out after %d attempts", ErrCaptchaFailed, s.provider, s.maxPollAttempts)
+	return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult: polling timed out after %d attempts", s.provider, s.maxPollAttempts)
 }
 
 func (s *CaptchaRunSolver) checkEnvelopeError(op string, env captchaRunEnvelope, apiKey string) error {
@@ -160,11 +160,11 @@ func (s *CaptchaRunSolver) checkEnvelopeError(op string, env captchaRunEnvelope,
 		return formatCaptchaTaskError(s.provider, op, env.ErrorID, env.ErrorCode, desc, apiKey)
 	}
 	if errText := parseRawErrorText(env.Error); errText != "" {
-		return fmt.Errorf("%w: %s %s: %s", ErrCaptchaFailed, s.provider, op, redactSecrets(errText, apiKey))
+		return captchaProviderErrorf("%s %s: %s", s.provider, op, redactSecrets(errText, apiKey))
 	}
 	if env.Success != nil && !*env.Success {
 		msg := firstNonEmptyTrimmed(env.ErrorDescription, env.Message, "request rejected")
-		return fmt.Errorf("%w: %s %s: %s", ErrCaptchaFailed, s.provider, op, redactSecrets(msg, apiKey))
+		return captchaProviderErrorf("%s %s: %s", s.provider, op, redactSecrets(msg, apiKey))
 	}
 	status := strings.ToLower(strings.TrimSpace(env.Status))
 	switch status {
@@ -177,9 +177,9 @@ func (s *CaptchaRunSolver) checkEnvelopeError(op string, env captchaRunEnvelope,
 func (s *CaptchaRunSolver) formatEnvelopeFailure(op, status string, env captchaRunEnvelope, apiKey string) error {
 	detail := firstNonEmptyTrimmed(env.ErrorCode, env.ErrorDescription, parseRawErrorText(env.Error), env.Message)
 	if detail != "" {
-		return fmt.Errorf("%w: %s %s status=%s: %s", ErrCaptchaFailed, s.provider, op, redactSecrets(status, apiKey), redactSecrets(detail, apiKey))
+		return captchaProviderErrorf("%s %s status=%s: %s", s.provider, op, redactSecrets(status, apiKey), redactSecrets(detail, apiKey))
 	}
-	return fmt.Errorf("%w: %s %s failed (status=%s)", ErrCaptchaFailed, s.provider, op, redactSecrets(status, apiKey))
+	return captchaProviderErrorf("%s %s failed (status=%s)", s.provider, op, redactSecrets(status, apiKey))
 }
 
 func extractCaptchaRunTaskID(env captchaRunEnvelope) string {

@@ -3,10 +3,11 @@ package flow
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
 )
 
 const (
@@ -87,6 +88,9 @@ func isRetryableCaptchaRejection(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, ErrCaptchaProviderFailed) || errors.Is(err, adapter.ErrExternalInfraFailed) {
+		return false
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr != nil {
 		if errors.Is(apiErr.Kind, ErrCaptchaFailed) &&
@@ -132,11 +136,14 @@ func solveAndRecordCaptcha(
 	secrets *[]string,
 ) (CaptchaSolution, error) {
 	if solver == nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return CaptchaSolution{}, captchaProviderErrorf("captcha solver is not configured")
 	}
 	sol, err := solver.Solve(ctx, req)
 	if err != nil {
-		return CaptchaSolution{}, err
+		if ctx != nil && errors.Is(ctx.Err(), context.Canceled) && !errors.Is(err, context.Canceled) {
+			return CaptchaSolution{}, ctx.Err()
+		}
+		return CaptchaSolution{}, wrapCaptchaProviderError(err, snapshotSecretsLocked(mu, secrets)...)
 	}
 	if sol.Token != "" {
 		appendSecretLocked(mu, secrets, sol.Token)

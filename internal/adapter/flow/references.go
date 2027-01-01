@@ -24,6 +24,20 @@ func (e *redactedPreCommitError) Unwrap() []error {
 	return e.causes
 }
 
+func (e *redactedPreCommitError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	if errors.Is(e, ErrCaptchaProviderFailed) || errors.Is(e, adapter.ErrExternalInfraFailed) {
+		return captchaProviderFailedErrorCode
+	}
+	var apiErr *APIError
+	if errors.As(e, &apiErr) && apiErr != nil && strings.TrimSpace(apiErr.Code) != "" {
+		return strings.TrimSpace(apiErr.Code)
+	}
+	return ""
+}
+
 func wrapPreCommitRejectError(err error, secrets ...string) error {
 	if err == nil {
 		return nil
@@ -42,6 +56,8 @@ func wrapPreCommitRejectError(err error, secrets ...string) error {
 	for _, sentinel := range []error{
 		adapter.ErrInvalidSpec,
 		adapter.ErrCandidateIneligible,
+		adapter.ErrExternalInfraFailed,
+		ErrCaptchaProviderFailed,
 		ErrCaptchaFailed,
 		ErrInvalidParameter,
 		ErrRateLimited,

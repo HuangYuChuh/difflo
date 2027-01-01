@@ -20,6 +20,8 @@ var (
 	ErrCandidateIneligible = errors.New("candidate account is ineligible for job")
 	// ErrInvalidSpec 表示任务规格参数或参考素材在准备阶段校验不通过（零扣费、零健康惩罚）。
 	ErrInvalidSpec = errors.New("invalid job parameters or reference media")
+	// ErrExternalInfraFailed 表示第三方外部基础设施（如打码服务余额不足、接口异常或超时）故障，与渠道账号本身健康无关，引擎应零惩罚处理。
+	ErrExternalInfraFailed = errors.New("external infrastructure failed")
 	// ErrSubmitRejectedBeforeCommit 表示上游在 Submit 期同步明确拒绝且未建单未扣费，允许释放槽位并安全换号故障转移。
 	ErrSubmitRejectedBeforeCommit = errors.New("upstream rejected submit before commit without deduction")
 )

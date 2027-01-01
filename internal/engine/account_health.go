@@ -7,6 +7,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -23,7 +24,29 @@ type transientThrottledError interface {
 	IsTransientThrottle() bool
 }
 
-const transientThrottleMarker = "public_error_user_requests_throttled"
+type unusualActivityError interface {
+	error
+	IsUnusualActivity() bool
+}
+
+type codedError interface {
+	error
+	ErrorCode() string
+}
+
+type accountFailureDisposition uint8
+
+const (
+	dispositionAccountFault accountFailureDisposition = iota
+	dispositionCooldownOnly
+	dispositionNoPenalty
+)
+
+const (
+	transientThrottleMarker   = "public_error_user_requests_throttled"
+	unusualActivityMarker     = "public_error_unusual_activity"
+	captchaProviderFailedCode = "flow_captcha_provider_failed"
+)
 
 func (e *Engine) acquireAccountSlot(
 	ctx context.Context,
@@ -104,8 +127,21 @@ func (e *Engine) diagnoseNoEligibleAccount(spec domain.JobSpec, accounts []domai
 	return "no_eligible_account", "no eligible provider account matched job requirements"
 }
 
+func isExternalInfraError(err error) bool {
+	return err != nil && errors.Is(err, adapter.ErrExternalInfraFailed)
+}
+
+func isExternalInfraStatus(status adapter.UpstreamStatus) bool {
+	switch strings.ToLower(strings.TrimSpace(status.ErrorCode)) {
+	case captchaProviderFailedCode, "external_infra_failed":
+		return true
+	default:
+		return false
+	}
+}
+
 func isRateLimitError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, adapter.ErrCandidateIneligible) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, adapter.ErrCandidateIneligible) || isExternalInfraError(err) {
 		return false
 	}
 	var rl rateLimitedError
@@ -116,11 +152,14 @@ func isRateLimitError(err error) bool {
 }
 
 func isRateLimitStatus(status adapter.UpstreamStatus) bool {
+	if isExternalInfraStatus(status) {
+		return false
+	}
 	return containsRateLimitIndicator(status.ErrorCode, status.ErrorText)
 }
 
 func isTransientThrottleError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, adapter.ErrCandidateIneligible) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, adapter.ErrCandidateIneligible) || isExternalInfraError(err) {
 		return false
 	}
 	var tt transientThrottledError
@@ -131,8 +170,106 @@ func isTransientThrottleError(err error) bool {
 }
 
 func isTransientThrottleStatus(status adapter.UpstreamStatus) bool {
+	if isExternalInfraStatus(status) {
+		return false
+	}
 	return strings.Contains(strings.ToLower(status.ErrorCode), transientThrottleMarker) ||
 		strings.Contains(strings.ToLower(status.ErrorText), transientThrottleMarker)
+}
+
+func isUnusualActivityError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, adapter.ErrCandidateIneligible) || isExternalInfraError(err) {
+		return false
+	}
+	var ua unusualActivityError
+	if errors.As(err, &ua) && ua.IsUnusualActivity() {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), unusualActivityMarker)
+}
+
+func isUnusualActivityStatus(status adapter.UpstreamStatus) bool {
+	if isExternalInfraStatus(status) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(status.ErrorCode), unusualActivityMarker) ||
+		strings.Contains(strings.ToLower(status.ErrorText), unusualActivityMarker)
+}
+
+func classifyErrorDisposition(err error) (accountFailureDisposition, bool) {
+	if err == nil ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, adapter.ErrCandidateIneligible) ||
+		errors.Is(err, adapter.ErrInvalidSpec) ||
+		isExternalInfraError(err) {
+		return dispositionNoPenalty, false
+	}
+	if isTransientThrottleError(err) || isUnusualActivityError(err) {
+		return dispositionCooldownOnly, false
+	}
+	return dispositionAccountFault, isRateLimitError(err)
+}
+
+func classifyStatusDisposition(status adapter.UpstreamStatus) (accountFailureDisposition, bool) {
+	if isExternalInfraStatus(status) {
+		return dispositionNoPenalty, false
+	}
+	if isTransientThrottleStatus(status) || isUnusualActivityStatus(status) {
+		return dispositionCooldownOnly, false
+	}
+	return dispositionAccountFault, isRateLimitStatus(status)
+}
+
+func classifyReconcileErrorDisposition(triggerErr, recErr error) (accountFailureDisposition, bool) {
+	trigDisp, trigImm := classifyErrorDisposition(triggerErr)
+	recDisp, recImm := classifyErrorDisposition(recErr)
+
+	if (trigDisp == dispositionAccountFault && trigImm) || (recDisp == dispositionAccountFault && recImm) {
+		return dispositionAccountFault, true
+	}
+	if trigDisp == dispositionCooldownOnly || recDisp == dispositionCooldownOnly {
+		return dispositionCooldownOnly, false
+	}
+	if trigDisp == dispositionNoPenalty && recDisp == dispositionNoPenalty {
+		return dispositionNoPenalty, false
+	}
+	return dispositionAccountFault, false
+}
+
+func errorCodeFrom(err error, fallback string) string {
+	var ce codedError
+	if errors.As(err, &ce) && ce != nil {
+		if code := strings.TrimSpace(ce.ErrorCode()); code != "" {
+			return code
+		}
+	}
+	return fallback
+}
+
+func (e *Engine) applyAccountFailure(
+	ctx context.Context,
+	jobID string,
+	accountID string,
+	startedAt time.Time,
+	finishTime time.Time,
+	disp accountFailureDisposition,
+	immediateDisable bool,
+	applyPrepareCooldown bool,
+	reason string,
+) {
+	switch disp {
+	case dispositionNoPenalty:
+		return
+	case dispositionCooldownOnly:
+		e.recordHealthOutcome(jobID, accountID, false, finishTime.Sub(startedAt))
+		e.markThrottleCooldown(ctx, jobID, accountID, reason)
+	default:
+		e.recordHealthOutcome(jobID, accountID, false, finishTime.Sub(startedAt))
+		e.recordAccountFailure(jobID, accountID, immediateDisable, reason)
+		if applyPrepareCooldown && e.cfg.PrepareCooldown > 0 {
+			_ = e.ledger.MarkCooldown(ctx, accountID, e.cfg.PrepareCooldown, reason)
+		}
+	}
 }
 
 func (e *Engine) markThrottleCooldown(ctx context.Context, jobID, accountID, reason string) {

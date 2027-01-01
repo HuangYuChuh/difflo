@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/HuangYuChuh/difflo/internal/adapter"
 )
 
 // APIError 表示经过分类与脱敏的 Flow 上游错误。
@@ -78,11 +80,30 @@ func (e *APIError) IsTransientThrottle() bool {
 	return isTransientThrottleSignal(e.Message) || isTransientThrottleSignal(e.Code)
 }
 
+// IsUnusualActivity 报告该上游错误是否属于 Google Flow 的人机异常拦截（PUBLIC_ERROR_UNUSUAL_ACTIVITY）。
+func (e *APIError) IsUnusualActivity() bool {
+	if e == nil {
+		return false
+	}
+	return isUnusualActivitySignal(e.Message) || isUnusualActivitySignal(e.Code)
+}
+
+// ErrorCode 返回该上游错误的规范错误码。
+func (e *APIError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
+}
+
 func isTransientThrottleSignal(s string) bool {
 	return strings.Contains(strings.ToUpper(s), transientThrottleErrorCode)
 }
 
 func errorCodeFor(err error) string {
+	if errors.Is(err, ErrCaptchaProviderFailed) || errors.Is(err, adapter.ErrExternalInfraFailed) {
+		return captchaProviderFailedErrorCode
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr != nil {
 		switch {
