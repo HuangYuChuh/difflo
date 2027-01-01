@@ -68,7 +68,8 @@ type Server struct {
 	quotes           QuoteService
 	flowConsole      FlowConsoleService
 	flowTestPage     FlowTestPageService
-	flowLogs         FlowRequestLogService
+	flowLogs          FlowRequestLogService
+	flowCaptchaStatus FlowCaptchaStatusService
 	mcpHandler       http.Handler
 	syncImageTimeout time.Duration
 	sseHeartbeat     time.Duration

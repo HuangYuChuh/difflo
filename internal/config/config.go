@@ -64,6 +64,10 @@ type CaptchaConfig struct {
 	VaultKey string `json:"vault_key,omitempty"`
 	BaseURL  string `json:"base_url,omitempty"`
 	TaskType string `json:"task_type,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Weight   int    `json:"weight,omitempty"`
+	Priority *int   `json:"priority,omitempty"`
+	Enabled  *bool  `json:"enabled,omitempty"`
 }
 
 // ProviderConfig configures an official provider channel and its pooled accounts.
@@ -77,6 +81,8 @@ type ProviderConfig struct {
 	Channel              domain.ChannelKind    `json:"channel,omitempty"`
 	Capabilities         *domain.CapabilitySet `json:"capabilities,omitempty"`
 	Captcha              *CaptchaConfig        `json:"captcha,omitempty"`
+	CaptchaStrategy      string                `json:"captcha_strategy,omitempty"`
+	CaptchaPool          []CaptchaConfig       `json:"captcha_pool,omitempty"`
 	Accounts             []AccountConfig       `json:"accounts,omitempty"`
 }
 
@@ -341,17 +347,24 @@ func (c *Config) normalize() {
 			changed = true
 		}
 		if prov.Captcha != nil {
-			normalized := *prov.Captcha
-			if canonical, ok := NormalizeCaptchaProvider(normalized.Provider); ok {
-				normalized.Provider = canonical
-			} else {
-				normalized.Provider = strings.ToLower(strings.TrimSpace(normalized.Provider))
-			}
-			normalized.APIKey = strings.TrimSpace(normalized.APIKey)
-			normalized.VaultKey = strings.TrimSpace(normalized.VaultKey)
-			normalized.BaseURL = strings.TrimRight(strings.TrimSpace(normalized.BaseURL), "/")
-			normalized.TaskType = strings.TrimSpace(normalized.TaskType)
+			normalized := normalizeCaptchaConfig(*prov.Captcha)
 			prov.Captcha = &normalized
+			changed = true
+		}
+		if prov.CaptchaStrategy != "" {
+			if canonical, ok := NormalizeCaptchaStrategy(prov.CaptchaStrategy); ok {
+				prov.CaptchaStrategy = canonical
+			} else {
+				prov.CaptchaStrategy = strings.ToLower(strings.TrimSpace(prov.CaptchaStrategy))
+			}
+			changed = true
+		}
+		if len(prov.CaptchaPool) > 0 {
+			normPool := make([]CaptchaConfig, len(prov.CaptchaPool))
+			for i, entry := range prov.CaptchaPool {
+				normPool[i] = normalizeCaptchaConfig(entry)
+			}
+			prov.CaptchaPool = normPool
 			changed = true
 		}
 		if changed {
@@ -393,15 +406,8 @@ func (c Config) validate() error {
 					return fmt.Errorf("%w: provider %q has invalid extra_media_domains entry %q: %v", ErrInvalidConfig, name, d, err)
 				}
 			}
-			if prov.Captcha != nil {
-				if _, ok := NormalizeCaptchaProvider(prov.Captcha.Provider); !ok {
-					return fmt.Errorf("%w: provider %q has unsupported captcha provider %q", ErrInvalidConfig, name, strings.ToLower(strings.TrimSpace(prov.Captcha.Provider)))
-				}
-				if baseURL := strings.TrimSpace(prov.Captcha.BaseURL); baseURL != "" {
-					if err := validateCaptchaBaseURL(baseURL); err != nil {
-						return fmt.Errorf("%w: provider %q has invalid captcha base_url", ErrInvalidConfig, name)
-					}
-				}
+			if err := validateCaptchaPoolConfig(name, prov); err != nil {
+				return err
 			}
 			if strings.EqualFold(strings.TrimSpace(name), "flow") {
 				if prov.Channel != "" && prov.Channel != domain.ChannelWebSession {

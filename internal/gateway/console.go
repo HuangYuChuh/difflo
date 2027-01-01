@@ -37,6 +37,7 @@ func (s *Server) registerConsoleRoutes() {
 	s.mux.HandleFunc("DELETE /console/api/flow/accounts/{account_id}", s.handleDeleteFlowAccount)
 	s.registerConsoleTestPageRoutes()
 	s.registerConsoleLogRoutes()
+	s.registerConsoleCaptchaStatusRoutes()
 }
 
 func setConsoleSecurityHeaders(w http.ResponseWriter) {

@@ -126,17 +126,19 @@ func wrapCaptchaProviderError(err error, secrets ...string) error {
 
 // CaptchaRequest describes a single reCAPTCHA token request.
 type CaptchaRequest struct {
-	WebsiteURL string
-	WebsiteKey string
-	PageAction string
-	UserAgent  string
-	HTTPClient *http.Client
+	WebsiteURL      string
+	WebsiteKey      string
+	PageAction      string
+	UserAgent       string
+	HTTPClient      *http.Client
+	AvoidProviderID string
 }
 
 // CaptchaSolution holds a solved reCAPTCHA token and optional browser User-Agent.
 type CaptchaSolution struct {
-	Token     string
-	UserAgent string
+	Token      string
+	UserAgent  string
+	ProviderID string
 }
 
 // CaptchaSolver solves reCAPTCHA challenges through a configured provider.

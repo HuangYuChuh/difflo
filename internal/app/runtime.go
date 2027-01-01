@@ -59,6 +59,7 @@ type Config struct {
 	FlowConsole              gateway.FlowConsoleService
 	FlowTestPage             gateway.FlowTestPageService
 	FlowRequestLogs          gateway.FlowRequestLogService
+	FlowCaptchaStatus        gateway.FlowCaptchaStatusService
 	Adapters                 map[string]adapter.ProviderAdapter
 	EngineConfig             engine.Config
 	GatewayOptions           []gateway.Option
@@ -346,6 +347,9 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	if cfg.FlowRequestLogs != nil {
 		gwOpts = append(gwOpts, gateway.WithFlowRequestLogService(cfg.FlowRequestLogs))
+	}
+	if cfg.FlowCaptchaStatus != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowCaptchaStatusService(cfg.FlowCaptchaStatus))
 	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))

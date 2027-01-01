@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -167,6 +168,23 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		return nil, fmt.Errorf("init flow request logs: %w", err)
 	}
 	flowTestPage := newFlowTestPageService(flowConsole, flowLogStore)
+	var flowCaptchaStatus gateway.FlowCaptchaStatusService
+	flowProvCfg := cfg.Providers[flow.ProviderName]
+	if flowAdapter != nil || len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
+		var statusPool *flow.CaptchaPool
+		if flowAdapter == nil && len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
+			capClient, poolErr := flow.NewHTTPClient(flow.DefaultValidationTimeout, "", flowProvCfg.ShouldBypassProxy(flow.ProviderName))
+			if poolErr == nil {
+				if opts.FlowHTTPClient != nil {
+					capClient = opts.FlowHTTPClient
+				}
+				if p, err := buildFlowCaptchaPool(flowProvCfg, v, capClient); err == nil {
+					statusPool = p
+				}
+			}
+		}
+		flowCaptchaStatus = newFlowCaptchaStatusService(statusPool, dynFlow, flowProvCfg.EffectiveCaptchaStrategy())
+	}
 
 	rt, err := buildRuntime(ctx, Config{
 		InspectOnly:              opts.InspectOnly,
@@ -186,6 +204,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		FlowConsole:              flowConsole,
 		FlowTestPage:             flowTestPage,
 		FlowRequestLogs:          flowLogStore,
+		FlowCaptchaStatus:        flowCaptchaStatus,
 		Adapters:                 adapters,
 	}, false)
 	if err != nil {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"net/http"
 	"strings"
 	"time"
@@ -125,26 +126,115 @@ func configuredFlow(
 	if dbPath == "" {
 		dbPath = ":memory:"
 	}
-	var captchaCfg *flow.CaptchaConfig
-	if prov.Captcha != nil {
-		captchaCfg = &flow.CaptchaConfig{
-			Provider: prov.Captcha.Provider,
-			BaseURL:  prov.Captcha.BaseURL,
-			APIKey:   prov.Captcha.APIKey,
-			VaultKey: prov.Captcha.VaultKey,
-			Vault:    v,
-			TaskType: prov.Captcha.TaskType,
+	var captchaPool *flow.CaptchaPool
+	if len(prov.EffectiveCaptchaPool()) > 0 {
+		capClient, err := flow.NewHTTPClient(flow.DefaultValidationTimeout, "", prov.ShouldBypassProxy(flow.ProviderName))
+		if err != nil {
+			return nil, err
 		}
+		if httpClient != nil {
+			capClient = httpClient
+		}
+		pool, err := buildFlowCaptchaPool(prov, v, capClient)
+		if err != nil {
+			return nil, err
+		}
+		captchaPool = pool
 	}
 	return flow.New(ctx, flow.Config{
-		BaseURL:       prov.Endpoint,
-		BypassProxy:   prov.BypassProxy,
-		Vault:         v,
-		Sessions:      sessions,
-		AssetStore:    assets,
-		JournalPath:   dbPath,
-		Accounts:      selected,
-		CaptchaConfig: captchaCfg,
-		HTTPClient:    httpClient,
+		BaseURL:     prov.Endpoint,
+		BypassProxy: prov.BypassProxy,
+		Vault:       v,
+		Sessions:    sessions,
+		AssetStore:  assets,
+		JournalPath: dbPath,
+		Accounts:    selected,
+		CaptchaPool: captchaPool,
+		HTTPClient:  httpClient,
 	})
+}
+
+func buildFlowCaptchaPool(
+	prov config.ProviderConfig,
+	v vault.Vault,
+	httpClient *http.Client,
+) (*flow.CaptchaPool, error) {
+	entriesCfg := prov.EffectiveCaptchaPool()
+	if len(entriesCfg) == 0 {
+		return nil, nil
+	}
+	entries := make([]flow.CaptchaPoolEntry, 0, len(entriesCfg))
+	for _, c := range entriesCfg {
+		entries = append(entries, flow.CaptchaPoolEntry{
+			ID:       c.Name,
+			Name:     c.Name,
+			Provider: c.Provider,
+			Config: flow.CaptchaConfig{
+				Provider:   c.Provider,
+				BaseURL:    c.BaseURL,
+				APIKey:     c.APIKey,
+				VaultKey:   c.VaultKey,
+				Vault:      v,
+				TaskType:   c.TaskType,
+				HTTPClient: httpClient,
+			},
+			Weight:   c.Weight,
+			Priority: c.Priority,
+			Enabled:  c.Enabled,
+		})
+	}
+	return flow.NewCaptchaPool(flow.CaptchaPoolConfig{
+		Strategy:             prov.EffectiveCaptchaStrategy(),
+		Entries:              entries,
+		Vault:                v,
+		HTTPClient:           httpClient,
+		SkipCooldownBlocking: len(prov.CaptchaPool) == 0 && prov.Captcha != nil,
+	})
+}
+
+type flowCaptchaStatusService struct {
+	pool     *flow.CaptchaPool
+	dynFlow  *dynamicFlowAdapter
+	strategy string
+}
+
+func newFlowCaptchaStatusService(pool *flow.CaptchaPool, dynFlow *dynamicFlowAdapter, strategy string) gateway.FlowCaptchaStatusService {
+	if strategy == "" {
+		strategy = flow.CaptchaStrategyBalanced
+	}
+	return &flowCaptchaStatusService{pool: pool, dynFlow: dynFlow, strategy: strategy}
+}
+
+func (s *flowCaptchaStatusService) CaptchaPoolStatus(_ context.Context) gateway.FlowCaptchaPoolStatusView {
+	snap := flow.CaptchaPoolStatus{Strategy: s.strategy}
+	if s.pool != nil {
+		snap = s.pool.Status()
+	} else if s.dynFlow != nil {
+		cur, release := s.dynFlow.acquire()
+		if cur != nil {
+			snap = cur.CaptchaStatus()
+		}
+		release()
+	}
+	strategy := snap.Strategy
+	if strategy == "" {
+		strategy = s.strategy
+	}
+	providers := make([]gateway.FlowCaptchaProviderStatusView, len(snap.Providers))
+	for i, p := range snap.Providers {
+		providers[i] = gateway.FlowCaptchaProviderStatusView{
+			ID:                  p.ID,
+			Name:                p.Name,
+			Provider:            p.Provider,
+			Enabled:             p.Enabled,
+			Priority:            p.Priority,
+			Weight:              p.Weight,
+			Status:              string(p.Status),
+			CooldownUntil:       p.CooldownUntil,
+			CooldownRemainingS:  p.CooldownRemainingS,
+			CooldownReason:      p.CooldownReason,
+			ConsecutiveFailures: p.ConsecutiveFailures,
+		}
+	}
+	return gateway.FlowCaptchaPoolStatusView{Strategy: strategy, Providers: providers}
 }
