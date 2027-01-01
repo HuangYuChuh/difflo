@@ -53,6 +53,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `GET /v1/media/jobs/{job_id}/events`: Streams `job.update` Server-Sent Events (`text/event-stream`) until a terminal phase is reached.
 - `POST /v1/media/jobs/{job_id}/cancel`: Cancels an in-flight job and releases its slot.
 - `POST /v1/images/generations`: OpenAI-compatible synchronous image generation endpoint (`response_format: "url"`, automatic `WIDTHxHEIGHT` to `aspect_ratio`/`resolution` mapping, plus optional `route_mode`, `allow_relax`, `reference_ids`, `idempotency_key`).
+- `GET /v1/providers/kling/tools`, `GET|POST /v1/providers/kling/elements`, `GET|PATCH|PUT|DELETE /v1/providers/kling/elements/{element_id}`, `GET /v1/providers/kling/motions`, `GET|POST /v1/providers/kling/voices`, `POST /v1/providers/kling/audio-edit`: Kling-specific REST subroutes gated per account by live/cached `tools/list` and OAuth scopes (`generation.read` vs `generation.create`), supporting staged `reference_ids` uploads via `file_upload`, SSRF-safe HTTPS URL checks, single-account auto-selection vs multi-account explicit `account_id`, and `SubmitJournal` anti-double-deduction on `audio-edit`.
 - `POST /mcp`: Streamable HTTP MCP transport supporting JSON-RPC 2.0 requests and SSE `notifications/progress` streaming.
 - `/console` (plus `/console/api/flow/*`, `/console/api/kling/*`, and `/console/api/request-logs`): Multi-provider local web console protected by Bearer `api_token` for Flow and Kling account management, web-triggered Kling OAuth login (loopback + manual callback fallback with secret scrubbing and zero-restart hot-reload), unified Test Generation (image, video, Kling 4.5 Preview draft finalize, audio), and unified SQLite Request Logs (capped at 1000 entries).
 
@@ -63,6 +64,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `finalize_video_job` requires the local 480p draft `job_id` and `confirm=true` after the user approves payment. Reuse the draft ID on retry.
 - `submit_audio_job` requests one mix with `prompt`, `model` and optional `mode` (`fast` or `pro`), `route_mode` and `idempotency_key`. The account must have `text_to_audio` and the requested model.
 - `get_media_job` returns status, progress, current local media links and structured errors. Kling reports `accounting.status` as `official`, `estimated` or `pending_review`. Pending charges omit `amount`.
+- `element_list`, `element_get`, `element_create`, `element_update`, `element_delete`, `motion_library_list`, `voice_list`, `voice_create`, `audio_edit`: Kling extended creation MCP tools exposed on both `stdio` and Streamable HTTP `/mcp` when `KlingToolsService` is wired, gated dynamically by each account's live/cached `tools/list`.
 
 ## Source Layout
 

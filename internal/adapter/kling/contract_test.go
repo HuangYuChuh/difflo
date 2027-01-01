@@ -102,7 +102,13 @@ func TestKlingReadOnlyTools(t *testing.T) {
 		t.Fatalf("工具数量 %d", len(tools))
 	}
 	for _, tool := range tools {
-		read := tool.Name == "who_am_i" || tool.Name == "query_membership_and_credits" || tool.Name == "query_tasks"
+		read := tool.Name == "who_am_i" ||
+			tool.Name == "query_membership_and_credits" ||
+			tool.Name == "query_tasks" ||
+			tool.Name == ToolElementList ||
+			tool.Name == ToolElementGet ||
+			tool.Name == ToolMotionLibraryList ||
+			tool.Name == ToolVoiceList
 		if client.mcp.IsAllowedTool(tool.Name) != read {
 			t.Fatalf("工具权限错误 %s", tool.Name)
 		}
@@ -278,12 +284,16 @@ func TestGenerationRequiresExplicitChinaScope(t *testing.T) {
 	if hasScopes(ReadScopes, c.scopes) || !hasScopes("generation.create account.credit.read generation.read", c.scopes) {
 		t.Fatal("生成权限与只读授权混淆")
 	}
-	for _, name := range []string{"file_upload", "query_tasks", "image_to_image", "image_to_video", finalTool, "text_to_audio"} {
+	for _, name := range []string{
+		"file_upload", "query_tasks", "image_to_image", "image_to_video", finalTool, "text_to_audio",
+		ToolElementList, ToolElementGet, ToolElementCreate, ToolElementUpdate, ToolElementDelete,
+		ToolMotionLibraryList, ToolVoiceList, ToolVoiceCreate, ToolAudioEdit,
+	} {
 		if !c.mcp.IsAllowedTool(name) {
 			t.Fatal("缺少工具", name)
 		}
 	}
-	for _, name := range []string{"logout", "feedback", "element_delete", "audio_edit", "voice_create"} {
+	for _, name := range []string{"logout", "feedback", "skill_catalog"} {
 		if c.mcp.IsAllowedTool(name) {
 			t.Fatal("不应允许调用", name)
 		}

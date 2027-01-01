@@ -71,6 +71,7 @@ type Server struct {
 	flowLogs         FlowRequestLogService
 	klingConsole     KlingConsoleService
 	klingTestPage    KlingTestPageService
+	klingTools       KlingToolsService
 	unifiedLogs      UnifiedRequestLogService
 	mcpHandler       http.Handler
 	syncImageTimeout time.Duration
@@ -117,6 +118,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /v1/media/jobs/{job_id}/cancel", s.handleCancelJob)
 	s.mux.HandleFunc("POST /v1/media/jobs/{job_id}/finalize", s.handleFinalizeVideo)
 	s.mux.HandleFunc("POST /v1/images/generations", s.handleOpenAIImagesGenerations)
+	s.registerKlingProviderToolRoutes()
 	s.registerConsoleRoutes()
 
 	if s.mcpHandler != nil {

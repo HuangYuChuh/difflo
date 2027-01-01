@@ -209,7 +209,23 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 MCP 使用 `submit_audio_job`，参数为 `model`、`prompt` 和可选的 `mode`、`route_mode`、`idempotency_key`，通过 `get_media_job` 查询。
 
-每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。从 `contentType=audio` 的作品读取 `audio_mp3` 或 `audio_wav`。下载内容必须通过 MP3 或 WAV 文件签名校验，最大 100 MiB。只接受官方 MCP 回包中通过严格 HTTPS、公网 DNS 主机名、禁重定向及连接期防 SSRF 校验的地址。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。未接入参考音色、编辑或分轨压缩包。
+每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。从 `contentType=audio` 的作品读取 `audio_mp3` 或 `audio_wav`。下载内容必须通过 MP3 或 WAV 文件签名校验，最大 100 MiB。只接受官方 MCP 回包中通过严格 HTTPS、公网 DNS 主机名、禁重定向及连接期防 SSRF 校验的地址。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。未接入分轨压缩包下载。
+
+## 扩展创作工具（主体库、动作库、音色与音频编辑）
+
+网关在不污染通用 `domain.JobSpec` 的前提下，通过专属 REST 子路由与 MCP 工具暴露可灵扩展创作能力，并以各账号实时或 60 秒缓存的 `tools/list`（含 `inputSchema`）作为唯一工具可用性依据（缓存未命中该工具时刷新一次，仍未开放则返回 `403 tool_unavailable`）。
+
+- **账号选择规则**：传入 `account_id` 时使用该已启用账号；省略 `account_id` 时，若当前仅启用 1 个可灵账号则自动选中，0 个返回 `503 service_unavailable`，多于 1 个返回 `400 invalid_request` 并要求显式指定 `account_id`。调用统一记入 SQLite 请求日志（`provider: "kling"`，`source: "api"` 或 `"mcp"`）。
+- **工具目录查询**：REST `GET /v1/providers/kling/tools`（可选 `?account_id=...`）返回当前账号脱敏后的 `name`、`description` 与 `inputSchema`。
+- **只读工具（需 `generation.read`，支持 404 会话过期单次重握手）**：
+  - 主体库查询：REST `GET /v1/providers/kling/elements`、`GET /v1/providers/kling/elements/{element_id}`；MCP `element_list`、`element_get`。
+  - 动作库查询：REST `GET /v1/providers/kling/motions`；MCP `motion_library_list`。
+  - 音色库查询（按账号开放）：REST `GET /v1/providers/kling/voices`；MCP `voice_list`。
+- **写入与计费工具（需 `generation.create`，绝不加入 `IdempotentTools`，网络超时或 404 均不自动重放）**：
+  - 主体库增删改：REST `POST /v1/providers/kling/elements`、`PATCH|PUT /v1/providers/kling/elements/{element_id}`、`DELETE /v1/providers/kling/elements/{element_id}`；MCP `element_create`、`element_update`、`element_delete`。支持暂存 `reference_ids` / `voice_reference_id` 经 `file_upload` 安全上传，或经 `validReferenceURL` 校验的 HTTPS 地址。
+  - 音色创建（按账号开放）：REST `POST /v1/providers/kling/voices`；MCP `voice_create`。支持暂存音频 `reference_id` 上传、受信任 HTTPS 地址或按上游实时 `inputSchema` 传入的参数。
+  - 音频编辑（按账号开放）：REST `POST /v1/providers/kling/audio-edit`；MCP `audio_edit`。通过 `SubmitJournal` 防重复扣费并套用提交前错误分级；若上游返回 `generationId` / `taskId`，持久化回执并返回标准化任务标识以便后续通过 `query_tasks` 跟踪，超时或 `5xx` 锁定 `submit_uncertain` 阻止盲目重提。
+- **请求追踪标识**：未显式传入 `taskTraceId` 时自动补充符合 RFC 4122 的 UUIDv7。
 
 ## 中国站实测
 

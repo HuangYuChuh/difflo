@@ -334,6 +334,9 @@ func (s *Server) executeToolCall(ctx context.Context, params CallToolParams, emi
 	case ToolGetMediaJob:
 		return s.callGetMediaJob(ctx, params)
 	default:
+		if res, rpcErr, handled := s.executeKlingToolCall(ctx, params); handled {
+			return res, rpcErr
+		}
 		return CallToolResult{}, &RPCError{
 			Code:    CodeInvalidParams,
 			Message: fmt.Sprintf("unknown tool: %q", params.Name),

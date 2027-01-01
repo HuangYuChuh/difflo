@@ -61,10 +61,43 @@ func validateReference(asset staging.AssetData) error {
 	}
 }
 
+func validateExtendedReference(asset staging.AssetData) error {
+	switch asset.Meta.MimeType {
+	case staging.MimeMP3, staging.MimeWAV:
+		if len(asset.Data) == 0 {
+			return staging.ErrEmptyAsset
+		}
+		if limit, ok := staging.MaxBytesForMime(asset.Meta.MimeType); !ok || int64(len(asset.Data)) > limit {
+			return staging.ErrAssetTooLarge
+		}
+		detected, err := staging.DetectMimeType(asset.Data)
+		if err != nil {
+			return err
+		}
+		if detected != asset.Meta.MimeType {
+			return staging.ErrUnsupportedFormat
+		}
+		return nil
+	default:
+		return validateReference(asset)
+	}
+}
+
 func (c accountClient) upload(ctx context.Context, account string, b authorization, trace uuid.UUID, asset staging.AssetData) (string, error) {
 	if err := validateReference(asset); err != nil {
 		return "", err
 	}
+	return c.uploadValidated(ctx, account, b, trace, asset)
+}
+
+func (c accountClient) uploadExtended(ctx context.Context, account string, b authorization, trace uuid.UUID, asset staging.AssetData) (string, error) {
+	if err := validateExtendedReference(asset); err != nil {
+		return "", err
+	}
+	return c.uploadValidated(ctx, account, b, trace, asset)
+}
+
+func (c accountClient) uploadValidated(ctx context.Context, account string, b authorization, trace uuid.UUID, asset staging.AssetData) (string, error) {
 	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "file_upload", map[string]any{
 		"filename": asset.Meta.Filename, "contentType": asset.Meta.MimeType,
 		"size": asset.Meta.SizeBytes, "taskTraceId": trace.String(),

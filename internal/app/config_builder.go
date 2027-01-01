@@ -170,6 +170,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	var (
 		klingConsoleGW *klingConsoleGatewayAdapter
 		klingTestPage  *klingTestPageService
+		klingTools     KlingToolsService
 	)
 	if klingConsole != nil {
 		klingConsoleGW = newKlingConsoleGatewayAdapter(klingConsole)
@@ -181,6 +182,9 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 			cfg.Providers[kling.ProviderName].BypassProxy,
 			cfg.Providers[kling.ProviderName].ExtraMediaDomains,
 		)
+	}
+	if klingAdapter != nil || klingConsole != nil {
+		klingTools = newKlingToolsService(klingAdapter, klingConsole, nil, flowLogStore)
 	}
 
 	rt, err := buildRuntime(ctx, Config{
@@ -204,6 +208,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		UnifiedRequestLogs:       flowLogStore,
 		KlingConsoleGateway:      klingConsoleGW,
 		KlingTestPage:            klingTestPage,
+		KlingTools:               klingTools,
 		Adapters:                 adapters,
 	}, false)
 	if err != nil {
