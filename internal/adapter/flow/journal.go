@@ -132,6 +132,9 @@ func migrateFlowJournal(ctx context.Context, db *sql.DB) error {
 	if _, err := tx.ExecContext(ctx, flowRequestLogsSchema); err != nil {
 		return err
 	}
+	if err := ensureFlowRequestLogCaptchaRetriesColumn(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, flowRequestLogsIndexSchema); err != nil {
 		return err
 	}
@@ -139,6 +142,43 @@ func migrateFlowJournal(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func ensureFlowRequestLogCaptchaRetriesColumn(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(flow_request_logs)`)
+	if err != nil {
+		return err
+	}
+	hasColumn := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); scanErr != nil {
+			_ = rows.Close()
+			return scanErr
+		}
+		if strings.EqualFold(strings.TrimSpace(name), "captcha_retries") {
+			hasColumn = true
+			break
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if hasColumn {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `ALTER TABLE flow_request_logs ADD COLUMN captcha_retries INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
 // Close 关闭 SQLite 数据库连接。

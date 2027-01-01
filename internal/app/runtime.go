@@ -288,6 +288,39 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 		gwUserOpts = append([]gateway.Option{gateway.WithSyncImageTimeout(flow.DefaultImageSubmitTimeout)}, gwUserOpts...)
 	}
 
+	if engineCfg.CostEstimator == nil {
+		defaultEst := engineCfg.DefaultEstimatedCost
+		if defaultEst <= 0 {
+			defaultEst = engine.DefaultConfig().DefaultEstimatedCost
+		}
+		flowAdp := cleanAdapters[flow.ProviderName]
+		engineCfg.CostEstimator = func(spec domain.JobSpec, decision domain.RouteDecision) float64 {
+			if strings.EqualFold(strings.TrimSpace(decision.Provider), flow.ProviderName) && spec.Kind == domain.MediaImage {
+				var tier domain.FlowTier
+				if tierAcc, ok := flowAdp.(flowTierAccessor); ok && tierAcc != nil {
+					tier = tierAcc.AccountTier(decision.AccountID)
+				}
+				if tier == domain.FlowTierUnknown && activeLedger != nil {
+					snapCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					accounts, err := activeLedger.Snapshot(snapCtx)
+					cancel()
+					if err == nil {
+						for _, acc := range accounts {
+							if acc.ID == decision.AccountID && strings.EqualFold(strings.TrimSpace(acc.Provider), decision.Provider) {
+								tier = acc.Tier
+								break
+							}
+						}
+					}
+				}
+				if domain.IsFlowZeroCreditJob(decision.Provider, tier, spec.Kind) {
+					return 0
+				}
+			}
+			return defaultEst
+		}
+	}
+
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL

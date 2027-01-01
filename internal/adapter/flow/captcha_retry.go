@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -16,6 +17,47 @@ const (
 	unusualActivityErrorCode = "PUBLIC_ERROR_UNUSUAL_ACTIVITY"
 	captchaFailedErrorCode   = "flow_captcha_failed"
 )
+
+type captchaRetryCounterKey struct{}
+
+// WithCaptchaRetryCounter attaches a request-scoped atomic counter for tracking
+// fresh-token captcha retries triggered by PUBLIC_ERROR_UNUSUAL_ACTIVITY.
+// If ctx already carries a counter, it is reused so callers share one count.
+func WithCaptchaRetryCounter(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(captchaRetryCounterKey{}).(*atomic.Int64); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, captchaRetryCounterKey{}, &atomic.Int64{})
+}
+
+// CaptchaRetriesFromContext returns the non-negative count of fresh-token
+// captcha retries recorded on ctx.
+func CaptchaRetriesFromContext(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	counter, ok := ctx.Value(captchaRetryCounterKey{}).(*atomic.Int64)
+	if !ok || counter == nil {
+		return 0
+	}
+	v := counter.Load()
+	if v < 0 {
+		return 0
+	}
+	return int(v)
+}
+
+func incrementCaptchaRetry(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if counter, ok := ctx.Value(captchaRetryCounterKey{}).(*atomic.Int64); ok && counter != nil {
+		counter.Add(1)
+	}
+}
 
 func isUnusualActivitySignal(text string) bool {
 	if text == "" {
@@ -121,6 +163,7 @@ func retryWithInitialCaptcha[T any](
 				var zero T
 				return zero, ctxErr
 			}
+			incrementCaptchaRetry(ctx)
 			fresh, err := solveAndRecordCaptcha(ctx, solver, req, mu, secrets)
 			if err != nil {
 				var zero T

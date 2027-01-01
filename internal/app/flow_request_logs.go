@@ -77,15 +77,16 @@ func (s *flowRequestLogStore) ListRequestLogs(ctx context.Context, filter gatewa
 	out := make([]gateway.FlowRequestLogView, len(entries))
 	for i, e := range entries {
 		out[i] = gateway.FlowRequestLogView{
-			ID:         e.ID,
-			Model:      e.Model,
-			Account:    e.Account,
-			Status:     e.Status,
-			DurationMS: e.DurationMS,
-			Error:      gateway.SanitizeMessage(vault.Redact(e.Error)),
-			Kind:       e.Kind,
-			Source:     e.Source,
-			CreatedAt:  e.CreatedAt,
+			ID:             e.ID,
+			Model:          e.Model,
+			Account:        e.Account,
+			Status:         e.Status,
+			DurationMS:     e.DurationMS,
+			Error:          gateway.SanitizeMessage(vault.Redact(e.Error)),
+			Kind:           e.Kind,
+			Source:         e.Source,
+			CaptchaRetries: max(0, e.CaptchaRetries),
+			CreatedAt:      e.CreatedAt,
 		}
 	}
 	return out, total, nil

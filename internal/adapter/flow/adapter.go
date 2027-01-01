@@ -66,21 +66,21 @@ type accountRuntime struct {
 
 // Adapter 实现基于 Google Flow web_session 的图片与视频生成通道适配器。
 type Adapter struct {
-	vault              vault.Vault
-	sessions           *SessionManager
-	assets             staging.AssetStore
-	journal            *Journal
-	client             *rpcClient
-	captcha            CaptchaSolver
-	providerSecrets    []string
-	accounts           map[string]accountRuntime
-	imageSubmitTimeout time.Duration
-	videoSubmitTimeout time.Duration
-	videoPollInterval  time.Duration
-	upsamplePollInterval time.Duration
+	vault                   vault.Vault
+	sessions                *SessionManager
+	assets                  staging.AssetStore
+	journal                 *Journal
+	client                  *rpcClient
+	captcha                 CaptchaSolver
+	providerSecrets         []string
+	accounts                map[string]accountRuntime
+	imageSubmitTimeout      time.Duration
+	videoSubmitTimeout      time.Duration
+	videoPollInterval       time.Duration
+	upsamplePollInterval    time.Duration
 	maxRefUploadConcurrency int
-	refCache           *refMediaCache
-	clock              func() time.Time
+	refCache                *refMediaCache
+	clock                   func() time.Time
 
 	tierMu       sync.RWMutex
 	accountTiers map[string]domain.FlowTier
@@ -214,14 +214,14 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 	}
 
 	return &Adapter{
-		vault:              cfg.Vault,
-		sessions:           cfg.Sessions,
-		assets:             cfg.AssetStore,
-		journal:            journal,
-		client:             newRPCClient(cfg.Vault, cfg.Sessions, clock),
-		captcha:            captchaSolver,
-		providerSecrets:    providerSecrets,
-		accounts:           accounts,
+		vault:                   cfg.Vault,
+		sessions:                cfg.Sessions,
+		assets:                  cfg.AssetStore,
+		journal:                 journal,
+		client:                  newRPCClient(cfg.Vault, cfg.Sessions, clock),
+		captcha:                 captchaSolver,
+		providerSecrets:         providerSecrets,
+		accounts:                accounts,
 		imageSubmitTimeout:      imageTimeout,
 		videoSubmitTimeout:      videoTimeout,
 		videoPollInterval:       videoPoll,
@@ -360,6 +360,7 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = WithCaptchaRetryCounter(ctx)
 	acc, err := a.account(prepared.AccountID)
 	if err != nil {
 		return adapter.UpstreamReceipt{}, err
@@ -494,10 +495,13 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed result: %w", err)
 		}
 		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "succeeded", nil)
+		cost, costKnown := a.zeroCreditCostForImage(prepared.AccountID)
 		return adapter.UpstreamReceipt{
-			Provider:      ProviderName,
-			AccountID:     prepared.AccountID,
-			UpstreamJobID: jobID,
+			Provider:        ProviderName,
+			AccountID:       prepared.AccountID,
+			UpstreamJobID:   jobID,
+			CreditCost:      cost,
+			CreditCostKnown: costKnown,
 		}, nil
 	}
 
@@ -529,10 +533,17 @@ func (a *Adapter) checkExistingJournal(ctx context.Context, accountID, idemKey s
 	}
 	switch rec.State {
 	case JournalCompleted:
+		var cost float64
+		var costKnown bool
+		if isImageJournalModel(rec.Model) {
+			cost, costKnown = a.zeroCreditCostForImage(accountID)
+		}
 		return adapter.UpstreamReceipt{
-			Provider:      ProviderName,
-			AccountID:     accountID,
-			UpstreamJobID: rec.JobID,
+			Provider:        ProviderName,
+			AccountID:       accountID,
+			UpstreamJobID:   rec.JobID,
+			CreditCost:      cost,
+			CreditCostKnown: costKnown,
 		}, true, nil
 	case JournalFailed:
 		return adapter.UpstreamReceipt{}, true, fmt.Errorf("flow: %s: %s", rec.ErrorCode, rec.ErrorText)
@@ -592,7 +603,7 @@ func (a *Adapter) Poll(ctx context.Context, receipt adapter.UpstreamReceipt) (ad
 	if err != nil {
 		return adapter.UpstreamStatus{}, err
 	}
-	return statusFromJournalRecord(rec)
+	return statusFromJournalRecord(rec, a.AccountTier(receipt.AccountID))
 }
 
 // Reconcile 按 (accountID, idempotencyKey) 查询 SQLite 提交日志，用于崩溃恢复与防双扣对账。
@@ -607,7 +618,7 @@ func (a *Adapter) Reconcile(ctx context.Context, accountID string, idempotencyKe
 	if err != nil {
 		return adapter.UpstreamStatus{}, err
 	}
-	return statusFromJournalRecord(rec)
+	return statusFromJournalRecord(rec, a.AccountTier(accountID))
 }
 
 func (a *Adapter) account(accountID string) (accountRuntime, error) {
@@ -618,13 +629,33 @@ func (a *Adapter) account(accountID string) (accountRuntime, error) {
 	return acc, nil
 }
 
-func statusFromJournalRecord(rec JournalRecord) (adapter.UpstreamStatus, error) {
+func (a *Adapter) zeroCreditCostForImage(accountID string) (float64, bool) {
+	if domain.IsFlowZeroCreditJob(ProviderName, a.AccountTier(accountID), domain.MediaImage) {
+		return 0, true
+	}
+	return 0, false
+}
+
+func isImageJournalModel(model string) bool {
+	_, ok := imageModelsByName[strings.ToLower(strings.TrimSpace(model))]
+	return ok
+}
+
+func statusFromJournalRecord(rec JournalRecord, tier domain.FlowTier) (adapter.UpstreamStatus, error) {
 	switch rec.State {
 	case JournalCompleted:
+		var cost float64
+		var costKnown bool
+		if isImageJournalModel(rec.Model) && domain.IsFlowZeroCreditJob(ProviderName, tier, domain.MediaImage) {
+			cost = 0
+			costKnown = true
+		}
 		return adapter.UpstreamStatus{
-			Phase:     domain.PhaseSucceeded,
-			Progress:  100,
-			MediaURLs: slices.Clone(rec.MediaURLs),
+			Phase:           domain.PhaseSucceeded,
+			Progress:        100,
+			MediaURLs:       slices.Clone(rec.MediaURLs),
+			CreditCost:      cost,
+			CreditCostKnown: costKnown,
 		}, nil
 	case JournalFailed:
 		errCode := strings.TrimSpace(rec.ErrorCode)

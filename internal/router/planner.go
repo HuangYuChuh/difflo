@@ -132,7 +132,7 @@ func supportsSpec(cap domain.CapabilitySet, spec domain.JobSpec) bool {
 func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc domain.AccountState, isProbe bool) (domain.RouteDecision, bool) {
 	switch mode {
 	case domain.RouteOrder:
-		bucket, ok := pickFirstAvailableBucket(acc, spec.AllowRelax)
+		bucket, ok := pickFirstAvailableBucket(spec, acc, spec.AllowRelax)
 		if !ok {
 			return domain.RouteDecision{}, false
 		}
@@ -147,7 +147,7 @@ func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc
 		}, true
 
 	case domain.RouteSmartFast:
-		bucket, ok := pickFirstAvailableBucket(acc, false)
+		bucket, ok := pickFirstAvailableBucket(spec, acc, false)
 		if !ok {
 			return domain.RouteDecision{}, false
 		}
@@ -195,7 +195,7 @@ func scoreByTier(
 		if kind == domain.BucketRelaxFree && (!allowRelax || !acc.Capabilities.SupportsRelax) {
 			continue
 		}
-		bucket, ok := findUsableBucket(acc, kind)
+		bucket, ok := findUsableBucket(mediaKind, acc, kind)
 		if !ok {
 			continue
 		}
@@ -215,32 +215,35 @@ func scoreByTier(
 	return domain.RouteDecision{}, false
 }
 
-func pickFirstAvailableBucket(acc domain.AccountState, allowRelax bool) (domain.CreditBucket, bool) {
+func pickFirstAvailableBucket(spec domain.JobSpec, acc domain.AccountState, allowRelax bool) (domain.CreditBucket, bool) {
 	for _, b := range acc.Buckets {
 		if b.Kind == domain.BucketRelaxFree && (!allowRelax || !acc.Capabilities.SupportsRelax) {
 			continue
 		}
-		if bucketHasAllowance(b) {
+		if bucketHasAllowance(spec.Kind, acc, b) {
 			return b, true
 		}
 	}
 	return domain.CreditBucket{}, false
 }
 
-func findUsableBucket(acc domain.AccountState, kind domain.BucketKind) (domain.CreditBucket, bool) {
+func findUsableBucket(mediaKind domain.MediaKind, acc domain.AccountState, kind domain.BucketKind) (domain.CreditBucket, bool) {
 	for _, b := range acc.Buckets {
-		if b.Kind == kind && bucketHasAllowance(b) {
+		if b.Kind == kind && bucketHasAllowance(mediaKind, acc, b) {
 			return b, true
 		}
 	}
 	return domain.CreditBucket{}, false
 }
 
-func bucketHasAllowance(b domain.CreditBucket) bool {
+func bucketHasAllowance(mediaKind domain.MediaKind, acc domain.AccountState, b domain.CreditBucket) bool {
 	if b.Kind == domain.BucketRelaxFree {
 		return true
 	}
 	if b.KnownExact {
+		if b.Kind == domain.BucketMonthlySub && b.Remaining == 0 && domain.IsFlowZeroCreditJob(acc.Provider, acc.Tier, mediaKind) {
+			return true
+		}
 		return b.Remaining > 0
 	}
 	if b.DailySoftLimit > 0 {
