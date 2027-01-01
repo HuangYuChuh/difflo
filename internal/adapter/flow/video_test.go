@@ -441,8 +441,8 @@ func TestVeoLiteModesImageUploadsAndAs29sFallback(t *testing.T) {
 	if !slices.Equal(recordedRefShapes, []int{0, 1, 2, 3}) {
 		t.Fatalf("recorded reference counts = %v, want [0 1 2 3]", recordedRefShapes)
 	}
-	if len(uploadedPayloads) != 6 || !bytes.Equal(uploadedPayloads[0], raw1) {
-		t.Fatalf("expected 6 maseQ image uploads with intact bytes, got %d", len(uploadedPayloads))
+	if len(uploadedPayloads) != 3 || !bytes.Equal(uploadedPayloads[0], raw1) {
+		t.Fatalf("expected 3 cached maseQ image uploads with intact bytes, got %d", len(uploadedPayloads))
 	}
 	if resolveArgOpID != opUUID {
 		t.Fatalf("as29s fallback must pass operationID %q, got %q", opUUID, resolveArgOpID)
@@ -460,8 +460,8 @@ func TestVeoLiteModesImageUploadsAndAs29sFallback(t *testing.T) {
 			vidSolves++
 		}
 	}
-	if upSolves != 6 || vidSolves != 4 {
-		t.Fatalf("expected 6 UPLOAD_IMAGE and 4 VIDEO_GENERATION captcha solves, got upload=%d video=%d", upSolves, vidSolves)
+	if upSolves != 3 || vidSolves != 4 {
+		t.Fatalf("expected 3 cached UPLOAD_IMAGE and 4 VIDEO_GENERATION captcha solves, got upload=%d video=%d", upSolves, vidSolves)
 	}
 }
 

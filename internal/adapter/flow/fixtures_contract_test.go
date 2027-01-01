@@ -417,3 +417,80 @@ func TestFlowFixturesQuotaTiersAndCaptchaParse(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowFixturesUpsampleParse(t *testing.T) {
+	var fixture struct {
+		PlaceholderMediaBase string `json:"placeholder_media_base"`
+		Upsample2K4K         struct {
+			RPCID                      string `json:"rpc_id"`
+			ResponseURLRawBatch        string `json:"response_url_raw_batchexecute"`
+			ExpectedURLPath            string `json:"expected_url_path"`
+			ResponseBase64RawBatch     string `json:"response_base64_raw_batchexecute"`
+			ExpectedBase64Mime         string `json:"expected_base64_mime"`
+		} `json:"upsample_2k_4k"`
+		Upsample8K struct {
+			RPCID                    string `json:"rpc_id"`
+			ResponseAsyncRawBatch    string `json:"response_async_raw_batchexecute"`
+			ExpectedAsyncMediaID     string `json:"expected_async_media_id"`
+			PollAs29sRawBatch        string `json:"poll_as29s_raw_batchexecute"`
+			ExpectedResolvedURLPath  string `json:"expected_resolved_url_path"`
+		} `json:"upsample_8k"`
+	}
+	if err := json.Unmarshal(readFlowFixture(t, "image_generate_and_upload.json"), &fixture); err != nil {
+		t.Fatalf("decode upsample fixture: %v", err)
+	}
+	base := fixture.PlaceholderMediaBase
+
+	// SPrCad URL response
+	urlRaw := strings.ReplaceAll(fixture.Upsample2K4K.ResponseURLRawBatch, "__MEDIA_BASE__", base)
+	urlFrames, err := parseBatchExecuteFrames([]byte(urlRaw))
+	if err != nil {
+		t.Fatalf("parseBatchExecuteFrames(SPrCad url): %v", err)
+	}
+	urlPayload, err := extractBatchExecuteResult(fixture.Upsample2K4K.RPCID, urlFrames)
+	if err != nil {
+		t.Fatalf("extractBatchExecuteResult(SPrCad url): %v", err)
+	}
+	if got := pickResolvedImageURL(urlPayload, "55555555-5555-4555-8555-555555555555", nil); got != base+fixture.Upsample2K4K.ExpectedURLPath {
+		t.Fatalf("SPrCad URL = %q, want %q", got, base+fixture.Upsample2K4K.ExpectedURLPath)
+	}
+
+	// SPrCad Base64 response
+	b64Frames, err := parseBatchExecuteFrames([]byte(fixture.Upsample2K4K.ResponseBase64RawBatch))
+	if err != nil {
+		t.Fatalf("parseBatchExecuteFrames(SPrCad base64): %v", err)
+	}
+	b64Payload, err := extractBatchExecuteResult(fixture.Upsample2K4K.RPCID, b64Frames)
+	if err != nil {
+		t.Fatalf("extractBatchExecuteResult(SPrCad base64): %v", err)
+	}
+	decoded, mimeType, ok := extractBase64Image(b64Payload)
+	if !ok || len(decoded) == 0 || mimeType != fixture.Upsample2K4K.ExpectedBase64Mime {
+		t.Fatalf("SPrCad base64 decode unexpected: ok=%v len=%d mime=%q wantMime=%q", ok, len(decoded), mimeType, fixture.Upsample2K4K.ExpectedBase64Mime)
+	}
+
+	// LcEY2c async UUID + as29s resolution
+	asyncFrames, err := parseBatchExecuteFrames([]byte(fixture.Upsample8K.ResponseAsyncRawBatch))
+	if err != nil {
+		t.Fatalf("parseBatchExecuteFrames(LcEY2c async): %v", err)
+	}
+	asyncPayload, err := extractBatchExecuteResult(fixture.Upsample8K.RPCID, asyncFrames)
+	if err != nil {
+		t.Fatalf("extractBatchExecuteResult(LcEY2c async): %v", err)
+	}
+	if gotUUID := findFirstUUID(asyncPayload, nil); gotUUID != fixture.Upsample8K.ExpectedAsyncMediaID {
+		t.Fatalf("LcEY2c async UUID = %q, want %q", gotUUID, fixture.Upsample8K.ExpectedAsyncMediaID)
+	}
+	pollRaw := strings.ReplaceAll(fixture.Upsample8K.PollAs29sRawBatch, "__MEDIA_BASE__", base)
+	pollFrames, err := parseBatchExecuteFrames([]byte(pollRaw))
+	if err != nil {
+		t.Fatalf("parseBatchExecuteFrames(as29s 8k): %v", err)
+	}
+	pollPayload, err := extractBatchExecuteResult(rpcResolveMedia, pollFrames)
+	if err != nil {
+		t.Fatalf("extractBatchExecuteResult(as29s 8k): %v", err)
+	}
+	if got := pickResolvedImageURL(pollPayload, fixture.Upsample8K.ExpectedAsyncMediaID, nil); got != base+fixture.Upsample8K.ExpectedResolvedURLPath {
+		t.Fatalf("as29s 8k resolved URL = %q, want %q", got, base+fixture.Upsample8K.ExpectedResolvedURLPath)
+	}
+}

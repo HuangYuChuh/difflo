@@ -23,7 +23,9 @@ Contract tests in `internal/adapter/flow/fixtures_contract_test.go` load all JSO
 | `nzlxg` | Query live remaining credits, subscription tier (`Free`/`Plus`/`Ult`/`Ultra`), and reset timestamp |
 | `maseQ` | Upload staged reference image (`image/png`, `image/jpeg`, `image/webp`) |
 | `ogiZ0b` | Image generation (`BELUGA` / `gemini-3.1-flash-image*`, 1k/2k/4k/8k, `n` 1–4) |
-| `as29s` | Resolve generated media UUID to downloadable URL and check uploaded video status |
+| `SPrCad` | Image upsampling for `2k` (`resolution=1`) and `4k` (`resolution=2`), supporting URL and Base64 responses |
+| `LcEY2c` | Image upsampling for `8k` (`resolution=3`), supporting direct URL/Base64 or async UUID polled via `as29s` |
+| `as29s` | Resolve generated/upsampled media UUID to downloadable URL/data and check uploaded video status |
 | `YhhmEf` | Text-to-video generation (`veo-3.1-lite` / `omni-1.2-flash`) |
 | `eb1hJf` | Start-frame image-to-video (`veo-3.1-lite`) |
 | `nprQif` | First/last-frame interpolation video (`veo-3.1-lite`) |

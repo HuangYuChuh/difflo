@@ -156,6 +156,10 @@ func TestProjectReuseAcrossRequestsAndAdapterRestart(t *testing.T) {
 			}
 			imgURL := fmt.Sprintf("%s/image/img-%d.png", srv.URL, n)
 			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcGenerateImage, []any{[]any{[]any{uuid.NewString(), imgURL}}}))))
+		case rpcUpsampleImage2K4K:
+			mediaID, _ := arg[0].(string)
+			imgURL := fmt.Sprintf("%s/image/%s-upsampled.png", srv.URL, mediaID)
+			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcUpsampleImage2K4K, []any{mediaID, imgURL}))))
 		default:
 			http.Error(w, "unknown rpc", http.StatusBadRequest)
 		}
@@ -292,6 +296,10 @@ func TestImageGenerationInlineFallbackXSRFAndCookieRotation(t *testing.T) {
 			})
 			// Return mediaUUID without inline URL to exercise as29s fallback.
 			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcGenerateImage, []any{[]any{[]any{mediaUUID, nil}}}))))
+		case rpcUpsampleImage2K4K:
+			as29sCalls.Add(1)
+			resolvedURL := srv.URL + "/image/" + mediaUUID + ".png"
+			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcUpsampleImage2K4K, []any{mediaUUID, resolvedURL}))))
 		case rpcResolveMedia:
 			as29sCalls.Add(1)
 			resolvedURL := srv.URL + "/image/" + mediaUUID + ".png"
@@ -341,7 +349,7 @@ func TestImageGenerationInlineFallbackXSRFAndCookieRotation(t *testing.T) {
 		t.Fatalf("expected 2 ogiZ0b calls (initial + XSRF retry), got %d", ogiCalls.Load())
 	}
 	if as29sCalls.Load() != 1 {
-		t.Fatalf("expected 1 as29s fallback call, got %d", as29sCalls.Load())
+		t.Fatalf("expected 1 upsample call (SPrCad), got %d", as29sCalls.Load())
 	}
 	if captured2KReqLen != 18 || captured2KLastVal != 2 {
 		t.Fatalf("expected 2K request length=18 with trailing 2, got len=%d last=%v", captured2KReqLen, captured2KLastVal)

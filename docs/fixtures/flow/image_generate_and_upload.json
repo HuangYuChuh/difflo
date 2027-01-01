@@ -52,5 +52,36 @@
     "request_argument": ["66666666-6666-4666-8666-666666666666"],
     "response_raw_batchexecute": ")]}'\n\n180\n[[\"wrb.fr\",\"as29s\",\"[\\\"66666666-6666-4666-8666-666666666666\\\",\\\"__MEDIA_BASE__/image/66666666-6666-4666-8666-666666666666\\\"]\",null,null,null,\"generic\"]]\n",
     "expected_resolved_url_path": "/image/66666666-6666-4666-8666-666666666666"
+  },
+  "upsample_2k_4k": {
+    "rpc_id": "SPrCad",
+    "recaptcha_action": "IMAGE_GENERATION",
+    "resolution_enum": {
+      "2k": 1,
+      "4k": 2
+    },
+    "request_argument": [
+      "55555555-5555-4555-8555-555555555555",
+      1,
+      [null, 22, null, null, null, "11111111-1111-4111-8111-111111111111", null, null, null, null, ["REDACTED_TOKEN", 1]]
+    ],
+    "response_url_raw_batchexecute": ")]}'\n\n185\n[[\"wrb.fr\",\"SPrCad\",\"[\\\"55555555-5555-4555-8555-555555555555\\\",\\\"__MEDIA_BASE__/image/55555555-5555-4555-8555-555555555555-2k.png\\\"]\",null,null,null,\"generic\"]]\n",
+    "expected_url_path": "/image/55555555-5555-4555-8555-555555555555-2k.png",
+    "response_base64_raw_batchexecute": ")]}'\n\n190\n[[\"wrb.fr\",\"SPrCad\",\"[\\\"55555555-5555-4555-8555-555555555555\\\",\\\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\\\"]\",null,null,null,\"generic\"]]\n",
+    "expected_base64_mime": "image/png"
+  },
+  "upsample_8k": {
+    "rpc_id": "LcEY2c",
+    "recaptcha_action": "IMAGE_GENERATION",
+    "resolution_enum": 3,
+    "request_argument": [
+      "55555555-5555-4555-8555-555555555555",
+      3,
+      [null, 22, null, null, null, "11111111-1111-4111-8111-111111111111", null, null, null, null, ["REDACTED_TOKEN", 1]]
+    ],
+    "response_async_raw_batchexecute": ")]}'\n\n140\n[[\"wrb.fr\",\"LcEY2c\",\"[\\\"77777777-7777-4777-8777-777777777777\\\"]\",null,null,null,\"generic\"]]\n",
+    "expected_async_media_id": "77777777-7777-4777-8777-777777777777",
+    "poll_as29s_raw_batchexecute": ")]}'\n\n185\n[[\"wrb.fr\",\"as29s\",\"[\\\"77777777-7777-4777-8777-777777777777\\\",\\\"__MEDIA_BASE__/image/77777777-7777-4777-8777-777777777777-8k.png\\\"]\",null,null,null,\"generic\"]]\n",
+    "expected_resolved_url_path": "/image/77777777-7777-4777-8777-777777777777-8k.png"
   }
 }

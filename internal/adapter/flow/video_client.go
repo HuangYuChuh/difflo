@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,6 +54,7 @@ func (a *Adapter) submitVideo(
 	var uploadedMediaIDs []string
 	sourceVideoMediaID := resolved.DirectSourceVideoUID
 
+	var secretsMu sync.Mutex
 	if resolved.Mode == VideoModeExtend {
 		if len(resolved.ReferenceAssetIDs) == 1 {
 			if a.assets == nil {
@@ -89,25 +91,25 @@ func (a *Adapter) submitVideo(
 		}
 	} else if len(resolved.ReferenceAssetIDs) > 0 {
 		var upErr error
-		uploadedMediaIDs, upErr = a.uploadReferenceImages(ctx, accountID, acc, projectID, resolved.ReferenceAssetIDs, &allSecrets)
+		uploadedMediaIDs, upErr = a.uploadReferenceImages(ctx, accountID, acc, projectID, resolved.ReferenceAssetIDs, &secretsMu, &allSecrets)
 		if upErr != nil {
-			a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, allSecrets...)
-			return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, allSecrets...)
+			secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+			a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", upErr, secrets...)
+			return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, secrets...)
 		}
 	}
 
-	sol, err := a.captcha.Solve(ctx, CaptchaRequest{
+	vidCapReq := CaptchaRequest{
 		WebsiteURL: DefaultBaseURL + "/project/" + projectID,
 		WebsiteKey: DefaultRecaptchaSiteKey,
 		PageAction: VideoGenerationAction,
 		HTTPClient: acc.captchaClient,
-	})
-	if err != nil {
-		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, allSecrets...)
-		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, allSecrets...)
 	}
-	if sol.Token != "" {
-		allSecrets = append(allSecrets, sol.Token)
+	sol, err := solveAndRecordCaptcha(ctx, a.captcha, vidCapReq, &secretsMu, &allSecrets)
+	if err != nil {
+		secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, secrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, secrets...)
 	}
 
 	jobID := "flow_" + uuid.NewString()
@@ -121,26 +123,52 @@ func (a *Adapter) submitVideo(
 		return adapter.UpstreamReceipt{}, err
 	}
 
+	type videoSubResult struct {
+		sub     videoSubmissionResult
+		captcha CaptchaSolution
+		sent    bool
+	}
 	genCtx, genCancel := context.WithTimeout(ctx, a.videoSubmitTimeout)
-	mediaURLs, _, genErr := a.client.GenerateVideo(
-		genCtx,
-		accountID,
-		acc.baseURL,
-		acc.cfg.VaultKey,
-		acc.httpClient,
-		projectID,
-		resolved,
-		sol,
-		uploadedMediaIDs,
-		sourceVideoMediaID,
-		a.videoPollInterval,
-		allSecrets...,
-	)
+	subRes, genErr := retryWithInitialCaptcha(genCtx, a.captcha, vidCapReq, sol, &secretsMu, &allSecrets, func(curSol CaptchaSolution) (videoSubResult, error) {
+		secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+		sub, sent, subErr := a.client.submitVideoRPC(
+			genCtx,
+			accountID,
+			acc.baseURL,
+			acc.cfg.VaultKey,
+			acc.httpClient,
+			projectID,
+			resolved,
+			curSol,
+			uploadedMediaIDs,
+			sourceVideoMediaID,
+			secrets...,
+		)
+		return videoSubResult{sub: sub, captcha: curSol, sent: sent}, subErr
+	})
+
+	var mediaURLs []string
+	if genErr == nil {
+		secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+		mediaURLs, genErr = a.client.pollVideoSubmission(
+			genCtx,
+			accountID,
+			acc.baseURL,
+			acc.cfg.VaultKey,
+			acc.httpClient,
+			projectID,
+			subRes.sub,
+			subRes.captcha,
+			a.videoPollInterval,
+			secrets...,
+		)
+	}
 	genCancel()
 
+	secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
 	if genErr == nil && len(mediaURLs) > 0 {
 		if err := a.journal.MarkCompleted(ctx, idemKey, jobID, mediaURLs); err != nil {
-			a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, allSecrets...)
+			a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", err, secrets...)
 			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed video result: %w", err)
 		}
 		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "succeeded", nil)
@@ -157,15 +185,15 @@ func (a *Adapter) submitVideo(
 
 	if isExplicitUpstreamRejection(genErr) {
 		errCode := errorCodeFor(genErr)
-		errText := redactSecrets(genErr.Error(), allSecrets...)
+		errText := redactSecrets(genErr.Error(), secrets...)
 		_ = a.journal.MarkFailed(ctx, idemKey, jobID, errCode, errText)
-		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", errors.New(errText), allSecrets...)
+		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", errors.New(errText), secrets...)
 		return adapter.UpstreamReceipt{}, genErr
 	}
 
-	redactedErr := redactSecrets(genErr.Error(), allSecrets...)
+	redactedErr := redactSecrets(genErr.Error(), secrets...)
 	_ = a.journal.MarkUncertain(ctx, idemKey, jobID, redactedErr)
-	a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "uncertain", errors.New(redactedErr), allSecrets...)
+	a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "uncertain", errors.New(redactedErr), secrets...)
 	return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, redactedErr)
 }
 
@@ -506,43 +534,84 @@ func (c *rpcClient) GenerateVideo(
 	extraSecrets ...string,
 ) ([]string, bool, error) {
 	secrets := append(slices.Clone(extraSecrets), captcha.Token)
-	if pollInterval <= 0 {
-		pollInterval = DefaultVideoPollInterval
+	sub, sent, err := c.submitVideoRPC(ctx, accountID, baseURL, vaultKey, httpClient, projectID, resolved, captcha, uploadedMediaIDs, sourceVideoMediaID, secrets...)
+	if err != nil {
+		return nil, sent, err
 	}
+	urls, pollErr := c.pollVideoSubmission(ctx, accountID, baseURL, vaultKey, httpClient, projectID, sub, captcha, pollInterval, secrets...)
+	return urls, true, pollErr
+}
+
+func (c *rpcClient) submitVideoRPC(
+	ctx context.Context,
+	accountID string,
+	baseURL *url.URL,
+	vaultKey string,
+	httpClient *http.Client,
+	projectID string,
+	resolved ResolvedVideoRequest,
+	captcha CaptchaSolution,
+	uploadedMediaIDs []string,
+	sourceVideoMediaID string,
+	extraSecrets ...string,
+) (videoSubmissionResult, bool, error) {
+	secrets := append(slices.Clone(extraSecrets), captcha.Token)
 
 	rpcID, argument, err := buildVideoGenerationArgument(projectID, resolved, captcha.Token, uploadedMediaIDs, sourceVideoMediaID)
 	if err != nil {
-		return nil, false, err
+		return videoSubmissionResult{}, false, err
 	}
 	sourcePath := "/project/" + projectID
 
 	payload, sent, err := c.CallRPC(ctx, accountID, baseURL, vaultKey, httpClient, rpcID, argument, sourcePath, captcha.UserAgent, secrets...)
 	if err != nil {
-		return nil, sent, err
+		return videoSubmissionResult{}, sent, err
 	}
 
 	sub, parseErr := parseVideoSubmissionPayload(payload, projectID)
 	if parseErr != nil {
 		if pubErr := findPublicErrorCode(payload); pubErr != "" {
-			return nil, sent, &APIError{
+			if isUnusualActivitySignal(pubErr) {
+				return videoSubmissionResult{}, sent, newUnusualActivityAPIError(0, redactSecrets(pubErr, secrets...), true)
+			}
+			return videoSubmissionResult{}, sent, &APIError{
 				Kind:    ErrBadRequest,
 				Code:    "flow_bad_request",
 				Message: redactSecrets(pubErr, secrets...),
 				Sent:    true,
 			}
 		}
-		return nil, sent, &APIError{
+		return videoSubmissionResult{}, sent, &APIError{
 			Kind:    ErrUpstreamTransient,
 			Code:    "flow_upstream_transient",
 			Message: redactSecrets(parseErr.Error(), secrets...),
 			Sent:    true,
 		}
 	}
+	return sub, true, nil
+}
 
+func (c *rpcClient) pollVideoSubmission(
+	ctx context.Context,
+	accountID string,
+	baseURL *url.URL,
+	vaultKey string,
+	httpClient *http.Client,
+	projectID string,
+	sub videoSubmissionResult,
+	captcha CaptchaSolution,
+	pollInterval time.Duration,
+	extraSecrets ...string,
+) ([]string, error) {
+	secrets := append(slices.Clone(extraSecrets), captcha.Token)
+	if pollInterval <= 0 {
+		pollInterval = DefaultVideoPollInterval
+	}
 	if len(sub.DirectURLs) > 0 {
-		return sub.DirectURLs, true, nil
+		return sub.DirectURLs, nil
 	}
 
+	sourcePath := "/project/" + projectID
 	opArgs := make([]any, 0, len(sub.Operations))
 	for _, op := range sub.Operations {
 		opArgs = append(opArgs, []any{op.OperationID})
@@ -553,17 +622,17 @@ func (c *rpcClient) GenerateVideo(
 
 	for {
 		if err := sleepWithContext(ctx, pollInterval); err != nil {
-			return nil, true, err
+			return nil, err
 		}
 
 		statusPayload, _, pollErr := c.CallRPC(ctx, accountID, baseURL, vaultKey, httpClient, rpcCheckVideoStatus, statusArgument, sourcePath, captcha.UserAgent, secrets...)
 		if pollErr != nil {
 			if ctx.Err() != nil || isExplicitUpstreamRejection(pollErr) {
-				return nil, true, pollErr
+				return nil, pollErr
 			}
 			consecutivePollErrors++
 			if consecutivePollErrors >= maxConsecutiveVideoPollErrors {
-				return nil, true, pollErr
+				return nil, pollErr
 			}
 			continue
 		}
@@ -571,7 +640,10 @@ func (c *rpcClient) GenerateVideo(
 
 		obs := parseVideoStatusPayload(statusPayload, sub.Operations)
 		if obs.FailureCode != "" {
-			return nil, true, &APIError{
+			if isUnusualActivitySignal(obs.FailureCode) {
+				return nil, newUnusualActivityAPIError(0, redactSecrets("video generation rejected: "+obs.FailureCode, secrets...), true)
+			}
+			return nil, &APIError{
 				Kind:    ErrBadRequest,
 				Code:    "flow_bad_request",
 				Message: redactSecrets("video generation rejected: "+obs.FailureCode, secrets...),
@@ -579,7 +651,7 @@ func (c *rpcClient) GenerateVideo(
 			}
 		}
 		if obs.Completed && len(obs.VideoURLs) > 0 {
-			return obs.VideoURLs, true, nil
+			return obs.VideoURLs, nil
 		}
 		if obs.ReadyNeedsLookup {
 			targetOp := obs.ReadyOp
@@ -604,19 +676,22 @@ func (c *rpcClient) GenerateVideo(
 			)
 			if resolveErr != nil {
 				if ctx.Err() != nil || isExplicitUpstreamRejection(resolveErr) {
-					return nil, true, resolveErr
+					return nil, resolveErr
 				}
 				consecutiveResolveErrors++
 				if consecutiveResolveErrors >= maxConsecutiveVideoPollErrors {
-					return nil, true, resolveErr
+					return nil, resolveErr
 				}
 				continue
 			}
 			if urls := collectVideoURLs(resolvedPayload); len(urls) > 0 {
-				return urls, true, nil
+				return urls, nil
 			}
 			if pubErr := findPublicErrorCode(resolvedPayload); pubErr != "" {
-				return nil, true, &APIError{
+				if isUnusualActivitySignal(pubErr) {
+					return nil, newUnusualActivityAPIError(0, redactSecrets("video generation rejected: "+pubErr, secrets...), true)
+				}
+				return nil, &APIError{
 					Kind:    ErrBadRequest,
 					Code:    "flow_bad_request",
 					Message: redactSecrets("video generation rejected: "+pubErr, secrets...),
@@ -625,7 +700,7 @@ func (c *rpcClient) GenerateVideo(
 			}
 			consecutiveResolveErrors++
 			if consecutiveResolveErrors >= maxConsecutiveVideoPollErrors {
-				return nil, true, &APIError{
+				return nil, &APIError{
 					Kind:    ErrUpstreamTransient,
 					Code:    "flow_upstream_transient",
 					Message: "video generation completed without downloadable video URL",

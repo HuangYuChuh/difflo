@@ -77,6 +77,9 @@ type Adapter struct {
 	imageSubmitTimeout time.Duration
 	videoSubmitTimeout time.Duration
 	videoPollInterval  time.Duration
+	upsamplePollInterval time.Duration
+	maxRefUploadConcurrency int
+	refCache           *refMediaCache
 	clock              func() time.Time
 
 	tierMu       sync.RWMutex
@@ -219,12 +222,15 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		captcha:            captchaSolver,
 		providerSecrets:    providerSecrets,
 		accounts:           accounts,
-		imageSubmitTimeout: imageTimeout,
-		videoSubmitTimeout: videoTimeout,
-		videoPollInterval:  videoPoll,
-		clock:              clock,
-		accountTiers:       initialTiers,
-		projLocks:          make(map[string]*sync.Mutex),
+		imageSubmitTimeout:      imageTimeout,
+		videoSubmitTimeout:      videoTimeout,
+		videoPollInterval:       videoPoll,
+		upsamplePollInterval:    defaultUpsamplePollInterval,
+		maxRefUploadConcurrency: defaultRefUploadConcurrency,
+		refCache:                newRefMediaCache(journal),
+		clock:                   clock,
+		accountTiers:            initialTiers,
+		projLocks:               make(map[string]*sync.Mutex),
 	}, nil
 }
 
@@ -389,28 +395,29 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(capErr, allSecrets...)
 	}
 
+	var secretsMu sync.Mutex
 	var uploadedMediaIDs []string
 	if len(resolved.ReferenceAssetIDs) > 0 {
 		var upErr error
-		uploadedMediaIDs, upErr = a.uploadReferenceImages(ctx, prepared.AccountID, acc, projectID, resolved.ReferenceAssetIDs, &allSecrets)
+		uploadedMediaIDs, upErr = a.uploadReferenceImages(ctx, prepared.AccountID, acc, projectID, resolved.ReferenceAssetIDs, &secretsMu, &allSecrets)
 		if upErr != nil {
-			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", upErr, allSecrets...)
-			return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, allSecrets...)
+			secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", upErr, secrets...)
+			return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(upErr, secrets...)
 		}
 	}
 
-	sol, err := a.captcha.Solve(ctx, CaptchaRequest{
+	imgCapReq := CaptchaRequest{
 		WebsiteURL: DefaultBaseURL + "/project/" + projectID,
 		WebsiteKey: DefaultRecaptchaSiteKey,
 		PageAction: ImageGenerationAction,
 		HTTPClient: acc.captchaClient,
-	})
-	if err != nil {
-		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, allSecrets...)
-		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, allSecrets...)
 	}
-	if sol.Token != "" {
-		allSecrets = append(allSecrets, sol.Token)
+	sol, err := solveAndRecordCaptcha(ctx, a.captcha, imgCapReq, &secretsMu, &allSecrets)
+	if err != nil {
+		secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, secrets...)
+		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(err, secrets...)
 	}
 
 	jobID := "flow_" + uuid.NewString()
@@ -424,24 +431,66 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 		return adapter.UpstreamReceipt{}, err
 	}
 
+	type genPairsResult struct {
+		pairs         []mediaPair
+		excludedUUIDs map[string]struct{}
+		sent          bool
+	}
 	genCtx, genCancel := context.WithTimeout(ctx, a.imageSubmitTimeout)
-	mediaURLs, _, genErr := a.client.GenerateImage(
-		genCtx,
-		prepared.AccountID,
-		acc.baseURL,
-		acc.cfg.VaultKey,
-		acc.httpClient,
-		projectID,
-		resolved,
-		uploadedMediaIDs,
-		sol,
-		allSecrets...,
-	)
+	pairsRes, genErr := retryWithInitialCaptcha(genCtx, a.captcha, imgCapReq, sol, &secretsMu, &allSecrets, func(curSol CaptchaSolution) (genPairsResult, error) {
+		secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+		pairs, excludedUUIDs, sent, callErr := a.client.generateImagePairs(
+			genCtx,
+			prepared.AccountID,
+			acc.baseURL,
+			acc.cfg.VaultKey,
+			acc.httpClient,
+			projectID,
+			resolved,
+			uploadedMediaIDs,
+			curSol,
+			secrets...,
+		)
+		return genPairsResult{pairs: pairs, excludedUUIDs: excludedUUIDs, sent: sent}, callErr
+	})
+
+	var mediaURLs []string
+	if genErr == nil {
+		if needsUpsample(resolved.Resolution) {
+			mediaURLs, genErr = a.upsampleImages(
+				genCtx,
+				prepared.AccountID,
+				acc,
+				projectID,
+				resolved,
+				pairsRes.pairs,
+				pairsRes.excludedUUIDs,
+				&secretsMu,
+				&allSecrets,
+			)
+		} else {
+			secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
+			mediaURLs, genErr = a.client.resolveImagePairs(
+				genCtx,
+				prepared.AccountID,
+				acc.baseURL,
+				acc.cfg.VaultKey,
+				acc.httpClient,
+				projectID,
+				pairsRes.pairs,
+				pairsRes.excludedUUIDs,
+				sol.UserAgent,
+				pairsRes.sent,
+				secrets...,
+			)
+		}
+	}
 	genCancel()
 
+	secrets := snapshotSecretsLocked(&secretsMu, &allSecrets)
 	if genErr == nil && len(mediaURLs) > 0 {
 		if err := a.journal.MarkCompleted(ctx, idemKey, jobID, mediaURLs); err != nil {
-			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, allSecrets...)
+			a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", err, secrets...)
 			return adapter.UpstreamReceipt{}, fmt.Errorf("flow: persist completed result: %w", err)
 		}
 		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "succeeded", nil)
@@ -458,15 +507,15 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 
 	if isExplicitUpstreamRejection(genErr) {
 		errCode := errorCodeFor(genErr)
-		errText := redactSecrets(genErr.Error(), allSecrets...)
+		errText := redactSecrets(genErr.Error(), secrets...)
 		_ = a.journal.MarkFailed(ctx, idemKey, jobID, errCode, errText)
-		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(errText), allSecrets...)
+		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", errors.New(errText), secrets...)
 		return adapter.UpstreamReceipt{}, genErr
 	}
 
-	redactedErr := redactSecrets(genErr.Error(), allSecrets...)
+	redactedErr := redactSecrets(genErr.Error(), secrets...)
 	_ = a.journal.MarkUncertain(ctx, idemKey, jobID, redactedErr)
-	a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "uncertain", errors.New(redactedErr), allSecrets...)
+	a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "uncertain", errors.New(redactedErr), secrets...)
 	return adapter.UpstreamReceipt{}, fmt.Errorf("%w: %s", adapter.ErrSubmitUncertain, redactedErr)
 }
 

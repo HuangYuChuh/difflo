@@ -29,7 +29,7 @@ const (
 	bootstrapCacheTTL    = 300 * time.Second
 	defaultProjectTitle  = "Difflo"
 	defaultFlowUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
-	maxBatchExecuteBytes = 16 << 20
+	maxBatchExecuteBytes = 32 << 20
 	minRedactedCookieLen = 6
 	maxXSRFRetryAttempts = 1
 )
@@ -508,6 +508,29 @@ func (c *rpcClient) GenerateImage(
 	captcha CaptchaSolution,
 	extraSecrets ...string,
 ) ([]string, bool, error) {
+	pairs, excludedUUIDs, sent, err := c.generateImagePairs(
+		ctx, accountID, baseURL, vaultKey, httpClient, projectID, resolved, uploadedMediaIDs, captcha, extraSecrets...,
+	)
+	if err != nil {
+		return nil, sent, err
+	}
+	secrets := append(slices.Clone(extraSecrets), captcha.Token)
+	urls, err := c.resolveImagePairs(ctx, accountID, baseURL, vaultKey, httpClient, projectID, pairs, excludedUUIDs, captcha.UserAgent, sent, secrets...)
+	return urls, sent, err
+}
+
+func (c *rpcClient) generateImagePairs(
+	ctx context.Context,
+	accountID string,
+	baseURL *url.URL,
+	vaultKey string,
+	httpClient *http.Client,
+	projectID string,
+	resolved ResolvedImageRequest,
+	uploadedMediaIDs []string,
+	captcha CaptchaSolution,
+	extraSecrets ...string,
+) ([]mediaPair, map[string]struct{}, bool, error) {
 	secrets := append(slices.Clone(extraSecrets), captcha.Token)
 
 	sessionID := strings.ToUpper(uuid.NewString())
@@ -577,11 +600,25 @@ func (c *rpcClient) GenerateImage(
 
 	payload, sent, err := c.CallRPC(ctx, accountID, baseURL, vaultKey, httpClient, rpcGenerateImage, argument, sourcePath, captcha.UserAgent, secrets...)
 	if err != nil {
-		return nil, sent, err
+		return nil, excludedUUIDs, sent, err
 	}
 
-	pairs := extractGeneratedMediaPairs(payload, excludedUUIDs)
+	return extractGeneratedMediaPairs(payload, excludedUUIDs), excludedUUIDs, sent, nil
+}
 
+func (c *rpcClient) resolveImagePairs(
+	ctx context.Context,
+	accountID string,
+	baseURL *url.URL,
+	vaultKey string,
+	httpClient *http.Client,
+	projectID string,
+	pairs []mediaPair,
+	excludedUUIDs map[string]struct{},
+	userAgent string,
+	sent bool,
+	extraSecrets ...string,
+) ([]string, error) {
 	var urls []string
 	seenURLs := make(map[string]struct{})
 	appendURL := func(u string) {
@@ -600,9 +637,9 @@ func (c *rpcClient) GenerateImage(
 			continue
 		}
 		resolvePath := "/project/" + projectID + "/edit/" + pair.mediaID
-		resolvedPayload, _, resolveErr := c.CallRPC(ctx, accountID, baseURL, vaultKey, httpClient, rpcResolveMedia, []any{pair.mediaID}, resolvePath, captcha.UserAgent, secrets...)
+		resolvedPayload, _, resolveErr := c.CallRPC(ctx, accountID, baseURL, vaultKey, httpClient, rpcResolveMedia, []any{pair.mediaID}, resolvePath, userAgent, extraSecrets...)
 		if resolveErr != nil {
-			return nil, sent, resolveErr
+			return nil, resolveErr
 		}
 		if resolvedURL := pickResolvedImageURL(resolvedPayload, pair.mediaID, excludedUUIDs); resolvedURL != "" {
 			appendURL(resolvedURL)
@@ -610,14 +647,14 @@ func (c *rpcClient) GenerateImage(
 	}
 
 	if len(urls) == 0 {
-		return nil, sent, &APIError{
+		return nil, &APIError{
 			Kind:    ErrUpstreamTransient,
 			Code:    "flow_upstream_transient",
 			Message: "image generation returned no image URLs",
 			Sent:    sent,
 		}
 	}
-	return urls, sent, nil
+	return urls, nil
 }
 
 func (c *rpcClient) loadAccountSession(ctx context.Context, accountID, vaultKey, targetURL string, extraSecrets []string) (string, SessionRecord, []StoredCookie, []string, error) {

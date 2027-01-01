@@ -286,7 +286,7 @@ func TestPerAccountProxyAppliesToFlowAndCaptchaWithRedaction(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 			return
 		}
-		rpcID, _, _ := decodeBatchExecuteArg(t, r)
+		rpcID, arg, _ := decodeBatchExecuteArg(t, r)
 		switch rpcID {
 		case rpcGetCredits:
 			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcGetCredits, []any{800, 2}))))
@@ -294,6 +294,9 @@ func TestPerAccountProxyAppliesToFlowAndCaptchaWithRedaction(t *testing.T) {
 			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcCreateProject, []any{projectUUID}))))
 		case rpcGenerateImage:
 			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcGenerateImage, []any{[]any{[]any{uuid.NewString(), flowSrv.URL + "/image/proxied.png"}}}))))
+		case rpcUpsampleImage2K4K:
+			mediaID, _ := arg[0].(string)
+			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcUpsampleImage2K4K, []any{mediaID, flowSrv.URL + "/image/proxied-4k.png"}))))
 		default:
 			http.Error(w, "unknown rpc", http.StatusBadRequest)
 		}
