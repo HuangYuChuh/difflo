@@ -275,10 +275,18 @@ func isCanonicalFlowBaseURL(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	return strings.EqualFold(u.Scheme, "https") &&
-		strings.EqualFold(u.Host, flowCookieHost) &&
-		(u.Path == "" || u.Path == "/") &&
-		u.RawQuery == ""
+	if !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, flowCookieHost) {
+		return false
+	}
+	if u.User != nil || u.ForceQuery || u.RawQuery != "" {
+		return false
+	}
+	if u.Path == "" || u.Path == "/" {
+		return true
+	}
+	trimmed := strings.TrimSuffix(u.Path, "/")
+	idx, ok := strings.CutPrefix(trimmed, "/u/")
+	return ok && isAllDigits(idx)
 }
 
 func (v *Validator) callRotateCookies(

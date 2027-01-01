@@ -58,6 +58,8 @@ func (e *APIError) Unwrap() []error {
 	return out
 }
 
+const transientThrottleErrorCode = "PUBLIC_ERROR_USER_REQUESTS_THROTTLED"
+
 // IsRateLimited 报告该上游错误是否属于 HTTP 429 或配额限流。
 func (e *APIError) IsRateLimited() bool {
 	if e == nil {
@@ -66,6 +68,18 @@ func (e *APIError) IsRateLimited() bool {
 	return errors.Is(e.Kind, ErrRateLimited) ||
 		e.StatusCode == http.StatusTooManyRequests ||
 		e.Code == "flow_rate_limited"
+}
+
+// IsTransientThrottle 报告该上游错误是否属于可恢复的瞬时突发限流。
+func (e *APIError) IsTransientThrottle() bool {
+	if e == nil {
+		return false
+	}
+	return isTransientThrottleSignal(e.Message) || isTransientThrottleSignal(e.Code)
+}
+
+func isTransientThrottleSignal(s string) bool {
+	return strings.Contains(strings.ToUpper(s), transientThrottleErrorCode)
 }
 
 func errorCodeFor(err error) string {
@@ -303,7 +317,7 @@ func classifyHTTPError(statusCode int, body []byte, sent bool, secrets ...string
 	case statusCode == http.StatusPaymentRequired || containsQuotaSignal(lower):
 		kind = ErrInsufficientQuota
 		code = "flow_insufficient_quota"
-	case statusCode == http.StatusTooManyRequests:
+	case statusCode == http.StatusTooManyRequests || isTransientThrottleSignal(snippet):
 		kind = ErrRateLimited
 		code = "flow_rate_limited"
 	case statusCode == http.StatusBadRequest || statusCode == http.StatusGone || strings.Contains(snippet, "PUBLIC_ERROR_"):
@@ -376,7 +390,7 @@ func classifyRPCError(detail any, secrets ...string) error {
 	case hasQuotaCode || containsQuotaSignal(lower):
 		kind = ErrInsufficientQuota
 		code = "flow_insufficient_quota"
-	case hasRateCode || strings.Contains(upper, "RATE_LIMIT") || strings.Contains(upper, "RESOURCE_EXHAUSTED"):
+	case hasRateCode || isTransientThrottleSignal(upper) || strings.Contains(upper, "RATE_LIMIT") || strings.Contains(upper, "RESOURCE_EXHAUSTED"):
 		kind = ErrRateLimited
 		code = "flow_rate_limited"
 	case strings.Contains(upper, "PUBLIC_ERROR_") || hasBadCode:
