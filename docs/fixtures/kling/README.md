@@ -82,16 +82,16 @@ difflo auth kling-login --region global --account studio-global --check-task-std
 
 同一区域的同一用户只启用一个本地账号。首次启动按配置顺序选择，重启优先沿用仍启用的原账号。首次绑定新账号后重启服务以重新核对别名。中国站与海外站分别记账。
 
-## 中国站生成授权
+## 生成授权
 
-默认登录申请 `generation.read` 和 `account.credit.read`。生成还需要 `generation.create`。可灵授权页会显示应用名称 `Difflo Media`。若官网停在「可灵已连接」，请点击「打开 Difflo Media」。以下两条命令只登录并核验授权和余额。
+默认登录申请 `generation.read` 和 `account.credit.read`。生成还需要 `generation.create`。可灵授权页会显示应用名称 `Difflo Media`。若官网停在「可灵已连接」，请点击「打开 Difflo Media」。以下两条命令只登录并核验授权和余额（海外站将 `--region cn` 换为 `--region global`）。
 
 ```sh
 difflo auth kling-login --account studio --region cn --allow-generation --browser
 difflo auth kling-login --account studio --region cn --allow-generation --check
 ```
 
-分步登录时，申请和接收回调的命令都要指定 `--allow-generation`。程序会同时核对首次申请的范围和当前凭据的权限。只读登录和令牌刷新都不能扩大用户同意的范围。`can_generate` 只描述账号授权。网关还会检查区域的媒体域名。
+分步登录时，申请和接收回调的命令都要指定 `--allow-generation`。程序会同时核对首次申请的范围和当前凭据的权限。只读登录和令牌刷新都不能扩大用户同意的范围。`can_generate` 只描述账号授权。网关还会对官方 MCP 返回的媒体地址执行 HTTPS、禁重定向与防 SSRF 校验。
 
 ## 查账与恢复
 
@@ -160,7 +160,7 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 `difflo init` 创建默认关闭的 `kling-example` 账号。账号名要和登录命令一致。中国站使用 `region: cn`，海外站使用 `region: global`。端点按区域固定。启用账号后运行 `difflo quota --sync=true`，把官方返回的可用总积分记入 `monthly_sub`。这个名称是 Difflo 的账本分类，不代表积分的实际有效期。
 
-中国站支持生成。海外站支持只读登录、查账和核验已有任务。核实上传、素材和成品三类域名前，Difflo 会拒绝海外站生成授权和提交。中国站通过 `klingai.com` 上传，仅接受实测的 `p2-fdl.klingai.com` 和 `p4-fdl.klingai.com` 图片域名，以及 `v2-fdl.kechuangai.com` 和 `v4-fdl.kechuangai.com` 视频域名。重复查询同一个任务时域名可能轮换。新域名需要先核实。下载失败时保留原任务，不重新生成。
+中国站与海外站均支持生成、查账和核验已有任务。MCP 与 OAuth 请求严格固定在区域主域名（中国站 `klingai.com`，海外站 `kling.ai`）。上传预签名地址、参考素材与生成结果可能使用动态扩展的多区域 CDN 域名，网关信任官方 MCP 回包中的媒体地址，并强制校验 HTTPS、合法公网 DNS 主机名、无用户信息、无自定义端口、无片段、非本地素材路径、零重定向及连接期 DNS 防 SSRF（拦截回环、私网、链路本地、CGNAT、组播与保留地址段）。`bypass_proxy` 未显式配置时，中国站官方域名（`klingai.com`、`kechuangai.com` 及 `extra_media_domains`）默认直连。下载失败时保留原任务，不重新生成。
 
 默认优先选择可信的 `urlWithoutWatermark`，缺失时取 `url`。账号设置 `"prefer_watermark_free": false` 会选择普通作品。可灵的「AI 生成」标识由官网账号设置独立控制。官方作品链接有效期为 24 小时，网关下载后返回本地素材地址。
 
@@ -172,7 +172,7 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 当提交结果未知时，事件流和 REST 返回 `submit_uncertain`、`retryable=false`。保留原幂等键，核实原账号的任务和扣费。换键提交会被视作新任务。重启恢复测试覆盖 SQLite 写入后中断、原任务查回和重复请求。
 
-充足余额并不保证单次任务所需积分。只有可灵明确返回 `TASK.PointNotEnough` 且没有受理或扣费信号时，网关才允许尝试下一个账号。该拒绝条件取自官方客户端的错误约定，尚未用真实扣费请求验证。
+充足余额并不保证单次任务所需积分。只要回包中出现任何任务标识（`generationId`、`generation_id`、`taskId`、`task_id`）或非零 `creditsConsumed`/`credits_consumed`，网关绝不释放提交日志切换账号（存在任务编号则持久化回执，否则锁定 `submit_uncertain`）。超时、连接断开、HTTP `5xx`、服务暂时不可用或未识别错误一律进入 `submit_uncertain`（`retryable=false`）。仅在明确无任务编号且无扣费信号时，以下五类官方前置未建单拒绝才会释放提交日志：`TASK.PointNotEnough`（换号重试）、HTTP `401`（清理账号能力缓存并换号）、HTTP `403` 或账号权益/会员/能力未开通前置拦截（清理账号能力缓存并换号）、HTTP `429` 前置限流（当前账号进入冷却并换号），以及 JSON-RPC `-32602` 或参数结构校验前置失败（释放日志并直接返回 `invalid_parameter`，不跨账号重复提交错误参数）。
 
 ## Kling 4.5 Preview 草稿转成片
 
@@ -209,7 +209,23 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 MCP 使用 `submit_audio_job`，参数为 `model`、`prompt` 和可选的 `mode`、`route_mode`、`idempotency_key`，通过 `get_media_job` 查询。
 
-每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。从 `contentType=audio` 的作品读取 `audio_mp3` 或 `audio_wav`。下载内容必须通过 MP3 或 WAV 文件签名校验，最大 100 MiB。只接受 HTTPS 且匹配区域官方根域名后缀（中国站上传 `klingai.com`，参考/结果 `klingai.com`、`kechuangai.com`；海外站 `kling.ai`、`klingai.com`、`kechuangai.com`）或 `extra_media_domains` 的地址。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。音频字段来自官方插件说明，成品域名和实际扣费尚缺有权限账号的实测。未接入参考音色、编辑或分轨压缩包。
+每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。从 `contentType=audio` 的作品读取 `audio_mp3` 或 `audio_wav`。下载内容必须通过 MP3 或 WAV 文件签名校验，最大 100 MiB。只接受官方 MCP 回包中通过严格 HTTPS、公网 DNS 主机名、禁重定向及连接期防 SSRF 校验的地址。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。未接入分轨压缩包下载。
+
+## 扩展创作工具（主体库、动作库、音色与音频编辑）
+
+网关在不污染通用 `domain.JobSpec` 的前提下，通过专属 REST 子路由与 MCP 工具暴露可灵扩展创作能力，并以各账号实时或 60 秒缓存的 `tools/list`（含 `inputSchema`）作为唯一工具可用性依据（缓存未命中该工具时刷新一次，仍未开放则返回 `403 tool_unavailable`）。
+
+- **账号选择规则**：传入 `account_id` 时使用该已启用账号；省略 `account_id` 时，若当前仅启用 1 个可灵账号则自动选中，0 个返回 `503 service_unavailable`，多于 1 个返回 `400 invalid_request` 并要求显式指定 `account_id`。调用统一记入 SQLite 请求日志（`provider: "kling"`，`source: "api"` 或 `"mcp"`）。
+- **工具目录查询**：REST `GET /v1/providers/kling/tools`（可选 `?account_id=...`）返回当前账号脱敏后的 `name`、`description` 与 `inputSchema`。
+- **只读工具（需 `generation.read`，支持 404 会话过期单次重握手）**：
+  - 主体库查询：REST `GET /v1/providers/kling/elements`、`GET /v1/providers/kling/elements/{element_id}`；MCP `element_list`、`element_get`。
+  - 动作库查询：REST `GET /v1/providers/kling/motions`；MCP `motion_library_list`。
+  - 音色库查询（按账号开放）：REST `GET /v1/providers/kling/voices`；MCP `voice_list`。
+- **写入与计费工具（需 `generation.create`，绝不加入 `IdempotentTools`，网络超时或 404 均不自动重放）**：
+  - 主体库增删改：REST `POST /v1/providers/kling/elements`、`PATCH|PUT /v1/providers/kling/elements/{element_id}`、`DELETE /v1/providers/kling/elements/{element_id}`；MCP `element_create`、`element_update`、`element_delete`。支持暂存 `reference_ids` / `voice_reference_id` 经 `file_upload` 安全上传，或经 `validReferenceURL` 校验的 HTTPS 地址。
+  - 音色创建（按账号开放）：REST `POST /v1/providers/kling/voices`；MCP `voice_create`。支持暂存音频 `reference_id` 上传、受信任 HTTPS 地址或按上游实时 `inputSchema` 传入的参数。
+  - 音频编辑（按账号开放）：REST `POST /v1/providers/kling/audio-edit`；MCP `audio_edit`。通过 `SubmitJournal` 防重复扣费并套用提交前错误分级；若上游返回 `generationId` / `taskId`，持久化回执并返回标准化任务标识以便后续通过 `query_tasks` 跟踪，超时或 `5xx` 锁定 `submit_uncertain` 阻止盲目重提。
+- **请求追踪标识**：未显式传入 `taskTraceId` 时自动补充符合 RFC 4122 的 UUIDv7。
 
 ## 中国站实测
 
@@ -246,7 +262,8 @@ go test -count=1 -tags klinglive -run '^TestLiveKlingReconcile$' ./internal/e2e
 
 ## 全球站生成、动态账号与短时缓存
 
-- **官方根域名后缀校验**：媒体地址（上传、参考、结果）按小写主机名做根域名后缀匹配（`host == r || strings.HasSuffix(host, "."+r)`），拒绝后缀伪造、IP 字面量、非 HTTPS、userinfo、自定义端口、fragment、空/根路径及 `/v1/media/assets/...`。可在 `providers.kling.extra_media_domains` 配置额外合法 DNS 域名后缀，adapter 与 `media_persister` 共享同一规则且不放宽 HTTPS 或禁重定向约束。
+- **官方 MCP 回包媒体校验与防 SSRF**：MCP 与 OAuth 固定区域主源（`klingai.com`、`kling.ai`）。上传、参考与成品媒体地址支持官方 MCP 动态返回的公网 CDN 域名，强制 HTTPS、合法公网 DNS 主机名、拒绝 IP 字面量与内网后缀（`localhost`、`*.localhost`、`*.local`、`*.internal`）、拒绝用户信息/自定义端口/fragment/空或根路径/`/v1/media/assets/...`、禁止重定向且不携带 OAuth 授权头，并在连接期通过 `mcpclient.NewSafeMediaHTTPClient` 拦截回环、私网、链路本地、CGNAT（`100.64.0.0/10`）、组播及保留 IP。`providers.kling.extra_media_domains` 保持向后兼容，与中国站官方域名一同在 `bypass_proxy` 未配置时保持直连。
+- **提交前未扣费错误分级**：仅在无任务标识且无非零扣费时，`TASK.PointNotEnough`、HTTP `401`、HTTP `403`/权益前置拒绝、HTTP `429`（触发冷却换号）和 JSON-RPC `-32602`/参数校验失败（快速失败不跨号重试）释放 `SubmitJournal`；超时、断连、HTTP `5xx`、未知错误或含任务编号/扣费信号的响应始终锁定原账号。
 - **海外站生成**：`global` 与 `cn` 均支持 `Prepare` / `Submit` / `Poll` / `Reconcile`；中国站默认直连，海外站默认跟随代理（尊重 `bypass_proxy`）。
 - **加密动态账号目录与热加载**：动态账号以 AES-256-GCM 加密写入 `data_dir/kling_accounts.enc`（`data_dir` 为空时退回内存），启动时与 `config.json` 合并而不改写 `config.json`。`Runtime.KlingConsole`（`KlingConsoleService`）支持免重启增删改、启停及绑定/配额刷新，保护存在在途 `ActiveSlots` 或未决提交的账号。
 - **短时能力缓存**：`who_am_i`（用户 ID 与模型目录）和 `tools/list` 按 `(account, binding, region, resource)`（`who_am_i` 另含排序后的工具筛选）在内存中缓存（默认 60 秒，可注入时钟），并在显式刷新/失效、OAuth 绑定/资源变更、令牌刷新、身份不一致或上游工具/模型拒绝时失效。

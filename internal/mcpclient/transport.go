@@ -26,11 +26,27 @@ var ErrBlockedDestinationIP = errors.New("mcpclient: blocked private or loopback
 type LookupNetIPFunc func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
 var (
-	cgnatPrefix       = netip.MustParsePrefix("100.64.0.0/10")
-	benchmarkV4Prefix = netip.MustParsePrefix("198.18.0.0/15")
-	thisNetV4Prefix   = netip.MustParsePrefix("0.0.0.0/8")
-	reservedV4Prefix  = netip.MustParsePrefix("240.0.0.0/4")
+	cgnatPrefix          = netip.MustParsePrefix("100.64.0.0/10")
+	ietfProtocolV4Prefix = netip.MustParsePrefix("192.0.0.0/24")
+	testNet1V4Prefix     = netip.MustParsePrefix("192.0.2.0/24")
+	sixToFourRelayV4     = netip.MustParsePrefix("192.88.99.0/24")
+	benchmarkV4Prefix    = netip.MustParsePrefix("198.18.0.0/15")
+	testNet2V4Prefix     = netip.MustParsePrefix("198.51.100.0/24")
+	testNet3V4Prefix     = netip.MustParsePrefix("203.0.113.0/24")
+	thisNetV4Prefix      = netip.MustParsePrefix("0.0.0.0/8")
+	reservedV4Prefix     = netip.MustParsePrefix("240.0.0.0/4")
+
+	v4CompatV6Prefix  = netip.MustParsePrefix("::/96")
+	nat64WellKnownV6  = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalUseV6   = netip.MustParsePrefix("64:ff9b:1::/48")
+	discardOnlyV6     = netip.MustParsePrefix("100::/64")
+	teredov6Prefix    = netip.MustParsePrefix("2001::/32")
+	benchmarkV6Prefix = netip.MustParsePrefix("2001:2::/48")
+	orchidV1V6Prefix  = netip.MustParsePrefix("2001:10::/28")
+	orchidV2V6Prefix  = netip.MustParsePrefix("2001:20::/28")
 	docV6Prefix       = netip.MustParsePrefix("2001:db8::/32")
+	sixToFourV6Prefix = netip.MustParsePrefix("2002::/16")
+	siteLocalDeprecV6 = netip.MustParsePrefix("fec0::/10")
 )
 
 var loadFallbackRootPool = sync.OnceValues(func() (*x509.CertPool, error) {
@@ -74,12 +90,27 @@ func NewSafeMediaHTTPClient(
 	bypassProxyFn func(*url.URL) bool,
 	checkRedirect func(req *http.Request, via []*http.Request) error,
 ) *http.Client {
+	return NewSafeMediaHTTPClientWithDialer(timeout, bypassProxyFn, checkRedirect, nil, nil, nil)
+}
+
+// NewSafeMediaHTTPClientWithDialer 构造允许在离线测试中注入自定义 DNS 解析器、底层拨号器与根证书池的安全媒体传输客户端。
+func NewSafeMediaHTTPClientWithDialer(
+	timeout time.Duration,
+	bypassProxyFn func(*url.URL) bool,
+	checkRedirect func(req *http.Request, via []*http.Request) error,
+	lookup LookupNetIPFunc,
+	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	rootCAs *x509.CertPool,
+) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,
 		CheckRedirect: checkRedirect,
 		Transport: newSafeMediaRoundTripper(transportConfig{
 			bypassProxyFn:  bypassProxyFn,
 			blockPrivateIP: true,
+			lookup:         lookup,
+			baseDial:       baseDial,
+			rootCAs:        rootCAs,
 		}),
 	}
 }
@@ -250,7 +281,7 @@ func NewSafeDialContext(
 
 // IsBlockedDestinationIP 判断目标 IP 是否属于回环、私网、链路本地、CGNAT、多播或未指定保留地址。
 func IsBlockedDestinationIP(addr netip.Addr) bool {
-	if !addr.IsValid() {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return true
 	}
 	ip := addr.Unmap()
@@ -264,11 +295,26 @@ func IsBlockedDestinationIP(addr netip.Addr) bool {
 	}
 	if ip.Is4() {
 		return cgnatPrefix.Contains(ip) ||
+			ietfProtocolV4Prefix.Contains(ip) ||
+			testNet1V4Prefix.Contains(ip) ||
+			sixToFourRelayV4.Contains(ip) ||
 			benchmarkV4Prefix.Contains(ip) ||
+			testNet2V4Prefix.Contains(ip) ||
+			testNet3V4Prefix.Contains(ip) ||
 			thisNetV4Prefix.Contains(ip) ||
 			reservedV4Prefix.Contains(ip)
 	}
-	return docV6Prefix.Contains(ip)
+	return v4CompatV6Prefix.Contains(ip) ||
+		nat64WellKnownV6.Contains(ip) ||
+		nat64LocalUseV6.Contains(ip) ||
+		discardOnlyV6.Contains(ip) ||
+		teredov6Prefix.Contains(ip) ||
+		benchmarkV6Prefix.Contains(ip) ||
+		orchidV1V6Prefix.Contains(ip) ||
+		orchidV2V6Prefix.Contains(ip) ||
+		docV6Prefix.Contains(ip) ||
+		sixToFourV6Prefix.Contains(ip) ||
+		siteLocalDeprecV6.Contains(ip)
 }
 
 type transportConfig struct {
@@ -277,6 +323,7 @@ type transportConfig struct {
 	blockPrivateIP bool
 	lookup         LookupNetIPFunc
 	baseDial       func(ctx context.Context, network, addr string) (net.Conn, error)
+	rootCAs        *x509.CertPool
 }
 
 func newHTTPTransport(cfg transportConfig) *http.Transport {
@@ -285,6 +332,14 @@ func newHTTPTransport(cfg transportConfig) *http.Transport {
 		tr = base.Clone()
 	} else {
 		tr = &http.Transport{}
+	}
+	if cfg.rootCAs != nil {
+		if tr.TLSClientConfig != nil {
+			tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+		} else {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.RootCAs = cfg.rootCAs
 	}
 
 	tr.Proxy = resolveProxyFunc(cfg)

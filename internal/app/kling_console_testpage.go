@@ -16,6 +16,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -470,8 +471,13 @@ func (s *klingTestPageService) runKlingTestJob(
 	if rt != nil {
 		baseURLFn = rt.effectivePublicBaseURL
 	}
+	persistCtx := engine.WithPersistJobMeta(runCtx, engine.PersistJobMeta{
+		Provider:      kling.ProviderName,
+		AccountID:     prepared.AccountID,
+		UpstreamJobID: receipt.UpstreamJobID,
+	})
 	assets, err := persistTestAssets(
-		runCtx,
+		persistCtx,
 		s.assetStore,
 		baseURLFn,
 		s.mediaClient,

@@ -403,6 +403,10 @@ body {
   color: var(--warn);
 }
 
+.rotation-err {
+  color: var(--danger);
+}
+
 .row-actions {
   display: flex;
   justify-content: flex-end;

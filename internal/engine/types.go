@@ -37,6 +37,32 @@ const (
 // MediaPersister 保存符合任务类型的媒体，并返回可长期访问的地址。
 type MediaPersister func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error)
 
+// PersistJobMeta 携带落盘媒体时的上游渠道与回执归属元数据，用于区域感知代理选择与错误脱敏。
+type PersistJobMeta struct {
+	Provider      string
+	AccountID     string
+	UpstreamJobID string
+}
+
+type persistJobMetaKey struct{}
+
+// WithPersistJobMeta 将任务渠道与回执元数据注入落盘上下文。
+func WithPersistJobMeta(ctx context.Context, meta PersistJobMeta) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, persistJobMetaKey{}, meta)
+}
+
+// PersistJobMetaFromContext 从上下文读取任务渠道与回执元数据。
+func PersistJobMetaFromContext(ctx context.Context) (PersistJobMeta, bool) {
+	if ctx == nil {
+		return PersistJobMeta{}, false
+	}
+	meta, ok := ctx.Value(persistJobMetaKey{}).(PersistJobMeta)
+	return meta, ok
+}
+
 // Config 定义状态机超时、轮询间隔、租约与时钟等运行参数。
 type Config struct {
 	// JournalProviders 即使配置暂时缺失也须保留原任务，等待恢复提交日志。
