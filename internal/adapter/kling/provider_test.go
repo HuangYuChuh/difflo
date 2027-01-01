@@ -126,8 +126,11 @@ func TestProviderIsolatesRegions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if _, err := p.Prepare(t.Context(), "global", domain.JobSpec{}); !errors.Is(err, adapter.ErrCandidateIneligible) {
-		t.Fatal("海外站未验证时不得生成", err)
+	if !RegionGlobal.GenerationReady() {
+		t.Fatal("海外站应支持生成")
+	}
+	if _, err := p.Prepare(t.Context(), "global", domain.JobSpec{}); err == nil {
+		t.Fatal("缺少幂等键时应拒绝准备")
 	}
 	key := rand.Text()
 	s, err := p.journal.RecordInFlight(t.Context(), RegionCN, "cn", key, "text_to_image", "kling-image-v4_0")

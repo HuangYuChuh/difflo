@@ -165,7 +165,7 @@ func TestLiveKlingDraftContract(t *testing.T) {
 	if err := json.Unmarshal(raw, &id); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.requireTool(t.Context(), account, finalTool, id.Models); err != nil {
+	if err := b.requireTool(t.Context(), account, finalTool, id.Models, nil, capabilityCacheKey{}); err != nil {
 		t.Fatal(err)
 	}
 	if !id.Models.supportsFinal() {

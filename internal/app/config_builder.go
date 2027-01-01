@@ -101,6 +101,10 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	if err != nil {
 		return nil, fmt.Errorf("init flow console: %w", err)
 	}
+	klingConsole, resolvedAccounts, err := initKlingCatalog(cfg, resolvedAccounts, dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("init kling catalog: %w", err)
+	}
 	adapters := buildConfiguredAdapters(cfg, resolvedAccounts, v, assetStore)
 	klingAdapter, err := configuredKling(ctx, cfg, resolvedAccounts, v, assetStore, dbPath)
 	if err != nil {
@@ -176,6 +180,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		PersistOutputs:           true,
 		MediaHTTPClient:          opts.MediaHTTPClient,
 		KlingBypassProxy:         cfg.Providers[kling.ProviderName].BypassProxy,
+		KlingExtraMediaDomains:   cfg.Providers[kling.ProviderName].ExtraMediaDomains,
 		FlowSessions:             flowSessions,
 		FlowCookieRotateInterval: flowRotateInterval,
 		FlowConsole:              flowConsole,
@@ -206,6 +211,10 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	rt.VaultSource = vaultSource
 	rt.Vault = v
 	flowConsole.attachRuntime(rt, dynFlow)
+	if klingConsole != nil {
+		klingConsole.attachRuntime(rt, klingAdapter)
+		rt.KlingConsole = klingConsole
+	}
 
 	states := configuredStates(resolvedAccounts, adapters)
 	if opts.InspectOnly {
@@ -278,15 +287,21 @@ func configuredKling(ctx context.Context, cfg config.Config, accounts []config.A
 			}
 		}
 	}
-	if len(selected) == 0 {
+	_, hasKlingProvider := cfg.Providers[kling.ProviderName]
+	if len(selected) == 0 && !hasKlingProvider {
 		return nil, nil
 	}
 	if dbPath == "" {
 		dbPath = ":memory:"
 	}
+	provCfg := cfg.Providers[kling.ProviderName]
 	return kling.NewProvider(ctx, kling.Config{
-		Accounts: selected, Assets: assets, Vault: v, JournalPath: dbPath,
-		BypassProxy: cfg.Providers[kling.ProviderName].BypassProxy,
+		Accounts:          selected,
+		Assets:            assets,
+		Vault:             v,
+		JournalPath:       dbPath,
+		BypassProxy:       provCfg.BypassProxy,
+		ExtraMediaDomains: provCfg.ExtraMediaDomains,
 	})
 }
 

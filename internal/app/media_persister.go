@@ -30,9 +30,10 @@ const (
 
 // MediaPersistOptions configures transient retry behavior when downloading upstream media.
 type MediaPersistOptions struct {
-	KlingBypassProxy *bool
-	MaxAttempts      int
-	Backoff          func(attempt int) time.Duration
+	KlingBypassProxy       *bool
+	KlingExtraMediaDomains []string
+	MaxAttempts            int
+	Backoff                func(attempt int) time.Duration
 }
 
 func defaultMediaPersistOptions() MediaPersistOptions {
@@ -77,8 +78,9 @@ func NewStagingPersisterWithOptions(
 	if client == nil {
 		client = newMediaDownloadHTTPClient()
 	}
-	klingCN := newKlingMediaClient(kling.RegionCN, opts.KlingBypassProxy)
-	klingGlobal := newKlingMediaClient(kling.RegionGlobal, opts.KlingBypassProxy)
+	klingExtras := kling.NormalizeMediaDomains(opts.KlingExtraMediaDomains)
+	klingCN := newKlingMediaClient(kling.RegionCN, opts.KlingBypassProxy, klingExtras)
+	klingGlobal := newKlingMediaClient(kling.RegionGlobal, opts.KlingBypassProxy, klingExtras)
 
 	return func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error) {
 		if ctx == nil {
@@ -106,9 +108,9 @@ func NewStagingPersisterWithOptions(
 			}
 
 			download := client
-			if kling.RegionCN.ValidResultURL(trimmed) {
+			if kling.RegionCN.ValidResultURLWithExtras(trimmed, klingExtras) {
 				download = klingCN
-			} else if kling.RegionGlobal.ValidResultURL(trimmed) {
+			} else if kling.RegionGlobal.ValidResultURLWithExtras(trimmed, klingExtras) {
 				download = klingGlobal
 			}
 			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, download, trimmed, idx, opts)
@@ -346,12 +348,12 @@ func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
 	return fmt.Sprintf("output_%d", idx), mimeType, decoded, nil
 }
 
-func newKlingMediaClient(region kling.Region, bypass *bool) *http.Client {
+func newKlingMediaClient(region kling.Region, bypass *bool, extra []string) *http.Client {
 	direct := region.BypassProxy(bypass)
 	return mcpclient.NewSafeMediaHTTPClient(defaultMediaDownloadTimeout,
 		func(*url.URL) bool { return direct },
 		func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !region.ValidResultURL(req.URL.String()) {
+			if len(via) >= 5 || !region.ValidResultURLWithExtras(req.URL.String(), extra) {
 				return errors.New("kling: refused media redirect")
 			}
 			req.Header.Del("Referer")

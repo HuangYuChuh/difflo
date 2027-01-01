@@ -209,7 +209,7 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 MCP 使用 `submit_audio_job`，参数为 `model`、`prompt` 和可选的 `mode`、`route_mode`、`idempotency_key`，通过 `get_media_job` 查询。
 
-每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。从 `contentType=audio` 的作品读取 `audio_mp3` 或 `audio_wav`。下载内容必须通过 MP3 或 WAV 文件签名校验，最大 100 MiB。只接受已核验的区域作品域名。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。音频字段来自官方插件说明，成品域名和实际扣费尚缺有权限账号的实测。未接入参考音色、编辑或分轨压缩包。
+每次生成一条混音。模式可选 `fast`（默认）或 `pro`，须符合账号实时参数。从 `contentType=audio` 的作品读取 `audio_mp3` 或 `audio_wav`。下载内容必须通过 MP3 或 WAV 文件签名校验，最大 100 MiB。只接受 HTTPS 且匹配区域官方根域名后缀（中国站上传 `klingai.com`，参考/结果 `klingai.com`、`kechuangai.com`；海外站 `kling.ai`、`klingai.com`、`kechuangai.com`）或 `extra_media_domains` 的地址。无权访问的账号可用 `TestLiveKlingAudioPrepare` 验证提交前拦截。音频字段来自官方插件说明，成品域名和实际扣费尚缺有权限账号的实测。未接入参考音色、编辑或分轨压缩包。
 
 ## 中国站实测
 
@@ -243,3 +243,10 @@ go test -count=1 -tags klinglive -run '^TestLiveKling(AudioPrepare|DraftContract
 ```sh
 go test -count=1 -tags klinglive -run '^TestLiveKlingReconcile$' ./internal/e2e
 ```
+
+## 全球站生成、动态账号与短时缓存
+
+- **官方根域名后缀校验**：媒体地址（上传、参考、结果）按小写主机名做根域名后缀匹配（`host == r || strings.HasSuffix(host, "."+r)`），拒绝后缀伪造、IP 字面量、非 HTTPS、userinfo、自定义端口、fragment、空/根路径及 `/v1/media/assets/...`。可在 `providers.kling.extra_media_domains` 配置额外合法 DNS 域名后缀，adapter 与 `media_persister` 共享同一规则且不放宽 HTTPS 或禁重定向约束。
+- **海外站生成**：`global` 与 `cn` 均支持 `Prepare` / `Submit` / `Poll` / `Reconcile`；中国站默认直连，海外站默认跟随代理（尊重 `bypass_proxy`）。
+- **加密动态账号目录与热加载**：动态账号以 AES-256-GCM 加密写入 `data_dir/kling_accounts.enc`（`data_dir` 为空时退回内存），启动时与 `config.json` 合并而不改写 `config.json`。`Runtime.KlingConsole`（`KlingConsoleService`）支持免重启增删改、启停及绑定/配额刷新，保护存在在途 `ActiveSlots` 或未决提交的账号。
+- **短时能力缓存**：`who_am_i`（用户 ID 与模型目录）和 `tools/list` 按 `(account, binding, region, resource)`（`who_am_i` 另含排序后的工具筛选）在内存中缓存（默认 60 秒，可注入时钟），并在显式刷新/失效、OAuth 绑定/资源变更、令牌刷新、身份不一致或上游工具/模型拒绝时失效。

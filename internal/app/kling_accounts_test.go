@@ -28,16 +28,24 @@ func TestKlingRedirectStaysInRegion(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "https://p4-fdl.klingai.com/robots.txt", nil)
 	checkAccount(t, err)
 	req.Header.Set("Referer", "https://klingai.com/mcp/plugin")
-	cn := newKlingMediaClient(kling.RegionCN, nil)
-	global := newKlingMediaClient(kling.RegionGlobal, nil)
+	cn := newKlingMediaClient(kling.RegionCN, nil, nil)
+	global := newKlingMediaClient(kling.RegionGlobal, nil, nil)
 	checkAccount(t, cn.CheckRedirect(req, nil))
-	if req.Header.Get("Referer") != "" || global.CheckRedirect(req, nil) == nil {
-		t.Fatal("海外下载不能跳到中国站，站内跳转也不能发送来源地址")
+	if req.Header.Get("Referer") != "" {
+		t.Fatal("站内跳转不能发送来源地址")
 	}
-	req, err = http.NewRequest(http.MethodGet, "https://kling.ai/mcp/plugin", nil)
+	checkAccount(t, global.CheckRedirect(req, nil))
+	globalReq, err := http.NewRequest(http.MethodGet, "https://"+"cdn.kling.ai/out/video.mp4", nil)
 	checkAccount(t, err)
-	if cn.CheckRedirect(req, nil) == nil || global.CheckRedirect(req, nil) == nil {
-		t.Fatal("非作品地址不能用来下载媒体")
+	globalReq.Header.Set("Referer", "https://"+"kling.ai/mcp/plugin")
+	checkAccount(t, global.CheckRedirect(globalReq, nil))
+	if globalReq.Header.Get("Referer") != "" || cn.CheckRedirect(globalReq, nil) == nil {
+		t.Fatal("中国站下载不应接受海外域名，且跳转不得发送来源地址")
+	}
+	badReq, err := http.NewRequest(http.MethodGet, "https://"+"kling.ai.evil.example/out/video.mp4", nil)
+	checkAccount(t, err)
+	if cn.CheckRedirect(badReq, nil) == nil || global.CheckRedirect(badReq, nil) == nil {
+		t.Fatal("伪造域名不能用于下载媒体")
 	}
 }
 
@@ -91,12 +99,14 @@ func TestKlingRegionAndRemovedAccountsCannotSupplyRoutes(t *testing.T) {
 	defer next.Close(ctx)
 	rows, err := next.Ledger.Snapshot(ctx)
 	checkAccount(t, err)
-	if b := rows[0].Buckets[0]; b.Remaining != 0 || b.KnownExact || !rows[0].Capabilities.QueryOnly || rows[1].Enabled {
-		t.Fatal("切区继承了旧余额或已移除的账号仍启用")
+	if b := rows[0].Buckets[0]; b.Remaining != 0 || b.KnownExact || rows[0].Capabilities.QueryOnly || rows[1].Enabled {
+		t.Fatalf("切区后状态异常: bucket=%+v queryOnly=%v removedEnabled=%v", b, rows[0].Capabilities.QueryOnly, rows[1].Enabled)
 	}
 	for _, kind := range []domain.MediaKind{domain.MediaVideo, domain.MediaImage, domain.MediaAudio} {
-		if len(router.Plan(time.Now(), domain.JobSpec{Kind: kind}, rows, nil)) != 0 {
-			t.Fatal("海外站和已移除的账号不得参与生成")
+		for _, route := range router.Plan(time.Now(), domain.JobSpec{Kind: kind}, rows, nil) {
+			if route.AccountID == "two" {
+				t.Fatal("已移除的账号不得参与生成")
+			}
 		}
 	}
 }
@@ -126,7 +136,7 @@ func TestKlingDraftAndAudioRouting(t *testing.T) {
 		}
 	}
 	spec := domain.JobSpec{Kind: domain.MediaVideo, Model: kling.PreviewModel, Resolution: "480p"}
-	checkRoute(spec, "first", "second")
+	checkRoute(spec, "first", "overseas", "second")
 	for _, a := range accounts {
 		if a.Provider == "libtv" && router.MatchesTarget(spec, a) {
 			t.Fatal("其他渠道不能接手可灵草稿")
@@ -136,8 +146,8 @@ func TestKlingDraftAndAudioRouting(t *testing.T) {
 	spec.Draft = &domain.DraftSource{AccountID: "second"}
 	checkRoute(spec, "second")
 	spec.Draft.AccountID = "overseas"
-	checkRoute(spec)
-	checkRoute(domain.JobSpec{Kind: domain.MediaAudio, Model: "kling-audio-v1_0"}, "first", "second")
+	checkRoute(spec, "overseas")
+	checkRoute(domain.JobSpec{Kind: domain.MediaAudio, Model: "kling-audio-v1_0"}, "first", "overseas", "second")
 }
 
 func assertSingleKlingOwner(t *testing.T, cfg config.Config) {

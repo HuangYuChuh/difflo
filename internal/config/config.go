@@ -72,6 +72,7 @@ type ProviderConfig struct {
 	BypassProxy          *bool                 `json:"bypass_proxy,omitempty"`
 	Binary               string                `json:"binary,omitempty"`
 	Endpoint             string                `json:"endpoint,omitempty"`
+	ExtraMediaDomains    []string              `json:"extra_media_domains,omitempty"`
 	CookieRotateInterval string                `json:"cookie_rotate_interval,omitempty"`
 	Channel              domain.ChannelKind    `json:"channel,omitempty"`
 	Capabilities         *domain.CapabilitySet `json:"capabilities,omitempty"`
@@ -330,6 +331,15 @@ func (c *Config) normalize() {
 		c.Providers = make(map[string]ProviderConfig)
 	}
 	for name, prov := range c.Providers {
+		changed := false
+		if len(prov.ExtraMediaDomains) > 0 {
+			norm := make([]string, len(prov.ExtraMediaDomains))
+			for i, d := range prov.ExtraMediaDomains {
+				norm[i] = strings.ToLower(strings.TrimSpace(d))
+			}
+			prov.ExtraMediaDomains = norm
+			changed = true
+		}
 		if prov.Captcha != nil {
 			normalized := *prov.Captcha
 			if canonical, ok := NormalizeCaptchaProvider(normalized.Provider); ok {
@@ -342,6 +352,9 @@ func (c *Config) normalize() {
 			normalized.BaseURL = strings.TrimRight(strings.TrimSpace(normalized.BaseURL), "/")
 			normalized.TaskType = strings.TrimSpace(normalized.TaskType)
 			prov.Captcha = &normalized
+			changed = true
+		}
+		if changed {
 			c.Providers[name] = prov
 		}
 	}
@@ -374,6 +387,11 @@ func (c Config) validate() error {
 			}
 			if _, _, err := prov.ParseCookieRotateInterval(); err != nil {
 				return fmt.Errorf("provider %q: %w", name, err)
+			}
+			for _, d := range prov.ExtraMediaDomains {
+				if err := ValidateDomainSuffix(d); err != nil {
+					return fmt.Errorf("%w: provider %q has invalid extra_media_domains entry %q: %v", ErrInvalidConfig, name, d, err)
+				}
 			}
 			if prov.Captcha != nil {
 				if _, ok := NormalizeCaptchaProvider(prov.Captcha.Provider); !ok {
@@ -687,4 +705,40 @@ func decodeMasterKey(raw string) ([]byte, error) {
 		return []byte(raw), nil
 	}
 	return nil, ErrInvalidMasterKey
+}
+
+// ValidateDomainSuffix checks that raw is a valid ASCII DNS domain suffix (e.g. "cdn.example.com")
+// without wildcards, schemes, paths, ports, leading/trailing dots, or IP literals.
+func ValidateDomainSuffix(raw string) error {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	if d == "" {
+		return errors.New("must not be empty")
+	}
+	if strings.Contains(d, "*") || strings.Contains(d, "://") || strings.ContainsAny(d, "/:?#@ \t\r\n") {
+		return errors.New("must be a bare domain suffix without wildcard, scheme, path, or port")
+	}
+	if strings.HasPrefix(d, ".") || strings.HasSuffix(d, ".") || !strings.Contains(d, ".") {
+		return errors.New("must contain at least one dot and have no leading or trailing dot")
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return errors.New("must not be an IP address")
+	}
+	labels := strings.Split(d, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return errors.New("invalid domain label length")
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return errors.New("domain label must not start or end with a hyphen")
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			isLetter := ch >= 'a' && ch <= 'z'
+			isDigit := ch >= '0' && ch <= '9'
+			if !isLetter && !isDigit && ch != '-' {
+				return errors.New("must contain only ASCII letters, digits, hyphens, and dots")
+			}
+		}
+	}
+	return nil
 }

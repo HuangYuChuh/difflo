@@ -264,8 +264,12 @@ func TestLoginKeepsOriginalIdentity(t *testing.T) {
 func TestGenerationRequiresExplicitChinaScope(t *testing.T) {
 	t.Parallel()
 	store := newTestStore(t)
-	if _, err := NewGenerationClient(RegionGlobal, store, nil); err == nil {
-		t.Fatal("海外媒体域名尚未验证")
+	g, err := NewGenerationClient(RegionGlobal, store, nil)
+	if err != nil {
+		t.Fatal("海外区域已支持生成", err)
+	}
+	if hasScopes(ReadScopes, g.scopes) || !hasScopes(GenerationScopes, g.scopes) {
+		t.Fatal("海外生成权限范围不符")
 	}
 	c, err := NewGenerationClient(RegionCN, store, nil)
 	if err != nil {
