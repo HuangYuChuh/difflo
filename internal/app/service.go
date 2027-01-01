@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
@@ -20,8 +21,9 @@ import (
 const defaultEventBuffer = 64
 
 type EngineJobService struct {
-	engine    *engine.Engine
-	baseURLFn func() string
+	engine      *engine.Engine
+	baseURLFn   func() string
+	requestLogs *flowRequestLogStore
 }
 
 func NewEngineJobService(eng *engine.Engine) *EngineJobService {
@@ -44,7 +46,64 @@ func (s *EngineJobService) SubmitJob(ctx context.Context, spec domain.JobSpec) (
 	if err != nil {
 		return nil, mapEngineError(err)
 	}
+	if s.requestLogs != nil {
+		source := gateway.RequestSourceFromContext(ctx)
+		if spec.Draft != nil {
+			source = "finalize"
+		}
+		s.watchJobForRequestLog(job, source)
+	}
 	return s.record(job), nil
+}
+
+func (s *EngineJobService) watchJobForRequestLog(job engine.Job, source string) {
+	if s.requestLogs == nil || s.engine == nil {
+		return
+	}
+	if job.Phase == domain.PhaseSucceeded || job.Phase == domain.PhaseFailed || job.Phase == domain.PhaseCanceled {
+		s.recordJobLog(job.Provider, job.AccountID, job.Spec.Model, string(job.Spec.Kind), string(job.Phase), source, job.ErrorText, job.CreatedAt, job.UpdatedAt)
+		return
+	}
+	srcCh, unsub, err := s.engine.Subscribe(job.ID)
+	if err != nil {
+		return
+	}
+	go func() {
+		defer unsub()
+		for ev := range srcCh {
+			if ev.Phase != domain.PhaseSucceeded && ev.Phase != domain.PhaseFailed && ev.Phase != domain.PhaseCanceled {
+				continue
+			}
+			provider := ev.Provider
+			if provider == "" {
+				provider = job.Provider
+			}
+			s.recordJobLog(provider, job.AccountID, job.Spec.Model, string(job.Spec.Kind), string(ev.Phase), source, ev.ErrorText, job.CreatedAt, ev.Timestamp)
+			return
+		}
+	}()
+}
+
+func (s *EngineJobService) recordJobLog(provider, account, model, kind, status, source, errText string, startedAt, finishedAt time.Time) {
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	if prov != flow.ProviderName && prov != kling.ProviderName {
+		return
+	}
+	var durMS int64
+	if !startedAt.IsZero() && !finishedAt.IsZero() && finishedAt.After(startedAt) {
+		durMS = finishedAt.Sub(startedAt).Milliseconds()
+	}
+	_, _ = s.requestLogs.Record(context.Background(), flow.RequestLogEntry{
+		Provider:   prov,
+		Model:      model,
+		Account:    account,
+		Status:     status,
+		DurationMS: durMS,
+		Error:      errText,
+		Kind:       kind,
+		Source:     source,
+		CreatedAt:  finishedAt,
+	})
 }
 
 func (s *EngineJobService) GetJob(ctx context.Context, jobID string) (*gateway.JobRecord, error) {

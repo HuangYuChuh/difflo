@@ -54,6 +54,7 @@ Difflo is engineered for AI coding/design agents, creative studios, and internal
 - `POST /v1/media/jobs/{job_id}/cancel`: Cancels an in-flight job and releases its slot.
 - `POST /v1/images/generations`: OpenAI-compatible synchronous image generation endpoint (`response_format: "url"`, automatic `WIDTHxHEIGHT` to `aspect_ratio`/`resolution` mapping, plus optional `route_mode`, `allow_relax`, `reference_ids`, `idempotency_key`).
 - `POST /mcp`: Streamable HTTP MCP transport supporting JSON-RPC 2.0 requests and SSE `notifications/progress` streaming.
+- `/console` (plus `/console/api/flow/*`, `/console/api/kling/*`, and `/console/api/request-logs`): Multi-provider local web console protected by Bearer `api_token` for Flow and Kling account management, web-triggered Kling OAuth login (loopback + manual callback fallback with secret scrubbing and zero-restart hot-reload), unified Test Generation (image, video, Kling 4.5 Preview draft finalize, audio), and unified SQLite Request Logs (capped at 1000 entries).
 
 ## MCP Tools (`internal/mcp`)
 

@@ -167,6 +167,21 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		return nil, fmt.Errorf("init flow request logs: %w", err)
 	}
 	flowTestPage := newFlowTestPageService(flowConsole, flowLogStore)
+	var (
+		klingConsoleGW *klingConsoleGatewayAdapter
+		klingTestPage  *klingTestPageService
+	)
+	if klingConsole != nil {
+		klingConsoleGW = newKlingConsoleGatewayAdapter(klingConsole)
+		klingTestPage = newKlingTestPageService(
+			klingConsole,
+			flowLogStore,
+			assetStore,
+			opts.MediaHTTPClient,
+			cfg.Providers[kling.ProviderName].BypassProxy,
+			cfg.Providers[kling.ProviderName].ExtraMediaDomains,
+		)
+	}
 
 	rt, err := buildRuntime(ctx, Config{
 		InspectOnly:              opts.InspectOnly,
@@ -186,10 +201,19 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		FlowConsole:              flowConsole,
 		FlowTestPage:             flowTestPage,
 		FlowRequestLogs:          flowLogStore,
+		UnifiedRequestLogs:       flowLogStore,
+		KlingConsoleGateway:      klingConsoleGW,
+		KlingTestPage:            klingTestPage,
 		Adapters:                 adapters,
 	}, false)
 	if err != nil {
 		var closeErrs []error
+		if klingTestPage != nil {
+			closeErrs = append(closeErrs, klingTestPage.Close())
+		}
+		if klingConsoleGW != nil {
+			closeErrs = append(closeErrs, klingConsoleGW.Close())
+		}
 		closeErrs = append(closeErrs, flowTestPage.Close(), flowLogStore.Close())
 		if klingAdapter != nil {
 			closeErrs = append(closeErrs, klingAdapter.Close())
@@ -201,6 +225,12 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	}
 	rt.flowTestPageCloser = flowTestPage
 	rt.flowLogsCloser = flowLogStore
+	if klingTestPage != nil {
+		rt.klingTestPageCloser = klingTestPage
+	}
+	if klingConsoleGW != nil {
+		rt.klingOAuthCloser = klingConsoleGW
+	}
 	if klingAdapter != nil {
 		rt.klingCloser = klingAdapter
 	}

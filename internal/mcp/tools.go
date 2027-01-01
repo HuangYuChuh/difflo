@@ -413,7 +413,7 @@ func (s *Server) callGenerateImage(ctx context.Context, params CallToolParams, e
 		defer cancel()
 	}
 
-	submitted, err := s.jobs.SubmitJob(execCtx, spec)
+	submitted, err := s.jobs.SubmitJob(gateway.WithRequestSource(execCtx, "mcp"), spec)
 	if err != nil {
 		return formatServiceToolError("", err), nil
 	}
@@ -566,7 +566,7 @@ func (s *Server) submitAsync(ctx context.Context, spec domain.JobSpec) (CallTool
 	if s.jobs == nil {
 		return formatServiceToolError("", gateway.ErrServiceUnavailable), nil
 	}
-	rec, err := s.jobs.SubmitJob(ctx, spec)
+	rec, err := s.jobs.SubmitJob(gateway.WithRequestSource(ctx, "mcp"), spec)
 	if err != nil {
 		return formatServiceToolError("", err), nil
 	}

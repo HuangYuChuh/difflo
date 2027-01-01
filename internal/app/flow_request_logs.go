@@ -61,23 +61,30 @@ func (s *flowRequestLogStore) Record(ctx context.Context, entry flow.RequestLogE
 	return s.journal.RecordRequestLog(ctx, clean)
 }
 
-func (s *flowRequestLogStore) ListRequestLogs(ctx context.Context, filter gateway.FlowRequestLogFilter) ([]gateway.FlowRequestLogView, int, error) {
+func (s *flowRequestLogStore) listWithProvider(ctx context.Context, provider string, filter gateway.FlowRequestLogFilter) ([]gateway.FlowRequestLogView, int, error) {
 	if s == nil || s.journal == nil {
 		return []gateway.FlowRequestLogView{}, 0, nil
 	}
 	entries, total, err := s.journal.ListRequestLogs(ctx, flow.RequestLogFilter{
-		Account: filter.Account,
-		Model:   filter.Model,
-		Status:  filter.Status,
-		Limit:   filter.Limit,
+		Provider: provider,
+		Account:  filter.Account,
+		Model:    filter.Model,
+		Status:   filter.Status,
+		Limit:    filter.Limit,
 	})
 	if err != nil {
 		return nil, 0, err
 	}
 	out := make([]gateway.FlowRequestLogView, len(entries))
 	for i, e := range entries {
+		prov := strings.ToLower(strings.TrimSpace(e.Provider))
+		if prov == "" {
+			prov = "flow"
+		}
 		out[i] = gateway.FlowRequestLogView{
 			ID:             e.ID,
+			Provider:       prov,
+			Region:         e.Region,
 			Model:          e.Model,
 			Account:        e.Account,
 			Status:         e.Status,
@@ -92,4 +99,15 @@ func (s *flowRequestLogStore) ListRequestLogs(ctx context.Context, filter gatewa
 	return out, total, nil
 }
 
-var _ gateway.FlowRequestLogService = (*flowRequestLogStore)(nil)
+func (s *flowRequestLogStore) ListRequestLogs(ctx context.Context, filter gateway.FlowRequestLogFilter) ([]gateway.FlowRequestLogView, int, error) {
+	return s.listWithProvider(ctx, "flow", filter)
+}
+
+func (s *flowRequestLogStore) ListUnifiedRequestLogs(ctx context.Context, filter gateway.FlowRequestLogFilter) ([]gateway.FlowRequestLogView, int, error) {
+	return s.listWithProvider(ctx, filter.Provider, filter)
+}
+
+var (
+	_ gateway.FlowRequestLogService    = (*flowRequestLogStore)(nil)
+	_ gateway.UnifiedRequestLogService = (*flowRequestLogStore)(nil)
+)

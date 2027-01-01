@@ -6,6 +6,7 @@
 
   const els = {
     filterForm: document.getElementById("logsFilterForm"),
+    providerFilter: document.getElementById("logsProviderFilter"),
     accountFilter: document.getElementById("logsAccountFilter"),
     modelFilter: document.getElementById("logsModelFilter"),
     statusFilter: document.getElementById("logsStatusFilter"),
@@ -35,7 +36,7 @@
     els.tbody.replaceChildren();
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 7;
+    td.colSpan = 8;
     td.className = "empty-cell";
     td.textContent = text;
     tr.appendChild(td);
@@ -55,6 +56,10 @@
     }
   }
 
+  function providerPillVariant(provider) {
+    return String(provider || "").toLowerCase() === "kling" ? "pill-tier-pro" : "pill-active";
+  }
+
   function formatTimestamp(iso) {
     if (!iso) {
       return "";
@@ -68,7 +73,7 @@
 
   function renderLogsTable(logs) {
     if (!logs.length) {
-      renderEmptyRow("No Flow request logs match the current filter.");
+      renderEmptyRow("No request logs match the current filter.");
       return;
     }
     els.tbody.replaceChildren();
@@ -78,6 +83,16 @@
       const tdTime = document.createElement("td");
       tdTime.className = "mono";
       tdTime.textContent = formatTimestamp(entry.created_at);
+
+      const tdProvider = document.createElement("td");
+      const prov = (entry.provider || "flow").toLowerCase();
+      tdProvider.appendChild(api.makePill(prov, providerPillVariant(prov)));
+      if (entry.region) {
+        const reg = document.createElement("div");
+        reg.className = "cell-sub mono";
+        reg.textContent = entry.region.toUpperCase();
+        tdProvider.appendChild(reg);
+      }
 
       const tdModel = document.createElement("td");
       const modelMain = document.createElement("div");
@@ -117,7 +132,7 @@
       tdError.className = entry.error ? "cell-sub test-error-text mono" : "cell-sub";
       tdError.textContent = entry.error || "-";
 
-      tr.append(tdTime, tdModel, tdAccount, tdStatus, tdDuration, tdRetries, tdError);
+      tr.append(tdTime, tdProvider, tdModel, tdAccount, tdStatus, tdDuration, tdRetries, tdError);
       els.tbody.appendChild(tr);
     }
   }
@@ -125,9 +140,13 @@
   async function loadLogs() {
     showLogsNotice("");
     const params = new URLSearchParams();
+    const provider = els.providerFilter ? els.providerFilter.value.trim() : "all";
     const account = els.accountFilter.value.trim();
     const model = els.modelFilter.value.trim();
     const status = els.statusFilter.value.trim();
+    if (provider) {
+      params.set("provider", provider);
+    }
     if (account) {
       params.set("account", account);
     }
@@ -140,15 +159,15 @@
     params.set("limit", "200");
 
     try {
-      const payload = await api.apiJSON(`/console/api/flow/request-logs?${params.toString()}`);
+      const payload = await api.apiJSON(`/console/api/request-logs?${params.toString()}`);
       const logs = Array.isArray(payload.logs) ? payload.logs : [];
       const total = Number(payload.total ?? logs.length);
       const maxEntries = Number(payload.max_entries ?? 1000);
       els.summaryLabel.textContent = `Showing ${logs.length} of ${total} stored entries (rolling cap: ${maxEntries})`;
       renderLogsTable(logs);
     } catch (err) {
-      renderEmptyRow(err.message || "Failed to load Flow request logs.");
-      showLogsNotice(err.message || "Failed to load Flow request logs.", true);
+      renderEmptyRow(err.message || "Failed to load request logs.");
+      showLogsNotice(err.message || "Failed to load request logs.", true);
     }
   }
 
@@ -157,7 +176,11 @@
     loadLogs();
   });
   els.refreshBtn.addEventListener("click", loadLogs);
+  if (els.providerFilter) {
+    els.providerFilter.addEventListener("change", loadLogs);
+  }
   els.clearBtn.addEventListener("click", () => {
+    if (els.providerFilter) els.providerFilter.value = "all";
     els.accountFilter.value = "";
     els.modelFilter.value = "";
     els.statusFilter.value = "";

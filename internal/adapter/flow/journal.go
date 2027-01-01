@@ -135,6 +135,12 @@ func migrateFlowJournal(ctx context.Context, db *sql.DB) error {
 	if err := ensureFlowRequestLogCaptchaRetriesColumn(ctx, tx); err != nil {
 		return err
 	}
+	if err := ensureFlowRequestLogColumn(ctx, tx, "provider", "TEXT NOT NULL DEFAULT 'flow'"); err != nil {
+		return err
+	}
+	if err := ensureFlowRequestLogColumn(ctx, tx, "region", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, flowRequestLogsIndexSchema); err != nil {
 		return err
 	}
@@ -459,4 +465,41 @@ func (j *Journal) scanRecord(row *sql.Row, expectedAccount string) (JournalRecor
 
 func idemKeyHash(idemKey string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(strings.TrimSpace(idemKey)))
+}
+
+func ensureFlowRequestLogColumn(ctx context.Context, tx *sql.Tx, column, decl string) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(flow_request_logs)`)
+	if err != nil {
+		return err
+	}
+	hasColumn := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == column {
+			hasColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if hasColumn {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, fmt.Sprintf("ALTER TABLE flow_request_logs ADD COLUMN %s %s", column, decl))
+	return err
 }
