@@ -111,7 +111,7 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 			if code == "candidate_ineligible" {
 				ineligibleCount++
 			}
-			if code != "" {
+			if code != "" && (lastCode == "" || code != "no_eligible_account") {
 				lastCode = code
 			}
 			if attemptErr != nil {
@@ -212,6 +212,9 @@ func (e *Engine) tryPrepareCandidate(
 		}
 		entry.finishAttemptError(attemptIdx, "acquire_slot", sanitizeErrorText(acqErr.Error()), e.now())
 		_ = e.persistJob(entry)
+		if isAccountUnavailableSlotError(acqErr) {
+			return preparedCandidate{}, true, "no_eligible_account", acqErr, false
+		}
 		return preparedCandidate{}, false, "slot_acquire_failed", acqErr, false
 	}
 

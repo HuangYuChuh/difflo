@@ -58,14 +58,15 @@ func (l *SQLiteLedger) AcquireMediaSlot(
 			activeVideoSlots int
 			cooldownSec      sql.NullInt64
 			cooldownNsec     sql.NullInt64
+			requiresProbeInt int
 		)
 		err := conn.QueryRowContext(
 			ctx,
 			`SELECT enabled, active_slots, max_concurrency, image_concurrency, video_concurrency,
-			        active_image_slots, active_video_slots, cooldown_until_sec, cooldown_until_nsec
+			        active_image_slots, active_video_slots, cooldown_until_sec, cooldown_until_nsec, requires_probe
 			 FROM accounts WHERE id = ?`,
 			accountID,
-		).Scan(&enabledInt, &activeSlots, &maxConc, &imgConc, &vidConc, &activeImageSlots, &activeVideoSlots, &cooldownSec, &cooldownNsec)
+		).Scan(&enabledInt, &activeSlots, &maxConc, &imgConc, &vidConc, &activeImageSlots, &activeVideoSlots, &cooldownSec, &cooldownNsec, &requiresProbeInt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrAccountNotFound, accountID)
 		}
@@ -83,6 +84,9 @@ func (l *SQLiteLedger) AcquireMediaSlot(
 			if now.Before(cdTime) {
 				return fmt.Errorf("%w: account %q until %s", ErrAccountInCooldown, accountID, cdTime.Format(time.RFC3339Nano))
 			}
+		}
+		if requiresProbeInt != 0 && activeSlots > 0 {
+			return fmt.Errorf("%w: account %q active_slots=%d", ErrAccountProbeBusy, accountID, activeSlots)
 		}
 
 		if maxConc > 0 && activeSlots >= maxConc {

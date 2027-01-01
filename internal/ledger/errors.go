@@ -9,6 +9,8 @@ var (
 	ErrAccountDisabled = errors.New("ledger: account is disabled")
 	// ErrAccountInCooldown 表示目标账号仍处于生效冷却期内。
 	ErrAccountInCooldown = errors.New("ledger: account is in cooldown")
+	// ErrAccountProbeBusy 表示目标账号处于半开探针恢复阶段且已有探针槽位在途。
+	ErrAccountProbeBusy = errors.New("ledger: account probe already in flight")
 	// ErrBucketNotFound 表示目标账号不存在指定类型的积分桶。
 	ErrBucketNotFound = errors.New("ledger: credit bucket not found")
 	// ErrConcurrencyLimitReached 表示目标账号活跃并发槽位已达上限。

@@ -98,16 +98,6 @@ func TestResolveImageModel(t *testing.T) {
 			wantNativeRes: 0,
 		},
 		{
-			name:          "extreme_ratio_8_1",
-			spec:          domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "banner", AspectRatio: "8:1"},
-			wantModel:     "gemini-3.1-flash-image",
-			wantUpstream:  "BELUGA",
-			wantRatio:     "8:1",
-			wantRatioEnum: 14,
-			wantRes:       "1k",
-			wantNativeRes: 0,
-		},
-		{
 			name:          "explicit_4k_resolution",
 			spec:          domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "4k mountain", Resolution: "4K"},
 			wantModel:     "gemini-3.1-flash-image",
@@ -152,6 +142,14 @@ func TestResolveImageModel(t *testing.T) {
 		{name: "unsupported_model", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "veo-3", Prompt: "p"}},
 		{name: "unsupported_resolution_16k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "16k"}},
 		{name: "unsupported_aspect_ratio", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", AspectRatio: "7:5"}},
+		{name: "removed_ratio_1_8_1k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "1k", AspectRatio: "1:8"}},
+		{name: "removed_ratio_1_8_2k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "2k", AspectRatio: "1:8"}},
+		{name: "removed_ratio_1_8_4k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "4k", AspectRatio: "1:8"}},
+		{name: "removed_ratio_1_8_8k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "8k", AspectRatio: "1:8"}},
+		{name: "removed_ratio_8_1_1k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "1k", AspectRatio: "8:1"}},
+		{name: "removed_ratio_8_1_2k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "2k", AspectRatio: "8:1"}},
+		{name: "removed_ratio_8_1_4k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "4k", AspectRatio: "8:1"}},
+		{name: "removed_ratio_8_1_8k", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", Resolution: "8k", AspectRatio: "8:1"}},
 		{name: "references_rejected_in_issue22", spec: domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "p", ReferenceIDs: []string{"ast_123"}}},
 	}
 
@@ -169,8 +167,20 @@ func TestResolveImageModel(t *testing.T) {
 	if len(SupportedResolutions()) != 4 {
 		t.Fatalf("expected 4 supported resolutions (1k, 2k, 4k, 8k), got %v", SupportedResolutions())
 	}
-	if len(SupportedAspectRatios()) != 14 {
-		t.Fatalf("expected 14 supported aspect ratios, got %d", len(SupportedAspectRatios()))
+	ratios := SupportedAspectRatios()
+	if len(ratios) != 12 {
+		t.Fatalf("expected 12 supported aspect ratios, got %d: %v", len(ratios), ratios)
+	}
+	for _, r := range ratios {
+		if r == "1:8" || r == "8:1" {
+			t.Fatalf("unsupported extreme ratio %q must not be present in SupportedAspectRatios()", r)
+		}
+	}
+	wantRatios := []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "4:5", "5:4", "21:9", "1:4", "4:1"}
+	for _, want := range wantRatios {
+		if _, err := ResolveImageModel(domain.JobSpec{Kind: domain.MediaImage, Model: "gemini-3.1-flash-image", Prompt: "ok", AspectRatio: want}); err != nil {
+			t.Fatalf("expected supported ratio %q to resolve, got %v", want, err)
+		}
 	}
 }
 

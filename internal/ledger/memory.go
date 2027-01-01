@@ -340,6 +340,9 @@ func (l *MemoryLedger) AcquireMediaSlot(
 	if acc.Health.CooldownUntil != nil && now.Before(*acc.Health.CooldownUntil) {
 		return Reservation{}, fmt.Errorf("%w: account %q until %s", ErrAccountInCooldown, accountID, acc.Health.CooldownUntil.Format(time.RFC3339Nano))
 	}
+	if acc.Health.RequiresProbe && acc.ActiveSlots > 0 {
+		return Reservation{}, fmt.Errorf("%w: account %q active_slots=%d", ErrAccountProbeBusy, accountID, acc.ActiveSlots)
+	}
 
 	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
 		return Reservation{}, fmt.Errorf("%w: account %q (%d/%d)", ErrConcurrencyLimitReached, accountID, acc.ActiveSlots, acc.MaxConcurrency)

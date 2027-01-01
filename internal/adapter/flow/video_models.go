@@ -284,7 +284,7 @@ func SupportedVideoResolutions() []string {
 	return []string{VideoResolution360p, VideoResolution720p}
 }
 
-// CapabilitiesAspectRatios 返回供路由规划匹配的画幅比例全集（图片 14 种比例 + 视频 landscape/portrait 别名）。
+// CapabilitiesAspectRatios 返回供路由规划匹配的画幅比例全集（图片 12 种比例 + 视频 landscape/portrait 别名）。
 func CapabilitiesAspectRatios() []string {
 	base := SupportedAspectRatios()
 	extras := []string{
