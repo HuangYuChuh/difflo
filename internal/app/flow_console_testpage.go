@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"net/http"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -149,7 +149,7 @@ func (s *flowTestPageService) StartTestGeneration(ctx context.Context, input gat
 	if _, prepErr := dyn.Prepare(suppressedPrepCtx, targetID, spec); prepErr != nil {
 		secrets := s.collectTestSecrets(rec, provInfo)
 		cleanErr := scrubAppSecrets(prepErr.Error(), secrets...)
-		s.recordTestLog(ctx, input.Model, targetID, string(input.Kind), "failed", 0, cleanErr, secrets...)
+		s.recordTestLog(ctx, input.Model, targetID, string(input.Kind), "failed", 0, 0, cleanErr, secrets...)
 		return gateway.FlowTestJobView{}, fmt.Errorf("%w: %s", gateway.ErrInvalidRequest, cleanErr)
 	}
 
@@ -220,7 +220,7 @@ func (s *flowTestPageService) runTestJob(
 	defer cancel()
 
 	// Suppress duplicate adapter-level log so the test page records one end-to-end entry.
-	suppressedCtx := flow.WithSuppressRequestLog(flow.WithRequestLogSource(runCtx, "test_page"))
+	suppressedCtx := flow.WithCaptchaRetryCounter(flow.WithSuppressRequestLog(flow.WithRequestLogSource(runCtx, "test_page")))
 
 	fail := func(err error) {
 		durMS := max(0, time.Since(startedAt).Milliseconds())
@@ -235,7 +235,7 @@ func (s *flowTestPageService) runTestJob(
 			j.DurationMS = durMS
 			j.CompletedAt = &now
 		})
-		s.recordTestLog(context.Background(), spec.Model, accountID, string(spec.Kind), "failed", durMS, cleanErr, secrets...)
+		s.recordTestLog(context.Background(), spec.Model, accountID, string(spec.Kind), "failed", durMS, flow.CaptchaRetriesFromContext(suppressedCtx), cleanErr, secrets...)
 	}
 
 	prepared, err := dyn.Prepare(suppressedCtx, accountID, spec)
@@ -322,7 +322,7 @@ func (s *flowTestPageService) runTestJob(
 		j.DurationMS = durMS
 		j.CompletedAt = &now
 	})
-	s.recordTestLog(context.Background(), spec.Model, accountID, string(spec.Kind), "succeeded", durMS, "", secrets...)
+	s.recordTestLog(context.Background(), spec.Model, accountID, string(spec.Kind), "succeeded", durMS, flow.CaptchaRetriesFromContext(suppressedCtx), "", secrets...)
 }
 
 func (s *flowTestPageService) GetTestJob(_ context.Context, jobID string) (gateway.FlowTestJobView, error) {
@@ -358,19 +358,20 @@ func (s *flowTestPageService) updateTestJob(jobID string, fn func(*gateway.FlowT
 	j.UpdatedAt = time.Now().UTC()
 }
 
-func (s *flowTestPageService) recordTestLog(ctx context.Context, model, account, kind, status string, durationMS int64, errMsg string, extraSecrets ...string) {
+func (s *flowTestPageService) recordTestLog(ctx context.Context, model, account, kind, status string, durationMS int64, captchaRetries int, errMsg string, extraSecrets ...string) {
 	if s.logs == nil {
 		return
 	}
 	_, _ = s.logs.Record(ctx, flow.RequestLogEntry{
-		Model:      model,
-		Account:    account,
-		Status:     status,
-		DurationMS: durationMS,
-		Error:      errMsg,
-		Kind:       kind,
-		Source:     "test_page",
-		CreatedAt:  time.Now().UTC(),
+		Model:          model,
+		Account:        account,
+		Status:         status,
+		DurationMS:     durationMS,
+		Error:          errMsg,
+		Kind:           kind,
+		Source:         "test_page",
+		CaptchaRetries: max(0, captchaRetries),
+		CreatedAt:      time.Now().UTC(),
 	}, extraSecrets...)
 }
 

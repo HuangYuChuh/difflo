@@ -10,15 +10,16 @@ import (
 
 // FlowRequestLogView is the sanitized API view of a persisted Flow request log entry.
 type FlowRequestLogView struct {
-	ID         int64     `json:"id"`
-	Model      string    `json:"model"`
-	Account    string    `json:"account"`
-	Status     string    `json:"status"`
-	DurationMS int64     `json:"duration_ms"`
-	Error      string    `json:"error,omitempty"`
-	Kind       string    `json:"kind,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID             int64     `json:"id"`
+	Model          string    `json:"model"`
+	Account        string    `json:"account"`
+	Status         string    `json:"status"`
+	DurationMS     int64     `json:"duration_ms"`
+	Error          string    `json:"error,omitempty"`
+	Kind           string    `json:"kind,omitempty"`
+	Source         string    `json:"source,omitempty"`
+	CaptchaRetries int       `json:"captcha_retries"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 // FlowRequestLogFilter narrows listed Flow request log entries.
@@ -106,6 +107,9 @@ func sanitizeFlowRequestLogView(v FlowRequestLogView) FlowRequestLogView {
 	out.Error = SanitizeMessage(strings.TrimSpace(out.Error))
 	if out.DurationMS < 0 {
 		out.DurationMS = 0
+	}
+	if out.CaptchaRetries < 0 {
+		out.CaptchaRetries = 0
 	}
 	return out
 }

@@ -35,7 +35,7 @@
     els.tbody.replaceChildren();
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.className = "empty-cell";
     td.textContent = text;
     tr.appendChild(td);
@@ -102,11 +102,22 @@
       tdDuration.className = "mono";
       tdDuration.textContent = `${entry.duration_ms ?? 0} ms`;
 
+      const tdRetries = document.createElement("td");
+      tdRetries.className = "mono";
+      const retries = Number.isFinite(Number(entry.captcha_retries)) && Number(entry.captcha_retries) > 0
+        ? Math.floor(Number(entry.captcha_retries))
+        : 0;
+      if (retries > 0) {
+        tdRetries.appendChild(api.makePill(String(retries), "pill-cooldown"));
+      } else {
+        tdRetries.textContent = "0";
+      }
+
       const tdError = document.createElement("td");
       tdError.className = entry.error ? "cell-sub test-error-text mono" : "cell-sub";
       tdError.textContent = entry.error || "-";
 
-      tr.append(tdTime, tdModel, tdAccount, tdStatus, tdDuration, tdError);
+      tr.append(tdTime, tdModel, tdAccount, tdStatus, tdDuration, tdRetries, tdError);
       els.tbody.appendChild(tr);
     }
   }

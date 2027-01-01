@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS flow_request_logs (
 	error TEXT NOT NULL DEFAULT '',
 	kind TEXT NOT NULL DEFAULT '',
 	source TEXT NOT NULL DEFAULT '',
+	captcha_retries INTEGER NOT NULL DEFAULT 0,
 	created_ms INTEGER NOT NULL
 )`
 
@@ -77,15 +78,16 @@ ON flow_request_logs (id DESC)`
 
 // RequestLogEntry represents one persisted Flow generation request log record.
 type RequestLogEntry struct {
-	ID         int64     `json:"id"`
-	Model      string    `json:"model"`
-	Account    string    `json:"account"`
-	Status     string    `json:"status"`
-	DurationMS int64     `json:"duration_ms"`
-	Error      string    `json:"error,omitempty"`
-	Kind       string    `json:"kind,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID             int64     `json:"id"`
+	Model          string    `json:"model"`
+	Account        string    `json:"account"`
+	Status         string    `json:"status"`
+	DurationMS     int64     `json:"duration_ms"`
+	Error          string    `json:"error,omitempty"`
+	Kind           string    `json:"kind,omitempty"`
+	Source         string    `json:"source,omitempty"`
+	CaptchaRetries int       `json:"captcha_retries"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 // RequestLogFilter narrows listed Flow request logs.
@@ -117,15 +119,20 @@ func (j *Journal) RecordRequestLog(ctx context.Context, entry RequestLogEntry) (
 	if durationMS < 0 {
 		durationMS = 0
 	}
+	captchaRetries := entry.CaptchaRetries
+	if captchaRetries < 0 {
+		captchaRetries = 0
+	}
 	clean := RequestLogEntry{
-		Model:      strings.TrimSpace(entry.Model),
-		Account:    strings.TrimSpace(entry.Account),
-		Status:     strings.TrimSpace(entry.Status),
-		DurationMS: durationMS,
-		Error:      vault.Redact(strings.TrimSpace(entry.Error)),
-		Kind:       strings.TrimSpace(entry.Kind),
-		Source:     strings.TrimSpace(entry.Source),
-		CreatedAt:  created,
+		Model:          strings.TrimSpace(entry.Model),
+		Account:        strings.TrimSpace(entry.Account),
+		Status:         strings.TrimSpace(entry.Status),
+		DurationMS:     durationMS,
+		Error:          vault.Redact(strings.TrimSpace(entry.Error)),
+		Kind:           strings.TrimSpace(entry.Kind),
+		Source:         strings.TrimSpace(entry.Source),
+		CaptchaRetries: captchaRetries,
+		CreatedAt:      created,
 	}
 	if clean.Status == "" {
 		clean.Status = "failed"
@@ -141,8 +148,8 @@ func (j *Journal) RecordRequestLog(ctx context.Context, entry RequestLogEntry) (
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(writeCtx, `
-		INSERT INTO flow_request_logs (model, account, status, duration_ms, error, kind, source, created_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO flow_request_logs (model, account, status, duration_ms, error, kind, source, captcha_retries, created_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		clean.Model,
 		clean.Account,
 		clean.Status,
@@ -150,6 +157,7 @@ func (j *Journal) RecordRequestLog(ctx context.Context, entry RequestLogEntry) (
 		clean.Error,
 		clean.Kind,
 		clean.Source,
+		clean.CaptchaRetries,
 		clean.CreatedAt.UnixMilli(),
 	)
 	if err != nil {
@@ -222,7 +230,7 @@ func (j *Journal) ListRequestLogs(ctx context.Context, filter RequestLogFilter) 
 		return nil, 0, fmt.Errorf("flow: count request logs: %w", err)
 	}
 
-	selectQuery := `SELECT id, model, account, status, duration_ms, error, kind, source, created_ms FROM flow_request_logs` +
+	selectQuery := `SELECT id, model, account, status, duration_ms, error, kind, source, captcha_retries, created_ms FROM flow_request_logs` +
 		where + ` ORDER BY id DESC LIMIT ?`
 	queryArgs := append(append([]any(nil), args...), limit)
 	rows, err := j.db.QueryContext(ctx, selectQuery, queryArgs...)
@@ -246,9 +254,13 @@ func (j *Journal) ListRequestLogs(ctx context.Context, filter RequestLogFilter) 
 			&rec.Error,
 			&rec.Kind,
 			&rec.Source,
+			&rec.CaptchaRetries,
 			&createdMS,
 		); err != nil {
 			return nil, 0, fmt.Errorf("flow: scan request log: %w", err)
+		}
+		if rec.CaptchaRetries < 0 {
+			rec.CaptchaRetries = 0
 		}
 		rec.Error = vault.Redact(rec.Error)
 		rec.CreatedAt = time.UnixMilli(createdMS).UTC()
@@ -278,13 +290,14 @@ func (a *Adapter) recordRequestLog(
 		errMsg = redactSecrets(err.Error(), extraSecrets...)
 	}
 	_, _ = a.journal.RecordRequestLog(ctx, RequestLogEntry{
-		Model:      model,
-		Account:    accountID,
-		Status:     status,
-		DurationMS: max(0, time.Since(startedAt).Milliseconds()),
-		Error:      errMsg,
-		Kind:       kind,
-		Source:     requestLogSourceFromContext(ctx),
-		CreatedAt:  a.clock().UTC(),
+		Model:          model,
+		Account:        accountID,
+		Status:         status,
+		DurationMS:     max(0, time.Since(startedAt).Milliseconds()),
+		Error:          errMsg,
+		Kind:           kind,
+		Source:         requestLogSourceFromContext(ctx),
+		CaptchaRetries: CaptchaRetriesFromContext(ctx),
+		CreatedAt:      a.clock().UTC(),
 	})
 }
