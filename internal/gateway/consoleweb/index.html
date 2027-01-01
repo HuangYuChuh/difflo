@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Difflo Console · Flow Accounts</title>
+  <link rel="stylesheet" href="/console/assets/styles.css">
+  <script src="/console/assets/app.js" defer></script>
+  <script src="/console/assets/testpage.js" defer></script>
+  <script src="/console/assets/logs.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <div class="brand-title">Difflo Console</div>
+          <div class="brand-sub" id="serverMeta">Local Gateway · Flow Channel</div>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Console navigation">
+        <button type="button" class="nav-tab is-active" data-nav="accounts" aria-current="page">
+          Flow Accounts
+        </button>
+        <button type="button" class="nav-tab" data-nav="playground">
+          Test Generation
+        </button>
+        <button type="button" class="nav-tab" data-nav="logs">
+          Request Logs
+        </button>
+      </nav>
+
+      <form id="tokenForm" class="token-bar" autocomplete="off">
+        <label for="apiTokenInput" class="sr-only">API Bearer Token</label>
+        <input
+          id="apiTokenInput"
+          type="password"
+          placeholder="Bearer api_token (if enabled)"
+          autocomplete="off"
+          spellcheck="false"
+        >
+        <button type="submit" class="btn btn-ghost btn-sm">Apply Token</button>
+        <button type="button" id="clearTokenBtn" class="btn btn-ghost btn-sm">Clear</button>
+      </form>
+    </header>
+
+    <main class="content" id="section-accounts" data-section="accounts">
+      <section class="summary-grid" aria-label="Pool summary">
+        <article class="stat-card">
+          <span class="stat-label">Total Accounts</span>
+          <strong class="stat-value" id="statTotal">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Active</span>
+          <strong class="stat-value stat-ok" id="statActive">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Disabled</span>
+          <strong class="stat-value stat-muted" id="statDisabled">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Expired / Cooldown</span>
+          <strong class="stat-value stat-warn" id="statAttention">0</strong>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="toolbar">
+          <div>
+            <h1 class="panel-title">Flow Account Pool</h1>
+            <p class="panel-desc">Manage encrypted Flow sessions, per-account proxy routing, concurrency limits, and JSON backups.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="openImportBtn" class="btn btn-primary">+ Import Account</button>
+            <button type="button" id="openBatchBtn" class="btn btn-secondary">Batch Import JSON</button>
+            <div class="export-group">
+              <button type="button" id="exportBtn" class="btn btn-secondary">Export JSON</button>
+              <label class="inline-check" title="Include cookies and full proxy configuration for backup restoration">
+                <input type="checkbox" id="exportCredsCheck" checked>
+                <span>With credentials</span>
+              </label>
+            </div>
+            <button type="button" id="refreshBtn" class="btn btn-ghost">Refresh</button>
+          </div>
+        </div>
+
+        <div id="noticeBanner" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <div class="table-wrap">
+          <table class="accounts-table" id="accountsTable">
+            <thead>
+              <tr>
+                <th>Email / Alias</th>
+                <th>Tier</th>
+                <th>Credits</th>
+                <th>Status</th>
+                <th>Proxy</th>
+                <th>Concurrency</th>
+                <th class="col-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="accountsTbody">
+              <tr>
+                <td colspan="7" class="empty-cell">Loading Flow accounts...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <main class="content" id="section-playground" data-section="playground" hidden>
+      <section class="panel">
+        <div class="toolbar">
+          <div>
+            <h1 class="panel-title">Test Generation</h1>
+            <p class="panel-desc">Run pinned-account image or video generation. Results are saved to Difflo's asset store.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="testRefreshAccountsBtn" class="btn btn-ghost">Refresh Accounts</button>
+          </div>
+        </div>
+
+        <div id="testNotice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <form id="testGenForm" class="form-grid" autocomplete="off">
+          <div class="field">
+            <label for="testAccountSelect">Flow Account</label>
+            <select id="testAccountSelect" required></select>
+          </div>
+          <div class="field">
+            <label for="testKindSelect">Media Kind</label>
+            <select id="testKindSelect">
+              <option value="image">Image</option>
+              <option value="video">Video</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="testModelSelect">Model</label>
+            <select id="testModelSelect" required></select>
+          </div>
+          <div class="field">
+            <label for="testAspectSelect">Aspect Ratio</label>
+            <select id="testAspectSelect"></select>
+          </div>
+          <div class="field">
+            <label for="testResolutionSelect">Resolution</label>
+            <select id="testResolutionSelect"></select>
+          </div>
+          <div class="field" id="testDurationField" hidden>
+            <label for="testDurationSelect">Duration (sec)</label>
+            <select id="testDurationSelect"></select>
+          </div>
+          <div class="field field-full">
+            <label for="testPromptInput">Prompt</label>
+            <textarea id="testPromptInput" rows="3" placeholder="Describe the image or video to generate..." required></textarea>
+          </div>
+          <div class="field field-full">
+            <div>
+              <button type="submit" id="testSubmitBtn" class="btn btn-primary">Generate Test Output</button>
+            </div>
+          </div>
+        </form>
+
+        <section id="testStatusCard" class="test-status-card" hidden>
+          <div class="toolbar">
+            <div>
+              <span id="testStatusBadge" class="pill pill-disabled">queued</span>
+              <span id="testStatusMeta" class="cell-sub"></span>
+            </div>
+          </div>
+          <div id="testStatusMsg" class="cell-sub"></div>
+          <div class="progress-track">
+            <div id="testProgressBar" class="progress-bar" style="width: 0%"></div>
+          </div>
+          <div id="testPreviewArea" class="preview-grid"></div>
+        </section>
+
+        <section class="recent-jobs-section">
+          <h2 class="section-subtitle">Recent Test Jobs</h2>
+          <div id="testJobsList" class="recent-jobs-list"></div>
+        </section>
+      </section>
+    </main>
+
+    <main class="content" id="section-logs" data-section="logs" hidden>
+      <section class="panel">
+        <div class="toolbar">
+          <div>
+            <h1 class="panel-title">Flow Request Logs</h1>
+            <p class="panel-desc" id="logsSummaryLabel">Showing latest requests (rolling cap: 1000).</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="logsRefreshBtn" class="btn btn-ghost">Refresh</button>
+          </div>
+        </div>
+
+        <form id="logsFilterForm" class="filter-bar" autocomplete="off">
+          <input id="logsAccountFilter" type="text" placeholder="Filter by account ID or email" spellcheck="false">
+          <input id="logsModelFilter" type="text" placeholder="Filter by model" spellcheck="false">
+          <select id="logsStatusFilter">
+            <option value="">All statuses</option>
+            <option value="succeeded">succeeded</option>
+            <option value="failed">failed</option>
+            <option value="uncertain">uncertain</option>
+          </select>
+          <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+          <button type="button" id="logsClearFilterBtn" class="btn btn-ghost btn-sm">Clear</button>
+        </form>
+
+        <div id="logsNotice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <div class="table-wrap">
+          <table class="accounts-table" id="logsTable">
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Model</th>
+                <th>Account</th>
+                <th>Status</th>
+                <th>Duration</th>
+                <th>Retries</th>
+                <th>Error</th>
+              </tr>
+            </thead>
+            <tbody id="logsTbody">
+              <tr>
+                <td colspan="7" class="empty-cell">Select Request Logs to load entries.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="accountDialog" class="modal">
+    <form id="accountForm" method="dialog" class="modal-card" autocomplete="off">
+      <div class="modal-header">
+        <h2 id="accountDialogTitle">Import Flow Account</h2>
+        <button type="button" class="btn-close" data-close="accountDialog" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="accountFormError" class="notice notice-error" hidden></div>
+
+      <div class="form-grid">
+        <div class="field field-full" id="editingIdentityRow" hidden>
+          <label>Account</label>
+          <div id="editingIdentityText" class="readonly-pill"></div>
+        </div>
+
+        <div class="field field-full">
+          <label for="cookiesInput" id="cookiesLabel">Flow Cookies (JSON array or Cookie header)</label>
+          <textarea
+            id="cookiesInput"
+            rows="4"
+            placeholder='[{"name":"__Secure-OSID","value":"..."}] or __Secure-OSID=...; SID=...'
+            spellcheck="false"
+          ></textarea>
+          <small id="cookiesHint">Validated against Flow before encrypted storage; account email is extracted automatically.</small>
+        </div>
+
+        <div class="field">
+          <label for="aliasInput">Alias</label>
+          <input id="aliasInput" type="text" placeholder="Optional display alias">
+        </div>
+
+        <div class="field">
+          <label for="tierSelect">Flow Tier</label>
+          <select id="tierSelect">
+            <option value="unknown">unknown</option>
+            <option value="Free">Free</option>
+            <option value="Plus">Plus</option>
+            <option value="Ult">Ult</option>
+            <option value="Ultra">Ultra</option>
+          </select>
+        </div>
+
+        <div class="field field-full">
+          <label for="proxyInput">Proxy Address</label>
+          <input id="proxyInput" type="text" placeholder="Optional HTTP, HTTPS, or SOCKS5 proxy address" spellcheck="false">
+          <small id="proxyCurrentHint"></small>
+          <label class="inline-check" id="clearProxyRow" hidden>
+            <input type="checkbox" id="clearProxyCheck">
+            <span>Clear existing proxy configuration</span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label for="imageConcInput">Image Concurrency</label>
+          <input id="imageConcInput" type="number" min="0" max="64" step="1" value="2">
+        </div>
+
+        <div class="field">
+          <label for="videoConcInput">Video Concurrency</label>
+          <input id="videoConcInput" type="number" min="0" max="64" step="1" value="1">
+        </div>
+
+        <div class="field">
+          <label for="priorityInput">Priority</label>
+          <input id="priorityInput" type="number" min="-1000" max="10000" step="1" value="0">
+        </div>
+
+        <div class="field field-check">
+          <label class="inline-check">
+            <input type="checkbox" id="enabledCheck" checked>
+            <span>Account enabled for routing</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="accountDialog">Cancel</button>
+        <button type="submit" id="accountSubmitBtn" class="btn btn-primary">Validate &amp; Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="batchDialog" class="modal">
+    <form id="batchForm" method="dialog" class="modal-card" autocomplete="off">
+      <div class="modal-header">
+        <h2>Batch Import Flow Accounts (JSON)</h2>
+        <button type="button" class="btn-close" data-close="batchDialog" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="batchFormError" class="notice notice-error" hidden></div>
+
+      <div class="field field-full">
+        <label for="batchFileInput">Select JSON Backup File</label>
+        <input id="batchFileInput" type="file" accept=".json,application/json">
+      </div>
+
+      <div class="field field-full">
+        <label for="batchJsonInput">Or Paste JSON Payload</label>
+        <textarea
+          id="batchJsonInput"
+          rows="7"
+          placeholder='{"accounts":[{"alias":"Pool 1","image_concurrency":2,"video_concurrency":1,"cookies":"__Secure-OSID=...; SID=..."}]}'
+          spellcheck="false"
+        ></textarea>
+      </div>
+
+      <div id="batchResultBox" class="batch-results" hidden></div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="batchDialog">Close</button>
+        <button type="submit" id="batchSubmitBtn" class="btn btn-primary">Import Batch</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

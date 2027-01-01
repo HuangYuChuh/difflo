@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,6 +27,7 @@ type serveHooks struct {
 	listen          func(network, address string) (net.Listener, error)
 	onListening     func(addr string)
 	oauthHTTPClient *http.Client
+	flowHTTPClient  *http.Client
 }
 
 func main() {
@@ -66,9 +66,9 @@ func run(
 	case "mcp":
 		return runMCP(ctx, args[1:], stdin, stdout, stderr)
 	case "doctor":
-		return runDoctor(ctx, args[1:], stdout, stderr)
+		return runDoctorWithHooks(ctx, args[1:], stdout, stderr, hooks)
 	case "quota":
-		return runQuota(ctx, args[1:], stdout, stderr)
+		return runQuotaWithHooks(ctx, args[1:], stdout, stderr, hooks)
 	case "auth":
 		return runAuth(ctx, args[1:], stdin, stdout, stderr, hooks)
 	case "-h", "--help", "help":
@@ -96,6 +96,7 @@ func runServe(
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
 	reclaimInterval := fs.Duration("reclaim-interval", app.DefaultReclaimInterval, "Background expired slot lease reclaim interval (<=0 to disable)")
 	quotaSyncInterval := fs.Duration("quota-sync-interval", app.DefaultQuotaSyncInterval, "Background live account quota sync interval (<=0 to disable)")
+	flowRotateInterval := fs.Duration("flow-cookie-rotate-interval", app.DefaultFlowCookieRotateInterval, "Background Flow session cookie rotation interval (<=0 to disable)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -107,7 +108,14 @@ func runServe(
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath, false)
+	flowRotateExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "flow-cookie-rotate-interval" {
+			flowRotateExplicit = true
+		}
+	})
+
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath, false, hooks.flowHTTPClient)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -148,6 +156,9 @@ func runServe(
 	bgCfg := rt.DefaultBackgroundConfig()
 	bgCfg.ReclaimInterval = *reclaimInterval
 	bgCfg.QuotaSyncInterval = *quotaSyncInterval
+	if flowRotateExplicit {
+		bgCfg.FlowCookieRotateInterval = *flowRotateInterval
+	}
 	rt.StartBackground(ctx, bgCfg)
 
 	actualAddr := ln.Addr().String()
@@ -211,7 +222,7 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 		return 2
 	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, false)
+	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, false, nil)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "difflo mcp init error: %s\n", gateway.SanitizeMessage(err.Error()))
 		return 1
@@ -235,40 +246,51 @@ func runMCP(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 }
 
 func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
+	return runDoctorWithHooks(ctx, args, stdout, stderr, serveHooks{})
+}
+
+func runDoctorWithHooks(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer, hooks serveHooks) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
 	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	fmtFlags := bindInspectFormatFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printDoctorUsage(stdout)
 			return 0
 		}
+		_, _ = fmt.Fprintf(stderr, "difflo doctor flag error: %s\n", sanitizeFlagError(err))
 		return 2
 	}
 	if fs.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "unexpected arguments for doctor: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
 		return 2
 	}
+	mode, ok := fmtFlags.resolve(fs, "doctor", stderr)
+	if !ok {
+		return 2
+	}
 
 	trimmedDB := strings.TrimSpace(*dbPath)
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, trimmedDB, true)
+	rt, secrets, err := buildRuntimeWithSecrets(ctx, *cfgPath, "", *dataDir, trimmedDB, true, hooks.flowHTTPClient)
 	if err != nil {
 		backend := app.LedgerBackendMemory
 		if trimmedDB != "" {
 			backend = app.LedgerBackendSQLite
 		}
-		cleanErr := gateway.SanitizeMessage(err.Error())
+		cleanErr := scrubSecrets(err.Error(), secrets...)
 		report := app.DoctorReport{
 			Status:        "error",
 			Ready:         false,
 			Version:       version,
 			LedgerBackend: backend,
-			DBPath:        gateway.SanitizeMessage(trimmedDB),
+			DBPath:        scrubSecrets(trimmedDB, secrets...),
 			Adapters:      []string{},
 			Error:         cleanErr,
 		}
-		writeDoctorJSON(stdout, stderr, report)
+		_ = writeDoctorOutput(stdout, stderr, mode, report, secrets...)
 		_, _ = fmt.Fprintf(stderr, "difflo doctor error: %s\n", cleanErr)
 		return 1
 	}
@@ -282,53 +304,56 @@ func runDoctor(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 	if closeErr != nil && report.Error == "" {
 		report.Ready = false
 		report.Status = "degraded"
-		report.Error = gateway.SanitizeMessage(closeErr.Error())
+		report.Error = scrubSecrets(closeErr.Error(), secrets...)
 	}
 
-	writeDoctorJSON(stdout, stderr, report)
+	encodedOK := writeDoctorOutput(stdout, stderr, mode, report, secrets...)
 	if docErr != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo doctor check failed: %s\n", gateway.SanitizeMessage(docErr.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo doctor check failed: %s\n", scrubSecrets(docErr.Error(), secrets...))
 		return 1
 	}
 	if closeErr != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo doctor close error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo doctor close error: %s\n", scrubSecrets(closeErr.Error(), secrets...))
 		return 1
 	}
-	if !report.Ready {
+	if !encodedOK || !report.Ready {
 		return 1
 	}
 	return 0
 }
 
-func writeDoctorJSON(stdout io.Writer, stderr io.Writer, report app.DoctorReport) {
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(report); err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo doctor encode error: %s\n", gateway.SanitizeMessage(err.Error()))
-	}
+func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
+	return runQuotaWithHooks(ctx, args, stdout, stderr, serveHooks{})
 }
 
-func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
+func runQuotaWithHooks(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer, hooks serveHooks) int {
 	fs := flag.NewFlagSet("quota", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
 	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
 	syncLive := fs.Bool("sync", true, "Sync live quota from supported providers before reporting")
+	fmtFlags := bindInspectFormatFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printQuotaUsage(stdout)
 			return 0
 		}
+		_, _ = fmt.Fprintf(stderr, "difflo quota flag error: %s\n", sanitizeFlagError(err))
 		return 2
 	}
 	if fs.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "unexpected arguments for quota: %s\n", gateway.SanitizeMessage(strings.Join(fs.Args(), " ")))
 		return 2
 	}
+	mode, ok := fmtFlags.resolve(fs, "quota", stderr)
+	if !ok {
+		return 2
+	}
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, "", *dataDir, *dbPath, true)
+	rt, secrets, err := buildRuntimeWithSecrets(ctx, *cfgPath, "", *dataDir, *dbPath, true, hooks.flowHTTPClient)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo quota init error: %s\n", gateway.SanitizeMessage(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo quota init error: %s\n", scrubSecrets(err.Error(), secrets...))
 		return 1
 	}
 
@@ -339,54 +364,84 @@ func runQuota(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 	cancel()
 
 	if qErr != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo quota error: %s\n", gateway.SanitizeMessage(qErr.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo quota error: %s\n", scrubSecrets(qErr.Error(), secrets...))
 		return 1
 	}
-	enc := json.NewEncoder(stdout)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(report); err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo quota encode error: %s\n", gateway.SanitizeMessage(err.Error()))
+	if !writeQuotaOutput(stdout, stderr, mode, report, secrets...) {
 		return 1
 	}
 	if closeErr != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo quota close error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo quota close error: %s\n", scrubSecrets(closeErr.Error(), secrets...))
+		return 1
+	}
+	var syncFailures []string
+	for _, sr := range report.SyncResults {
+		if sr.Status == "error" {
+			if sr.AccountID != "" && sr.Error != "" {
+				syncFailures = append(syncFailures, fmt.Sprintf("%s: %s", sr.AccountID, sr.Error))
+			} else if sr.Error != "" {
+				syncFailures = append(syncFailures, sr.Error)
+			} else {
+				syncFailures = append(syncFailures, sr.AccountID)
+			}
+		}
+	}
+	if len(syncFailures) > 0 {
+		_, _ = fmt.Fprintf(stderr, "difflo quota sync error: %s\n", scrubSecrets(strings.Join(syncFailures, "; "), secrets...))
 		return 1
 	}
 	return 0
 }
 
-func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool) (*app.Runtime, error) {
+func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool, flowHTTPClient *http.Client) (*app.Runtime, error) {
+	rt, _, err := buildRuntimeWithSecrets(ctx, cfgPath, addr, dataDir, dbPath, inspectOnly, flowHTTPClient)
+	return rt, err
+}
+
+func buildRuntimeWithSecrets(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool, flowHTTPClient *http.Client) (*app.Runtime, []string, error) {
 	resolvedCfg, autoDiscovered := discoverConfigPath(cfgPath, dataDir)
 	trimmedDataDir := strings.TrimSpace(dataDir)
 	if resolvedCfg == "" && trimmedDataDir == "" {
-		return app.Build(app.Config{
+		apiToken := config.ResolveAPIToken(config.Config{})
+		var secrets []string
+		if apiToken != "" {
+			secrets = append(secrets, apiToken)
+		}
+		rt, err := app.Build(app.Config{
 			InspectOnly: inspectOnly,
 			Addr:        addr,
-			APIToken:    config.ResolveAPIToken(config.Config{}),
+			APIToken:    apiToken,
 			Version:     version,
 			DBPath:      dbPath,
 		})
+		return rt, secrets, err
 	}
 
 	var cfg config.Config
 	if resolvedCfg != "" {
 		loaded, err := config.Load(resolvedCfg)
 		if err != nil {
-			return nil, err
+			return nil, collectConfigSecrets(config.Config{}), err
 		}
 		cfg = loaded
 	}
+	secrets := collectConfigSecrets(cfg)
 	effectiveDataDir := trimmedDataDir
 	if effectiveDataDir == "" && autoDiscovered && strings.TrimSpace(cfg.DataDir) == "" {
 		effectiveDataDir = filepath.Dir(resolvedCfg)
 	}
-	return app.BuildFromConfig(ctx, cfg, app.BuildOptions{
-		InspectOnly: inspectOnly,
-		Addr:        addr,
-		Version:     version,
-		DataDir:     effectiveDataDir,
-		DBPath:      dbPath,
+	rt, err := app.BuildFromConfig(ctx, cfg, app.BuildOptions{
+		InspectOnly:    inspectOnly,
+		Addr:           addr,
+		Version:        version,
+		DataDir:        effectiveDataDir,
+		DBPath:         dbPath,
+		FlowHTTPClient: flowHTTPClient,
 	})
+	if err != nil {
+		return nil, secrets, err
+	}
+	return rt, collectRuntimeSecrets(rt, cfg, secrets), nil
 }
 
 func printUsage(w io.Writer) {
@@ -394,10 +449,10 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Usage:")
 	_, _ = fmt.Fprintln(w, "  difflo init [--data-dir dir] [--force]                                      Initialize difflo.json and master.key")
-	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m]\n", app.DefaultAddr)
+	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m] [--flow-cookie-rotate-interval 30m]\n", app.DefaultAddr)
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
-	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path]                  Inspect runtime readiness")
-	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true]     Show account quota snapshot")
-	_, _ = fmt.Fprintln(w, "  difflo auth <set-key|list|delete|libtv-login|kling-login> [flags]           Manage encrypted credentials & OAuth")
+	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path] [--json|--text]  Inspect runtime readiness")
+	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true] [--json|--text]  Show account quota snapshot")
+	_, _ = fmt.Fprintln(w, "  difflo auth <set-key|list|delete|libtv-login|kling-login|flow-login> [flags]  Manage encrypted credentials & sessions")
 	_, _ = fmt.Fprintln(w, "  difflo version                                                              Print Difflo version")
 }

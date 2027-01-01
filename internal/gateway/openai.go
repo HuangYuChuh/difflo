@@ -119,11 +119,13 @@ func (s *Server) handleOpenAIImagesGenerations(w http.ResponseWriter, r *http.Re
 	if u := strings.TrimSpace(req.User); u != "" {
 		extra["user"] = u
 	}
-	if count > 1 {
-		extra["n"] = strconv.Itoa(count)
-	}
 	if len(extra) == 0 {
 		extra = nil
+	}
+
+	var explicitN int
+	if req.N != nil {
+		explicitN = count
 	}
 
 	spec := domain.JobSpec{
@@ -131,6 +133,7 @@ func (s *Server) handleOpenAIImagesGenerations(w http.ResponseWriter, r *http.Re
 		Kind:           domain.MediaImage,
 		Model:          model,
 		Prompt:         req.Prompt,
+		N:              explicitN,
 		AspectRatio:    aspectRatio,
 		Resolution:     resolution,
 		ReferenceIDs:   req.ReferenceIDs,
@@ -233,6 +236,10 @@ func (s *Server) handleOpenAIImagesGenerations(w http.ResponseWriter, r *http.Re
 			}
 		} else if finalRec.Message != "" {
 			msg = finalRec.Message
+		}
+		if code == "invalid_parameter" {
+			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", code, msg, finalRec.JobID)
+			return
 		}
 		writeOpenAIError(w, http.StatusBadGateway, "upstream_error", code, msg, finalRec.JobID)
 	}

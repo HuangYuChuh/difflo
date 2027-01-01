@@ -7,7 +7,7 @@
 - **Dual consumers**: Serves both **MuseFlow** (`backend/core-api/app/integration/routing/`) as a unified media gateway and external Coding/Design Agents via REST + Dual-Mode MCP.
 
 ## 2. Authoritative References (Do Not Duplicate)
-- Repository (GitHub, private): `https://github.com/HuangYuChuh/difflo` (commit `0883d87` on `main`)
+- Repository (GitHub, private): `https://github.com/HuangYuChuh/difflo` (baseline commit `6d80f68` on `main`, with Flow Issues #21–#30 merged)
 - Local Windows workspace: `C:\AI_Project\Difflo`
 - Mac mini workspace (already authorized in `Gemini.app`): `/Users/kelin/Documents/AI_Project/Difflo`
 - Architecture spec: `docs/architecture.md`
@@ -48,3 +48,25 @@
    - `internal/ledger`: SQLite-backed shadow credit ledger + concurrency slot locks + cooldown circuit breaker.
    - `internal/vault`: AES-256-GCM encrypted credential store.
    - Bind first official provider adapter + Dual-Mode MCP (`generate_image`, `submit_video_job`, `get_media_job`).
+
+## 6. Built-in Google Flow Channel (`provider: flow`, `channel: web_session`)
+- **Account Pool & Routing**: Multi-account cookie pool with startup and 5-minute quota sync (`nzlxg`), tier routing (`Free` / `Plus` / `Ult` / `Ultra`), and background cookie rotation with expiration hints.
+- **Captcha & Proxy**: Global captcha config supports `yescaptcha`, `capsolver`, `captcha.run`, and `2captcha`; captcha HTTP requests follow each account's proxy.
+- **Generation**: Image generation (`n` / `extra.image_count` 1–4, up to 14 reference images) and video generation (`omni-1.2-flash`, `omni-1.2-flash-extend`, `veo-3.1-lite` covering text, start frame, first/last frame, multi-reference, and extend).
+- **Local Web Console (`/console`)**: Reuses existing gateway auth; includes Flow account management, batch import/export, a test generation page, and the latest 1000 sanitized request logs.
+- **Reliability**: SQLite `flow_submit_journal` prevents double deduction across timeouts and restarts.
+- **CLI Commands**: `difflo auth flow-login`, `difflo quota`, and `difflo doctor`.
+- **Contract Fixtures**: `docs/fixtures/flow/` (validated offline by `internal/adapter/flow/fixtures_contract_test.go`).
+
+### Live Flow Verification (`DIFFLO_LIVE_FLOW=1`)
+Default `go test -race -count=1 ./...` skips live Flow tests. To run real account image and video verification:
+- Required: `DIFFLO_LIVE_FLOW=1`, `DIFFLO_FLOW_CAPTCHA_KEY`, and either `DIFFLO_FLOW_COOKIES` or `DIFFLO_FLOW_COOKIE_FILE`.
+- Optional: `DIFFLO_FLOW_CAPTCHA_PROVIDER` (`yescaptcha`/`capsolver`/`captcha.run`/`2captcha`), `DIFFLO_FLOW_CAPTCHA_BASE_URL`, `DIFFLO_FLOW_CAPTCHA_TASK_TYPE`, `DIFFLO_FLOW_PROXY`, `DIFFLO_FLOW_ENDPOINT`, `DIFFLO_FLOW_IMAGE_MODEL`, `DIFFLO_FLOW_VIDEO_MODEL`, `DIFFLO_FLOW_VIDEO_DURATION_SEC`, `DIFFLO_FLOW_OUTPUT_DIR`.
+
+```sh
+DIFFLO_LIVE_FLOW=1 \
+DIFFLO_FLOW_COOKIE_FILE=/path/to/cookies.json \
+DIFFLO_FLOW_CAPTCHA_PROVIDER=yescaptcha \
+DIFFLO_FLOW_CAPTCHA_KEY=YOUR_CAPTCHA_KEY \
+go test -v -count=1 -timeout 15m -run '^TestLiveFlowSmoke$' ./internal/e2e
+```

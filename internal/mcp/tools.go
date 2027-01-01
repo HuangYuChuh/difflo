@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"strings"
 	"time"
 
@@ -30,6 +31,11 @@ func coreToolDefinitions() []ToolDefinition {
 		"description": "Smart routing strategy across pooled accounts.",
 		"enum":        []string{"smart_burn", "smart_value", "smart_fast", "order"},
 	}
+	extraSchema := map[string]any{
+		"type":                 "object",
+		"description":          "Optional provider-specific parameters such as image_count or video_mode.",
+		"additionalProperties": map[string]any{"type": "string"},
+	}
 
 	return []ToolDefinition{
 		{
@@ -45,6 +51,11 @@ func coreToolDefinitions() []ToolDefinition {
 					"model": map[string]any{
 						"type":        "string",
 						"description": "Target image model identifier (defaults to 'auto').",
+					},
+					"n": map[string]any{
+						"type":        "integer",
+						"minimum":     1,
+						"description": "Optional number of images to generate in one job (defaults to 1).",
 					},
 					"aspect_ratio": map[string]any{
 						"type":        "string",
@@ -68,6 +79,7 @@ func coreToolDefinitions() []ToolDefinition {
 						"type":        "string",
 						"description": "Optional client idempotency key.",
 					},
+					"extra": extraSchema,
 				},
 				"required":             []string{"prompt"},
 				"additionalProperties": false,
@@ -114,6 +126,7 @@ func coreToolDefinitions() []ToolDefinition {
 						"type":        "string",
 						"description": "Optional client idempotency key.",
 					},
+					"extra": extraSchema,
 				},
 				"required":             []string{"prompt", "model"},
 				"additionalProperties": false,
@@ -140,26 +153,29 @@ func coreToolDefinitions() []ToolDefinition {
 }
 
 type generateImageArgs struct {
-	Prompt         string           `json:"prompt"`
-	Model          string           `json:"model,omitempty"`
-	AspectRatio    string           `json:"aspect_ratio,omitempty"`
-	Resolution     string           `json:"resolution,omitempty"`
-	ReferenceIDs   []string         `json:"reference_ids,omitempty"`
-	RouteMode      domain.RouteMode `json:"route_mode,omitempty"`
-	AllowRelax     bool             `json:"allow_relax,omitempty"`
-	IdempotencyKey string           `json:"idempotency_key,omitempty"`
+	Prompt         string            `json:"prompt"`
+	Model          string            `json:"model,omitempty"`
+	N              *int              `json:"n,omitempty"`
+	AspectRatio    string            `json:"aspect_ratio,omitempty"`
+	Resolution     string            `json:"resolution,omitempty"`
+	ReferenceIDs   []string          `json:"reference_ids,omitempty"`
+	RouteMode      domain.RouteMode  `json:"route_mode,omitempty"`
+	AllowRelax     bool              `json:"allow_relax,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	Extra          map[string]string `json:"extra,omitempty"`
 }
 
 type submitVideoArgs struct {
-	Prompt         string           `json:"prompt"`
-	Model          string           `json:"model"`
-	AspectRatio    string           `json:"aspect_ratio,omitempty"`
-	Resolution     string           `json:"resolution,omitempty"`
-	DurationSec    int              `json:"duration_sec,omitempty"`
-	ReferenceIDs   []string         `json:"reference_ids,omitempty"`
-	RouteMode      domain.RouteMode `json:"route_mode,omitempty"`
-	AllowRelax     bool             `json:"allow_relax,omitempty"`
-	IdempotencyKey string           `json:"idempotency_key,omitempty"`
+	Prompt         string            `json:"prompt"`
+	Model          string            `json:"model"`
+	AspectRatio    string            `json:"aspect_ratio,omitempty"`
+	Resolution     string            `json:"resolution,omitempty"`
+	DurationSec    int               `json:"duration_sec,omitempty"`
+	ReferenceIDs   []string          `json:"reference_ids,omitempty"`
+	RouteMode      domain.RouteMode  `json:"route_mode,omitempty"`
+	AllowRelax     bool              `json:"allow_relax,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
+	Extra          map[string]string `json:"extra,omitempty"`
 }
 
 type getMediaJobArgs struct {
@@ -339,6 +355,16 @@ func (s *Server) callGenerateImage(ctx context.Context, params CallToolParams, e
 			Message: "prompt is required",
 		}
 	}
+	var count int
+	if args.N != nil {
+		if *args.N < 1 {
+			return CallToolResult{}, &RPCError{
+				Code:    CodeInvalidParams,
+				Message: "n must be at least 1",
+			}
+		}
+		count = *args.N
+	}
 
 	routeMode := args.RouteMode
 	if routeMode == "" {
@@ -371,11 +397,13 @@ func (s *Server) callGenerateImage(ctx context.Context, params CallToolParams, e
 		Kind:           domain.MediaImage,
 		Model:          model,
 		Prompt:         args.Prompt,
+		N:              count,
 		AspectRatio:    strings.TrimSpace(args.AspectRatio),
 		Resolution:     strings.TrimSpace(args.Resolution),
 		ReferenceIDs:   args.ReferenceIDs,
 		RouteMode:      routeMode,
 		AllowRelax:     args.AllowRelax,
+		Extra:          maps.Clone(args.Extra),
 	}
 
 	execCtx := ctx
@@ -529,6 +557,7 @@ func (s *Server) callSubmitVideoJob(ctx context.Context, params CallToolParams) 
 		ReferenceIDs:   args.ReferenceIDs,
 		RouteMode:      routeMode,
 		AllowRelax:     args.AllowRelax,
+		Extra:          maps.Clone(args.Extra),
 	}
 	return s.submitAsync(ctx, spec)
 }

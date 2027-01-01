@@ -148,6 +148,14 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "duration_sec cannot be negative")
 		return domain.JobSpec{}, false
 	}
+	var count int
+	if req.N != nil {
+		if *req.N < 1 {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request", "n must be at least 1")
+			return domain.JobSpec{}, false
+		}
+		count = *req.N
+	}
 
 	routeMode := req.RouteMode
 	if routeMode == "" {
@@ -167,6 +175,7 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		Kind:           req.Kind,
 		Model:          model,
 		Prompt:         req.Prompt,
+		N:              count,
 		AspectRatio:    strings.TrimSpace(req.AspectRatio),
 		Resolution:     strings.TrimSpace(req.Resolution),
 		DurationSec:    req.DurationSec,
@@ -203,9 +212,18 @@ func (s *Server) handleQuoteMedia(w http.ResponseWriter, r *http.Request) {
 	decisions := router.Plan(now, spec, accounts, nil)
 	if len(decisions) == 0 {
 		rejections := diagnoseQuoteRejections(now, spec, accounts)
+		msg := fmt.Sprintf("no eligible account for %s model %q under route_mode %q", spec.Kind, spec.Model, spec.RouteMode)
+		if reqTier, tierReason := domain.RequiredFlowTier(spec); reqTier != domain.FlowTierUnknown {
+			for _, rej := range rejections {
+				if rej.Reason == "insufficient_tier" {
+					msg = fmt.Sprintf("%s (requires Flow tier %s: %s)", msg, reqTier, tierReason)
+					break
+				}
+			}
+		}
 		writeJSON(w, http.StatusUnprocessableEntity, QuoteUnprocessableResponse{
 			Error:      "no_eligible_account",
-			Message:    SanitizeMessage(fmt.Sprintf("no eligible account for %s model %q under route_mode %q", spec.Kind, spec.Model, spec.RouteMode)),
+			Message:    SanitizeMessage(msg),
 			Kind:       spec.Kind,
 			Model:      spec.Model,
 			RouteMode:  spec.RouteMode,
@@ -257,6 +275,9 @@ func diagnoseQuoteRejections(now time.Time, spec domain.JobSpec, accounts []doma
 
 func explainAccountExclusion(now time.Time, spec domain.JobSpec, acc domain.AccountState) (string, string) {
 	if !acc.Enabled {
+		if strings.TrimSpace(acc.DisabledReason) != "" {
+			return "account_disabled", fmt.Sprintf("account is disabled: %s", acc.DisabledReason)
+		}
 		return "account_disabled", "account is disabled"
 	}
 	if acc.Capabilities.QueryOnly || !router.MatchesTarget(spec, acc) {
@@ -265,11 +286,22 @@ func explainAccountExclusion(now time.Time, spec domain.JobSpec, acc domain.Acco
 	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
 		return "concurrency_exhausted", fmt.Sprintf("active_slots %d reached max_concurrency %d", acc.ActiveSlots, acc.MaxConcurrency)
 	}
+	if spec.Kind == domain.MediaImage && acc.ImageConcurrency > 0 && acc.ActiveImageSlots >= acc.ImageConcurrency {
+		return "concurrency_exhausted", fmt.Sprintf("active_image_slots %d reached image_concurrency %d", acc.ActiveImageSlots, acc.ImageConcurrency)
+	}
+	if spec.Kind == domain.MediaVideo && acc.VideoConcurrency > 0 && acc.ActiveVideoSlots >= acc.VideoConcurrency {
+		return "concurrency_exhausted", fmt.Sprintf("active_video_slots %d reached video_concurrency %d", acc.ActiveVideoSlots, acc.VideoConcurrency)
+	}
 	if acc.Health.CooldownUntil != nil && acc.Health.CooldownUntil.After(now) {
 		return "account_in_cooldown", fmt.Sprintf("account is in cooldown until %s", acc.Health.CooldownUntil.UTC().Format(time.RFC3339))
 	}
 	if acc.Health.RequiresProbe {
 		return "probe_required", "account requires health probe before normal traffic"
+	}
+	if strings.EqualFold(strings.TrimSpace(acc.Provider), "flow") {
+		if reqTier, tierReason := domain.RequiredFlowTier(spec); reqTier != domain.FlowTierUnknown && !acc.Tier.Satisfies(reqTier) {
+			return "insufficient_tier", fmt.Sprintf("account Flow tier %s does not meet required tier %s (%s)", acc.Tier.Display(), reqTier, tierReason)
+		}
 	}
 	capSet := acc.Capabilities
 	if len(capSet.MediaKinds) > 0 && !slices.Contains(capSet.MediaKinds, spec.Kind) {
@@ -287,8 +319,8 @@ func explainAccountExclusion(now time.Time, spec domain.JobSpec, acc domain.Acco
 	if capSet.MaxDurationSec > 0 && spec.DurationSec > capSet.MaxDurationSec {
 		return "duration_exceeds_limit", fmt.Sprintf("duration_sec %d exceeds max_duration_sec %d", spec.DurationSec, capSet.MaxDurationSec)
 	}
-	if capSet.MaxReferences > 0 && len(spec.ReferenceIDs) > capSet.MaxReferences {
-		return "too_many_references", fmt.Sprintf("reference_ids count %d exceeds max_references %d", len(spec.ReferenceIDs), capSet.MaxReferences)
+	if maxRefs := capSet.MaxReferencesForKind(spec.Kind); maxRefs > 0 && len(spec.ReferenceIDs) > maxRefs {
+		return "too_many_references", fmt.Sprintf("reference_ids count %d exceeds max_references %d", len(spec.ReferenceIDs), maxRefs)
 	}
 	if acc.Capabilities.SupportsRelax && (!spec.AllowRelax || spec.RouteMode == domain.RouteSmartFast) {
 		for _, b := range acc.Buckets {

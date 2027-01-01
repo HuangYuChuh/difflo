@@ -23,11 +23,20 @@ CREATE TABLE IF NOT EXISTS accounts (
 	binding_id TEXT NOT NULL DEFAULT '',
 	provider TEXT NOT NULL,
 	alias TEXT NOT NULL,
+	email TEXT NOT NULL DEFAULT '',
 	channel TEXT NOT NULL,
+	tier TEXT NOT NULL DEFAULT '',
+	proxy_url TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL,
+	disabled_reason TEXT NOT NULL DEFAULT '',
+	consecutive_failures INTEGER NOT NULL DEFAULT 0,
 	priority INTEGER NOT NULL,
 	active_slots INTEGER NOT NULL,
 	max_concurrency INTEGER NOT NULL,
+	image_concurrency INTEGER NOT NULL DEFAULT 0,
+	video_concurrency INTEGER NOT NULL DEFAULT 0,
+	active_image_slots INTEGER NOT NULL DEFAULT 0,
+	active_video_slots INTEGER NOT NULL DEFAULT 0,
 	capabilities_json TEXT NOT NULL,
 	success_rate REAL NOT NULL,
 	ewma_latency_ns INTEGER NOT NULL,
@@ -58,6 +67,7 @@ CREATE TABLE IF NOT EXISTS reservations (
 	id TEXT PRIMARY KEY,
 	account_id TEXT NOT NULL,
 	bucket_kind TEXT NOT NULL,
+	media_kind TEXT NOT NULL DEFAULT '',
 	estimated REAL NOT NULL,
 	pre_deducted REAL NOT NULL,
 	submitted INTEGER NOT NULL DEFAULT 0,
@@ -193,9 +203,27 @@ func (l *SQLiteLedger) ensureIncrementalColumns(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !accCols["binding_id"] {
-			if _, err := conn.ExecContext(ctx, "ALTER TABLE accounts ADD COLUMN binding_id TEXT NOT NULL DEFAULT ''"); err != nil {
-				return fmt.Errorf("ledger: migrate accounts.binding_id: %w", err)
+		accountAdditions := []struct {
+			col string
+			ddl string
+		}{
+			{"binding_id", "ALTER TABLE accounts ADD COLUMN binding_id TEXT NOT NULL DEFAULT ''"},
+			{"email", "ALTER TABLE accounts ADD COLUMN email TEXT NOT NULL DEFAULT ''"},
+			{"tier", "ALTER TABLE accounts ADD COLUMN tier TEXT NOT NULL DEFAULT ''"},
+			{"proxy_url", "ALTER TABLE accounts ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''"},
+			{"disabled_reason", "ALTER TABLE accounts ADD COLUMN disabled_reason TEXT NOT NULL DEFAULT ''"},
+			{"consecutive_failures", "ALTER TABLE accounts ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0"},
+			{"image_concurrency", "ALTER TABLE accounts ADD COLUMN image_concurrency INTEGER NOT NULL DEFAULT 0"},
+			{"video_concurrency", "ALTER TABLE accounts ADD COLUMN video_concurrency INTEGER NOT NULL DEFAULT 0"},
+			{"active_image_slots", "ALTER TABLE accounts ADD COLUMN active_image_slots INTEGER NOT NULL DEFAULT 0"},
+			{"active_video_slots", "ALTER TABLE accounts ADD COLUMN active_video_slots INTEGER NOT NULL DEFAULT 0"},
+		}
+		for _, item := range accountAdditions {
+			if accCols[item.col] {
+				continue
+			}
+			if _, err := conn.ExecContext(ctx, item.ddl); err != nil {
+				return fmt.Errorf("ledger: migrate accounts.%s: %w", item.col, err)
 			}
 		}
 		if !accCols["health_samples"] {
@@ -221,6 +249,11 @@ func (l *SQLiteLedger) ensureIncrementalColumns(ctx context.Context) error {
 		resCols, err := inspectTableColumns(ctx, conn, "reservations")
 		if err != nil {
 			return err
+		}
+		if !resCols["media_kind"] {
+			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN media_kind TEXT NOT NULL DEFAULT '';"); err != nil {
+				return fmt.Errorf("ledger: migrate reservations.media_kind column: %w", err)
+			}
 		}
 		if !resCols["submitted"] {
 			if _, err := conn.ExecContext(ctx, "ALTER TABLE reservations ADD COLUMN submitted INTEGER NOT NULL DEFAULT 0;"); err != nil {
@@ -375,7 +408,9 @@ func boolToInt(v bool) int {
 }
 
 var (
-	_ Ledger              = (*SQLiteLedger)(nil)
-	_ HealthRecorder      = (*SQLiteLedger)(nil)
-	_ SubmittedHoldMarker = (*SQLiteLedger)(nil)
+	_ Ledger               = (*SQLiteLedger)(nil)
+	_ MediaSlotAcquirer    = (*SQLiteLedger)(nil)
+	_ AccountStatusManager = (*SQLiteLedger)(nil)
+	_ HealthRecorder       = (*SQLiteLedger)(nil)
+	_ SubmittedHoldMarker  = (*SQLiteLedger)(nil)
 )

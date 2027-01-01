@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
 // Commit 幂等结算预占租约，更新最终影子余额与日消耗计数，并在半开探针成功后清除探针标记。
@@ -17,6 +19,17 @@ func (l *SQLiteLedger) Commit(ctx context.Context, reservationID string, actualC
 // CommitPending 在完成时仍无费用凭据的情况下释放名额，保留待查账标记。
 func (l *SQLiteLedger) CommitPending(ctx context.Context, reservationID string) error {
 	return l.commit(ctx, reservationID, 0, false)
+}
+
+func mediaSlotDeltas(mediaKind string) (imgDelta, vidDelta int) {
+	switch domain.MediaKind(mediaKind) {
+	case domain.MediaImage:
+		return 1, 0
+	case domain.MediaVideo:
+		return 0, 1
+	default:
+		return 0, 0
+	}
 }
 
 func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualCost float64, known bool) error {
@@ -31,13 +44,14 @@ func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualC
 		var (
 			accountID  string
 			bucketKind string
+			mediaKind  string
 			statusStr  string
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT account_id, bucket_kind, status FROM reservations WHERE id = ?`,
+			`SELECT account_id, bucket_kind, media_kind, status FROM reservations WHERE id = ?`,
 			reservationID,
-		).Scan(&accountID, &bucketKind, &statusStr)
+		).Scan(&accountID, &bucketKind, &mediaKind, &statusStr)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
 		}
@@ -62,21 +76,26 @@ func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualC
 			cost = &actualCost
 		}
 		now := normalizeTime(l.clock())
+		imgDelta, vidDelta := mediaSlotDeltas(mediaKind)
 
 		var (
-			activeSlots   int
-			requiresProbe int
-			cooldownSec   sql.NullInt64
-			cooldownNsec  sql.NullInt64
+			activeSlots      int
+			activeImageSlots int
+			activeVideoSlots int
+			requiresProbe    int
+			cooldownSec      sql.NullInt64
+			cooldownNsec     sql.NullInt64
 		)
 		accErr := conn.QueryRowContext(
 			ctx,
-			`SELECT active_slots, requires_probe, cooldown_until_sec, cooldown_until_nsec
+			`SELECT active_slots, active_image_slots, active_video_slots, requires_probe, cooldown_until_sec, cooldown_until_nsec
 			 FROM accounts WHERE id = ?`,
 			accountID,
-		).Scan(&activeSlots, &requiresProbe, &cooldownSec, &cooldownNsec)
+		).Scan(&activeSlots, &activeImageSlots, &activeVideoSlots, &requiresProbe, &cooldownSec, &cooldownNsec)
 		if accErr == nil {
 			nextSlots := max(0, activeSlots-1)
+			nextImgSlots := max(0, activeImageSlots-imgDelta)
+			nextVidSlots := max(0, activeVideoSlots-vidDelta)
 			cooldownEnded := true
 			if cooldownSec.Valid {
 				cdTime := time.Unix(cooldownSec.Int64, cooldownNsec.Int64).UTC()
@@ -86,11 +105,13 @@ func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualC
 				if _, err := conn.ExecContext(
 					ctx,
 					`UPDATE accounts
-					 SET active_slots = ?, requires_probe = 0,
+					 SET active_slots = ?, active_image_slots = ?, active_video_slots = ?, requires_probe = 0,
 					     cooldown_until_sec = NULL, cooldown_until_nsec = NULL, cooldown_reason = '',
 					     mutation_epoch = mutation_epoch + 1
 					 WHERE id = ?`,
 					nextSlots,
+					nextImgSlots,
+					nextVidSlots,
 					accountID,
 				); err != nil {
 					return fmt.Errorf("ledger: update account on commit with probe clear: %w", err)
@@ -98,8 +119,13 @@ func (l *SQLiteLedger) commit(ctx context.Context, reservationID string, actualC
 			} else {
 				if _, err := conn.ExecContext(
 					ctx,
-					`UPDATE accounts SET active_slots = ?, mutation_epoch = mutation_epoch + 1 WHERE id = ?`,
+					`UPDATE accounts
+					 SET active_slots = ?, active_image_slots = ?, active_video_slots = ?,
+					     mutation_epoch = mutation_epoch + 1
+					 WHERE id = ?`,
 					nextSlots,
+					nextImgSlots,
+					nextVidSlots,
 					accountID,
 				); err != nil {
 					return fmt.Errorf("ledger: update account slots on commit: %w", err)
@@ -165,15 +191,16 @@ func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error 
 		var (
 			accountID   string
 			bucketKind  string
+			mediaKind   string
 			preDeducted float64
 			pending     bool
 			statusStr   string
 		)
 		err := conn.QueryRowContext(
 			ctx,
-			`SELECT account_id, bucket_kind, pre_deducted, charge_pending, status FROM reservations WHERE id = ?`,
+			`SELECT account_id, bucket_kind, media_kind, pre_deducted, charge_pending, status FROM reservations WHERE id = ?`,
 			reservationID,
-		).Scan(&accountID, &bucketKind, &preDeducted, &pending, &statusStr)
+		).Scan(&accountID, &bucketKind, &mediaKind, &preDeducted, &pending, &statusStr)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %q", ErrReservationNotFound, reservationID)
 		}
@@ -193,12 +220,17 @@ func (l *SQLiteLedger) Release(ctx context.Context, reservationID string) error 
 			return fmt.Errorf("ledger: unknown reservation status %q", statusStr)
 		}
 
+		imgDelta, vidDelta := mediaSlotDeltas(mediaKind)
 		if _, err := conn.ExecContext(
 			ctx,
 			`UPDATE accounts
 			 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END,
+			     active_image_slots = CASE WHEN active_image_slots >= ? THEN active_image_slots - ? ELSE 0 END,
+			     active_video_slots = CASE WHEN active_video_slots >= ? THEN active_video_slots - ? ELSE 0 END,
 			     mutation_epoch = mutation_epoch + 1
 			 WHERE id = ?`,
+			imgDelta, imgDelta,
+			vidDelta, vidDelta,
 			accountID,
 		); err != nil {
 			return fmt.Errorf("ledger: decrement active_slots on release: %w", err)
@@ -241,13 +273,14 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 			id          string
 			accountID   string
 			bucketKind  string
+			mediaKind   string
 			preDeducted float64
 			pending     bool
 		}
 
 		rows, err := conn.QueryContext(
 			ctx,
-			`SELECT id, account_id, bucket_kind, pre_deducted, charge_pending
+			`SELECT id, account_id, bucket_kind, media_kind, pre_deducted, charge_pending
 			 FROM reservations
 			 WHERE status = ?
 			   AND (expires_at_sec < ? OR (expires_at_sec = ? AND expires_at_nsec <= ?))`,
@@ -263,7 +296,7 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 		var expired []expiredItem
 		for rows.Next() {
 			var item expiredItem
-			if err := rows.Scan(&item.id, &item.accountID, &item.bucketKind, &item.preDeducted, &item.pending); err != nil {
+			if err := rows.Scan(&item.id, &item.accountID, &item.bucketKind, &item.mediaKind, &item.preDeducted, &item.pending); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("ledger: scan expired reservation: %w", err)
 			}
@@ -278,12 +311,17 @@ func (l *SQLiteLedger) ReclaimExpired(ctx context.Context, now time.Time) (int, 
 		}
 
 		for _, item := range expired {
+			imgDelta, vidDelta := mediaSlotDeltas(item.mediaKind)
 			if _, err := conn.ExecContext(
 				ctx,
 				`UPDATE accounts
 				 SET active_slots = CASE WHEN active_slots > 0 THEN active_slots - 1 ELSE 0 END,
+				     active_image_slots = CASE WHEN active_image_slots >= ? THEN active_image_slots - ? ELSE 0 END,
+				     active_video_slots = CASE WHEN active_video_slots >= ? THEN active_video_slots - ? ELSE 0 END,
 				     mutation_epoch = mutation_epoch + 1
 				 WHERE id = ?`,
+				imgDelta, imgDelta,
+				vidDelta, vidDelta,
 				item.accountID,
 			); err != nil {
 				return fmt.Errorf("ledger: reclaim account slot %q: %w", item.accountID, err)

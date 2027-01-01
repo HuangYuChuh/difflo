@@ -9,7 +9,7 @@ import (
 )
 
 func activeHoldsTx(ctx context.Context, conn *sql.Conn, accountID string) (accountHolds, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT id, bucket_kind, estimated, pre_deducted, submitted,
+	rows, err := conn.QueryContext(ctx, `SELECT id, bucket_kind, media_kind, estimated, pre_deducted, submitted,
 		upstream_deducted, charge_pending, observed_debit FROM reservations
 		WHERE account_id = ? AND status = ? ORDER BY reserved_at_sec, reserved_at_nsec, id`, accountID, statusActive)
 	if err != nil {
@@ -20,7 +20,7 @@ func activeHoldsTx(ctx context.Context, conn *sql.Conn, accountID string) (accou
 	for rows.Next() {
 		h := &reservationHold{}
 		r := &h.reservation
-		if err := rows.Scan(&r.ID, &r.BucketKind, &r.Estimated, &h.preDeducted, &h.submitted,
+		if err := rows.Scan(&r.ID, &r.BucketKind, &r.MediaKind, &r.Estimated, &h.preDeducted, &h.submitted,
 			&h.upstreamDeducted, &h.chargePending, &h.observedDebit); err != nil {
 			return nil, fmt.Errorf("ledger: scan active hold: %w", err)
 		}

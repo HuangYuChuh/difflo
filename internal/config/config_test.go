@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
@@ -387,5 +388,317 @@ func TestProviderConfigShouldBypassProxy(t *testing.T) {
 	}
 	if !(ProviderConfig{BypassProxy: &explicitTrue}).ShouldBypassProxy("payg") {
 		t.Fatal("explicit bypass_proxy=true must enable bypass for payg")
+	}
+}
+
+func TestFlowChannelAndAccountOptions(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "flow.json")
+	raw := `{
+		"providers": {
+			"flow": {
+				"endpoint": "https://flow.google.com",
+				"accounts": [
+					{
+						"id": "flow-1",
+						"enabled": true,
+						"priority": 1,
+						"proxy_url": "  socks5h://user:pass@127.0.0.1:1080  ",
+						"image_concurrency": 3,
+						"video_concurrency": 1,
+						"base_url": "  https://flow.google.com  "
+					}
+				]
+			}
+		},
+		"accounts": [
+			{
+				"id": "flow-top",
+				"provider": "flow",
+				"enabled": true,
+				"proxy_url": "http://127.0.0.1:8080",
+				"image_concurrency": 2,
+				"video_concurrency": 2
+			}
+		]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load flow config failed: %v", err)
+	}
+	accounts := cfg.ResolvedAccounts()
+	if len(accounts) != 2 {
+		t.Fatalf("expected 2 resolved flow accounts, got %d", len(accounts))
+	}
+
+	byID := make(map[string]AccountConfig, len(accounts))
+	for _, acc := range accounts {
+		byID[acc.ID] = acc
+	}
+
+	f1 := byID["flow-1"]
+	if f1.Provider != "flow" || f1.Channel != domain.ChannelWebSession {
+		t.Fatalf("expected flow-1 channel=web_session, got %+v", f1)
+	}
+	if f1.ProxyURL != "socks5h://user:pass@127.0.0.1:1080" {
+		t.Fatalf("expected trimmed proxy_url, got %q", f1.ProxyURL)
+	}
+	if f1.BaseURL != "https://flow.google.com" {
+		t.Fatalf("expected trimmed base_url, got %q", f1.BaseURL)
+	}
+	if f1.ImageConcurrency != 3 || f1.VideoConcurrency != 1 {
+		t.Fatalf("unexpected concurrency limits: image=%d video=%d", f1.ImageConcurrency, f1.VideoConcurrency)
+	}
+
+	fTop := byID["flow-top"]
+	if fTop.Provider != "flow" || fTop.Channel != domain.ChannelWebSession {
+		t.Fatalf("expected top-level flow account to default to web_session, got %+v", fTop)
+	}
+	if fTop.ProxyURL != "http://127.0.0.1:8080" || fTop.ImageConcurrency != 2 || fTop.VideoConcurrency != 2 {
+		t.Fatalf("unexpected top-level flow account options: %+v", fTop)
+	}
+}
+
+func TestFlowAndProxyValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	proxySecret := "SuperSecretProxyPass9988"
+	endpointSecret := "SuperSecretEndpointPass7766"
+
+	cases := []struct {
+		name         string
+		body         string
+		forbidSubstr string
+	}{
+		{
+			name: "unknown channel on provider with zero accounts",
+			body: `{"providers":{"custom":{"channel":"unknown_channel"}}}`,
+		},
+		{
+			name: "unknown channel on account",
+			body: `{"accounts":[{"id":"a1","provider":"payg","channel":"unknown_channel"}]}`,
+		},
+		{
+			name: "non-web_session channel on flow provider",
+			body: `{"providers":{"flow":{"channel":"official_api"}}}`,
+		},
+		{
+			name: "non-web_session channel on flow account",
+			body: `{"accounts":[{"id":"f1","provider":"flow","channel":"official_mcp"}]}`,
+		},
+		{
+			name: "negative image_concurrency",
+			body: `{"accounts":[{"id":"f1","provider":"flow","image_concurrency":-1}]}`,
+		},
+		{
+			name: "negative video_concurrency",
+			body: `{"accounts":[{"id":"f1","provider":"flow","video_concurrency":-2}]}`,
+		},
+		{
+			name:         "invalid proxy_url scheme does not leak password",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","proxy_url":"ftp://alice:` + proxySecret + `@proxy.example.com:8080"}]}`,
+			forbidSubstr: proxySecret,
+		},
+		{
+			name:         "invalid proxy_url missing host does not leak password",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","proxy_url":"http://alice:` + proxySecret + `@"}]}`,
+			forbidSubstr: proxySecret,
+		},
+		{
+			name:         "invalid proxy_url with whitespace does not leak password",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","proxy_url":"http://alice:` + proxySecret + `@proxy.example.com:8080/bad path"}]}`,
+			forbidSubstr: proxySecret,
+		},
+		{
+			name:         "invalid flow provider endpoint does not leak credentials",
+			body:         `{"providers":{"flow":{"endpoint":"ftp://bob:` + endpointSecret + `@flow.example.com"}}}`,
+			forbidSubstr: endpointSecret,
+		},
+		{
+			name:         "invalid flow account base_url does not leak credentials",
+			body:         `{"accounts":[{"id":"f1","provider":"flow","base_url":"ftp://bob:` + endpointSecret + `@flow.example.com"}]}`,
+			forbidSubstr: endpointSecret,
+		},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			_, err := Load(p)
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("validation error leaked secret material: %v", err)
+			}
+		})
+	}
+}
+
+func TestProviderConfigCookieRotateInterval(t *testing.T) {
+	t.Parallel()
+
+	t.Run("parse_valid_and_empty", func(t *testing.T) {
+		var empty ProviderConfig
+		if d, ok, err := empty.ParseCookieRotateInterval(); err != nil || ok || d != 0 {
+			t.Fatalf("empty ParseCookieRotateInterval = (%v, %v, %v), want (0, false, nil)", d, ok, err)
+		}
+
+		p30 := ProviderConfig{CookieRotateInterval: " 30m "}
+		if d, ok, err := p30.ParseCookieRotateInterval(); err != nil || !ok || d != 30*time.Minute {
+			t.Fatalf("30m ParseCookieRotateInterval = (%v, %v, %v), want (30m, true, nil)", d, ok, err)
+		}
+
+		pZero := ProviderConfig{CookieRotateInterval: "0s"}
+		if d, ok, err := pZero.ParseCookieRotateInterval(); err != nil || !ok || d != 0 {
+			t.Fatalf("0s ParseCookieRotateInterval = (%v, %v, %v), want (0, true, nil)", d, ok, err)
+		}
+	})
+
+	t.Run("config_load_validates_cookie_rotate_interval", func(t *testing.T) {
+		dir := t.TempDir()
+		validPath := filepath.Join(dir, "valid.json")
+		if err := os.WriteFile(validPath, []byte(`{"providers":{"flow":{"cookie_rotate_interval":"15m"}}}`), 0o600); err != nil {
+			t.Fatalf("write valid config: %v", err)
+		}
+		cfg, err := Load(validPath)
+		if err != nil {
+			t.Fatalf("Load valid cookie_rotate_interval: %v", err)
+		}
+		d, ok, err := cfg.Providers["flow"].ParseCookieRotateInterval()
+		if err != nil || !ok || d != 15*time.Minute {
+			t.Fatalf("unexpected parsed interval: (%v, %v, %v)", d, ok, err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{name: "negative", raw: `{"providers":{"flow":{"cookie_rotate_interval":"-5m"}}}`},
+			{name: "invalid_syntax", raw: `{"providers":{"flow":{"cookie_rotate_interval":"every_half_hour"}}}`},
+		} {
+			p := filepath.Join(dir, tc.name+".json")
+			if err := os.WriteFile(p, []byte(tc.raw), 0o600); err != nil {
+				t.Fatalf("write %s config: %v", tc.name, err)
+			}
+			if _, err := Load(p); !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("%s: expected ErrInvalidConfig, got %v", tc.name, err)
+			}
+		}
+	})
+}
+
+func TestFlowCaptchaConfigValidation(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	t.Run("valid_yescaptcha_normalized", func(t *testing.T) {
+		p := filepath.Join(dir, "valid_captcha.json")
+		raw := `{
+			"providers": {
+				"flow": {
+					"captcha": {
+						"provider": "  YesCaptcha  ",
+						"api_key": "  yc-key-123  ",
+						"vault_key": "  flow/captcha/key  ",
+						"base_url": "  https://api.yescaptcha.com/  ",
+						"task_type": "  RecaptchaV3TaskProxylessM1S9  "
+					},
+					"accounts": [
+						{"id": "flow-1", "enabled": true}
+					]
+				}
+			}
+		}`
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load failed: %v", err)
+		}
+		capCfg := cfg.Providers["flow"].Captcha
+		if capCfg == nil {
+			t.Fatalf("expected non-nil captcha config")
+		}
+		if capCfg.Provider != "yescaptcha" ||
+			capCfg.APIKey != "yc-key-123" ||
+			capCfg.VaultKey != "flow/captcha/key" ||
+			capCfg.BaseURL != "https://api.yescaptcha.com" ||
+			capCfg.TaskType != "RecaptchaV3TaskProxylessM1S9" {
+			t.Fatalf("unexpected normalized captcha config: %+v", capCfg)
+		}
+	})
+
+	t.Run("empty_provider_allowed", func(t *testing.T) {
+		p := filepath.Join(dir, "empty_captcha_provider.json")
+		raw := `{
+			"providers": {
+				"flow": {
+					"captcha": {
+						"api_key": "yc-key-456"
+					}
+				}
+			}
+		}`
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load failed: %v", err)
+		}
+		if cfg.Providers["flow"].Captcha == nil || cfg.Providers["flow"].Captcha.Provider != DefaultCaptchaProvider {
+			t.Fatalf("unexpected captcha config: %+v", cfg.Providers["flow"].Captcha)
+		}
+	})
+
+	captchaSecret := "SuperSecretCaptchaURLPass123"
+	invalidCases := []struct {
+		name         string
+		body         string
+		forbidSubstr string
+	}{
+		{
+			name: "unsupported_provider",
+			body: `{"providers":{"flow":{"captcha":{"provider":"unsupported_vendor"}}}}`,
+		},
+		{
+			name:         "invalid_base_url_scheme_no_secret_leak",
+			body:         `{"providers":{"flow":{"captcha":{"provider":"yescaptcha","base_url":"ftp://user:` + captchaSecret + `@captcha.example.com"}}}}`,
+			forbidSubstr: captchaSecret,
+		},
+		{
+			name:         "invalid_base_url_whitespace_no_secret_leak",
+			body:         `{"providers":{"flow":{"captcha":{"base_url":"https://user:` + captchaSecret + `@captcha.example.com/bad path"}}}}`,
+			forbidSubstr: captchaSecret,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".json")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			_, err := Load(p)
+			if !errors.Is(err, ErrInvalidConfig) {
+				t.Fatalf("expected ErrInvalidConfig, got %v", err)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("validation error leaked secret: %v", err)
+			}
+		})
 	}
 }

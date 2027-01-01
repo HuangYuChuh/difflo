@@ -11,11 +11,13 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
@@ -29,6 +31,12 @@ const (
 	VaultFileName         = "vault.enc"
 	LedgerDBFileName      = "difflo.db"
 	MasterKeyBytes        = 32
+
+	CaptchaProviderYesCaptcha = "yescaptcha"
+	CaptchaProviderCapSolver  = "capsolver"
+	CaptchaProviderCaptchaRun = "captcha.run"
+	CaptchaProviderTwoCaptcha = "2captcha"
+	DefaultCaptchaProvider    = CaptchaProviderYesCaptcha
 )
 
 var (
@@ -49,15 +57,42 @@ type Config struct {
 	Accounts            []AccountConfig           `json:"accounts,omitempty"`
 }
 
+// CaptchaConfig configures third-party captcha solving for web_session providers such as Flow.
+type CaptchaConfig struct {
+	Provider string `json:"provider,omitempty"`
+	APIKey   string `json:"api_key,omitempty"`
+	VaultKey string `json:"vault_key,omitempty"`
+	BaseURL  string `json:"base_url,omitempty"`
+	TaskType string `json:"task_type,omitempty"`
+}
+
 // ProviderConfig configures an official provider channel and its pooled accounts.
 type ProviderConfig struct {
-	Enabled      *bool                 `json:"enabled,omitempty"`
-	BypassProxy  *bool                 `json:"bypass_proxy,omitempty"`
-	Binary       string                `json:"binary,omitempty"`
-	Endpoint     string                `json:"endpoint,omitempty"`
-	Channel      domain.ChannelKind    `json:"channel,omitempty"`
-	Capabilities *domain.CapabilitySet `json:"capabilities,omitempty"`
-	Accounts     []AccountConfig       `json:"accounts,omitempty"`
+	Enabled              *bool                 `json:"enabled,omitempty"`
+	BypassProxy          *bool                 `json:"bypass_proxy,omitempty"`
+	Binary               string                `json:"binary,omitempty"`
+	Endpoint             string                `json:"endpoint,omitempty"`
+	CookieRotateInterval string                `json:"cookie_rotate_interval,omitempty"`
+	Channel              domain.ChannelKind    `json:"channel,omitempty"`
+	Capabilities         *domain.CapabilitySet `json:"capabilities,omitempty"`
+	Captcha              *CaptchaConfig        `json:"captcha,omitempty"`
+	Accounts             []AccountConfig       `json:"accounts,omitempty"`
+}
+
+// ParseCookieRotateInterval parses the optional cookie_rotate_interval duration string.
+func (p ProviderConfig) ParseCookieRotateInterval() (time.Duration, bool, error) {
+	raw := strings.TrimSpace(p.CookieRotateInterval)
+	if raw == "" {
+		return 0, false, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: invalid cookie_rotate_interval %q", ErrInvalidConfig, raw)
+	}
+	if d < 0 {
+		return 0, false, fmt.Errorf("%w: cookie_rotate_interval must be >= 0", ErrInvalidConfig)
+	}
+	return d, true, nil
 }
 
 // IsEnabled reports whether the provider is enabled (defaults to true when omitted).
@@ -89,25 +124,29 @@ type AccountConfig struct {
 	Region              string `json:"region,omitempty"`
 	PreferWatermarkFree *bool  `json:"prefer_watermark_free,omitempty"`
 
-	ID             string                `json:"id"`
-	Provider       string                `json:"provider,omitempty"`
-	Alias          string                `json:"alias,omitempty"`
-	Channel        domain.ChannelKind    `json:"channel,omitempty"`
-	Enabled        bool                  `json:"enabled"`
-	Priority       int                   `json:"priority,omitempty"`
-	MaxConcurrency int                   `json:"max_concurrency,omitempty"`
-	HomeDir        string                `json:"home_dir,omitempty"`
-	ExpectedUserID int64                 `json:"expected_user_id,omitempty"`
-	ExtraEnv       map[string]string     `json:"extra_env,omitempty"`
-	BaseURL        string                `json:"base_url,omitempty"`
-	VaultKey       string                `json:"vault_key,omitempty"`
-	CostPerImage   float64               `json:"cost_per_image,omitempty"`
-	QuotaURL       string                `json:"quota_url,omitempty"`
-	ProjectPrefix  string                `json:"project_prefix,omitempty"`
-	ExpectedMember bool                  `json:"expected_member,omitempty"`
-	Buckets        []BucketConfig        `json:"buckets,omitempty"`
-	DailySoftLimit int                   `json:"daily_soft_limit,omitempty"`
-	Capabilities   *domain.CapabilitySet `json:"capabilities,omitempty"`
+	ID               string                `json:"id"`
+	Provider         string                `json:"provider,omitempty"`
+	Alias            string                `json:"alias,omitempty"`
+	Tier             string                `json:"tier,omitempty"`
+	Channel          domain.ChannelKind    `json:"channel,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	Priority         int                   `json:"priority,omitempty"`
+	MaxConcurrency   int                   `json:"max_concurrency,omitempty"`
+	ImageConcurrency int                   `json:"image_concurrency,omitempty"`
+	VideoConcurrency int                   `json:"video_concurrency,omitempty"`
+	ProxyURL         string                `json:"proxy_url,omitempty"`
+	HomeDir          string                `json:"home_dir,omitempty"`
+	ExpectedUserID   int64                 `json:"expected_user_id,omitempty"`
+	ExtraEnv         map[string]string     `json:"extra_env,omitempty"`
+	BaseURL          string                `json:"base_url,omitempty"`
+	VaultKey         string                `json:"vault_key,omitempty"`
+	CostPerImage     float64               `json:"cost_per_image,omitempty"`
+	QuotaURL         string                `json:"quota_url,omitempty"`
+	ProjectPrefix    string                `json:"project_prefix,omitempty"`
+	ExpectedMember   bool                  `json:"expected_member,omitempty"`
+	Buckets          []BucketConfig        `json:"buckets,omitempty"`
+	DailySoftLimit   int                   `json:"daily_soft_limit,omitempty"`
+	Capabilities     *domain.CapabilitySet `json:"capabilities,omitempty"`
 }
 
 // DefaultDataDir returns the default per-user Difflo data directory.
@@ -205,6 +244,7 @@ func resolveAccount(acc AccountConfig, defaultProvider string, defaultChannel do
 		out.Provider = strings.TrimSpace(defaultProvider)
 	}
 	out.Alias = strings.TrimSpace(out.Alias)
+	out.Tier = strings.TrimSpace(out.Tier)
 	out.Region = strings.TrimSpace(out.Region)
 	if out.Provider == "kling" && out.Region == "" {
 		out.Region = "cn"
@@ -223,6 +263,7 @@ func resolveAccount(acc AccountConfig, defaultProvider string, defaultChannel do
 		out.HomeDir = filepath.Clean(strings.TrimSpace(out.HomeDir))
 	}
 	out.BaseURL = strings.TrimSpace(out.BaseURL)
+	out.ProxyURL = strings.TrimSpace(out.ProxyURL)
 	out.VaultKey = strings.TrimSpace(out.VaultKey)
 	out.QuotaURL = strings.TrimSpace(out.QuotaURL)
 	out.ProjectPrefix = strings.TrimSpace(out.ProjectPrefix)
@@ -251,8 +292,26 @@ func DefaultChannelForProvider(provider string) domain.ChannelKind {
 		return domain.ChannelOfficialCLI
 	case "libtv", "kling":
 		return domain.ChannelOfficialMCP
+	case "flow":
+		return domain.ChannelWebSession
 	default:
 		return domain.ChannelOfficialAPI
+	}
+}
+
+// NormalizeCaptchaProvider maps supported captcha provider aliases to their canonical name.
+func NormalizeCaptchaProvider(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", CaptchaProviderYesCaptcha, "yes_captcha", "yes-captcha":
+		return CaptchaProviderYesCaptcha, true
+	case CaptchaProviderCapSolver, "cap_solver", "cap-solver":
+		return CaptchaProviderCapSolver, true
+	case CaptchaProviderCaptchaRun, "captcharun", "captcha_run", "captcha-run":
+		return CaptchaProviderCaptchaRun, true
+	case CaptchaProviderTwoCaptcha, "2_captcha", "2-captcha", "twocaptcha", "two_captcha", "two-captcha":
+		return CaptchaProviderTwoCaptcha, true
+	default:
+		return "", false
 	}
 }
 
@@ -270,6 +329,22 @@ func (c *Config) normalize() {
 	if c.Providers == nil {
 		c.Providers = make(map[string]ProviderConfig)
 	}
+	for name, prov := range c.Providers {
+		if prov.Captcha != nil {
+			normalized := *prov.Captcha
+			if canonical, ok := NormalizeCaptchaProvider(normalized.Provider); ok {
+				normalized.Provider = canonical
+			} else {
+				normalized.Provider = strings.ToLower(strings.TrimSpace(normalized.Provider))
+			}
+			normalized.APIKey = strings.TrimSpace(normalized.APIKey)
+			normalized.VaultKey = strings.TrimSpace(normalized.VaultKey)
+			normalized.BaseURL = strings.TrimRight(strings.TrimSpace(normalized.BaseURL), "/")
+			normalized.TaskType = strings.TrimSpace(normalized.TaskType)
+			prov.Captcha = &normalized
+			c.Providers[name] = prov
+		}
+	}
 }
 
 func (c Config) validate() error {
@@ -285,6 +360,44 @@ func (c Config) validate() error {
 	if c.AssetMaxTotalMB > math.MaxInt64>>20 {
 		return fmt.Errorf("%w: asset_max_total_mb exceeds maximum bytes", ErrInvalidConfig)
 	}
+	if len(c.Providers) > 0 {
+		names := make([]string, 0, len(c.Providers))
+		for name := range c.Providers {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+
+		for _, name := range names {
+			prov := c.Providers[name]
+			if prov.Channel != "" && !isValidChannel(prov.Channel) {
+				return fmt.Errorf("%w: provider %q has unsupported channel %q", ErrInvalidConfig, name, prov.Channel)
+			}
+			if _, _, err := prov.ParseCookieRotateInterval(); err != nil {
+				return fmt.Errorf("provider %q: %w", name, err)
+			}
+			if prov.Captcha != nil {
+				if _, ok := NormalizeCaptchaProvider(prov.Captcha.Provider); !ok {
+					return fmt.Errorf("%w: provider %q has unsupported captcha provider %q", ErrInvalidConfig, name, strings.ToLower(strings.TrimSpace(prov.Captcha.Provider)))
+				}
+				if baseURL := strings.TrimSpace(prov.Captcha.BaseURL); baseURL != "" {
+					if err := validateCaptchaBaseURL(baseURL); err != nil {
+						return fmt.Errorf("%w: provider %q has invalid captcha base_url", ErrInvalidConfig, name)
+					}
+				}
+			}
+			if strings.EqualFold(strings.TrimSpace(name), "flow") {
+				if prov.Channel != "" && prov.Channel != domain.ChannelWebSession {
+					return fmt.Errorf("%w: flow requires web_session channel", ErrInvalidConfig)
+				}
+				if ep := strings.TrimSpace(prov.Endpoint); ep != "" {
+					if err := validateHTTPURL(ep); err != nil {
+						return fmt.Errorf("%w: provider %q has invalid endpoint", ErrInvalidConfig, name)
+					}
+				}
+			}
+		}
+	}
+
 	seenIDs := make(map[string]struct{})
 	for _, acc := range c.ResolvedAccounts() {
 		if acc.ID == "" {
@@ -309,8 +422,34 @@ func (c Config) validate() error {
 		if !isValidChannel(acc.Channel) {
 			return fmt.Errorf("%w: account %q has unsupported channel %q", ErrInvalidConfig, acc.ID, acc.Channel)
 		}
+		if strings.EqualFold(acc.Provider, "flow") {
+			if acc.Channel != domain.ChannelWebSession {
+				return fmt.Errorf("%w: account %q for flow requires web_session channel", ErrInvalidConfig, acc.ID)
+			}
+			if acc.BaseURL != "" {
+				if err := validateHTTPURL(acc.BaseURL); err != nil {
+					return fmt.Errorf("%w: account %q has invalid base_url", ErrInvalidConfig, acc.ID)
+				}
+			}
+		}
 		if acc.MaxConcurrency < 0 {
 			return fmt.Errorf("%w: account %q max_concurrency must be >= 0", ErrInvalidConfig, acc.ID)
+		}
+		if acc.ImageConcurrency < 0 {
+			return fmt.Errorf("%w: account %q image_concurrency must be >= 0", ErrInvalidConfig, acc.ID)
+		}
+		if acc.VideoConcurrency < 0 {
+			return fmt.Errorf("%w: account %q video_concurrency must be >= 0", ErrInvalidConfig, acc.ID)
+		}
+		if acc.ProxyURL != "" {
+			if err := validateProxyURL(acc.ProxyURL); err != nil {
+				return fmt.Errorf("%w: account %q has invalid proxy_url", ErrInvalidConfig, acc.ID)
+			}
+		}
+		if acc.Tier != "" {
+			if _, ok := domain.ParseFlowTier(acc.Tier); !ok {
+				return fmt.Errorf("%w: account %q has unsupported tier %q", ErrInvalidConfig, acc.ID, acc.Tier)
+			}
 		}
 		if acc.DailySoftLimit < 0 {
 			return fmt.Errorf("%w: account %q daily_soft_limit must be >= 0", ErrInvalidConfig, acc.ID)
@@ -333,9 +472,61 @@ func (c Config) validate() error {
 	return nil
 }
 
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validateHTTPURL(raw string) error {
+	if raw == "" || hasWhitespaceOrControl(raw) {
+		return ErrInvalidConfig
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return ErrInvalidConfig
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return nil
+	default:
+		return ErrInvalidConfig
+	}
+}
+
+func validateCaptchaBaseURL(raw string) error {
+	if err := validateHTTPURL(raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return ErrInvalidConfig
+	}
+	return nil
+}
+
+func validateProxyURL(raw string) error {
+	if raw == "" || hasWhitespaceOrControl(raw) {
+		return ErrInvalidConfig
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return ErrInvalidConfig
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return nil
+	default:
+		return ErrInvalidConfig
+	}
+}
+
 func isValidChannel(ch domain.ChannelKind) bool {
 	switch ch {
-	case domain.ChannelOfficialMCP, domain.ChannelOfficialCLI, domain.ChannelOfficialAPI:
+	case domain.ChannelOfficialMCP, domain.ChannelOfficialCLI, domain.ChannelOfficialAPI, domain.ChannelWebSession:
 		return true
 	default:
 		return false

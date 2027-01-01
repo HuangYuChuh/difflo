@@ -1,0 +1,47 @@
+{
+  "description": "Sanitized Google Flow session validation (/projects) and cookie rotation (/RotateCookies) contract samples.",
+  "rotate_cookies": {
+    "request": {
+      "method": "POST",
+      "url": "https://accounts.google.com/RotateCookies",
+      "headers": {
+        "Content-Type": "application/json",
+        "Origin": "https://flow.google.com",
+        "Referer": "https://flow.google.com/",
+        "Cookie": "__Secure-1PSID=REDACTED_COOKIE; __Secure-1PSIDTS=REDACTED_COOKIE; __Secure-1PSIDCC=REDACTED_COOKIE"
+      },
+      "body": [0, "-0000000000000000000"]
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Set-Cookie": [
+          "__Secure-1PSIDTS=REDACTED_ROTATED_COOKIE; Path=/; Secure; HttpOnly; SameSite=None",
+          "__Secure-1PSIDCC=REDACTED_ROTATED_COOKIE; Path=/; Secure; HttpOnly"
+        ]
+      },
+      "body": ")]}'\n[\"0\",0]"
+    }
+  },
+  "projects_bootstrap": {
+    "request": {
+      "method": "GET",
+      "url": "https://flow.google.com/projects",
+      "headers": {
+        "Referer": "https://flow.google.com/",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Cookie": "__Secure-1PSID=REDACTED_COOKIE; __Secure-1PSIDTS=REDACTED_COOKIE; SID=REDACTED_COOKIE"
+      }
+    },
+    "response": {
+      "status": 200,
+      "html_excerpt": "<!doctype html><html><head><script>window.WIZ_global_data = {\"cfb2h\":\"boq_labs-ai-sandbox-frontend_20261201.00_p0\",\"FdrFJe\":\"-1234567890123456789\",\"SNlM0e\":\"REDACTED_TOKEN\",\"oPEP7c\":\"alice@example.com\"};</script></head><body></body></html>"
+    },
+    "expected": {
+      "bl": "boq_labs-ai-sandbox-frontend_20261201.00_p0",
+      "sid": "-1234567890123456789",
+      "at": "REDACTED_TOKEN",
+      "email": "alice@example.com"
+    }
+  }
+}

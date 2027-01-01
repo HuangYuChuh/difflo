@@ -15,6 +15,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/adapter/dreamina"
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -40,37 +41,43 @@ const (
 var ErrNonLoopbackRequiresAPIToken = errors.New("non-loopback listen address requires api_token or DIFFLO_API_TOKEN")
 
 type Config struct {
-	InspectOnly       bool
-	Addr              string
-	APIToken          string
-	PublicBaseURL     string
-	Version           string
-	DBPath            string
-	Ledger            ledger.Ledger
-	AssetStore        staging.AssetStore
-	AssetPrunePolicy  staging.PrunePolicy
-	PersistOutputs    bool
-	MediaHTTPClient   *http.Client
-	KlingBypassProxy  *bool
-	Adapters          map[string]adapter.ProviderAdapter
-	EngineConfig      engine.Config
-	GatewayOptions    []gateway.Option
-	MCPOptions        []mcp.Option
-	ReadHeaderTimeout time.Duration
+	InspectOnly              bool
+	Addr                     string
+	APIToken                 string
+	PublicBaseURL            string
+	Version                  string
+	DBPath                   string
+	Ledger                   ledger.Ledger
+	AssetStore               staging.AssetStore
+	AssetPrunePolicy         staging.PrunePolicy
+	PersistOutputs           bool
+	MediaHTTPClient          *http.Client
+	KlingBypassProxy         *bool
+	FlowSessions             *flow.SessionManager
+	FlowCookieRotateInterval *time.Duration
+	FlowConsole              gateway.FlowConsoleService
+	FlowTestPage             gateway.FlowTestPageService
+	FlowRequestLogs          gateway.FlowRequestLogService
+	Adapters                 map[string]adapter.ProviderAdapter
+	EngineConfig             engine.Config
+	GatewayOptions           []gateway.Option
+	MCPOptions               []mcp.Option
+	ReadHeaderTimeout        time.Duration
 }
 
 type DoctorReport struct {
-	Status        string   `json:"status"`
-	Ready         bool     `json:"ready"`
-	Version       string   `json:"version"`
-	DataDir       string   `json:"data_dir,omitempty"`
-	VaultSource   string   `json:"vault_source,omitempty"`
-	LedgerBackend string   `json:"ledger_backend"`
-	DBPath        string   `json:"db_path,omitempty"`
-	AccountCount  int      `json:"account_count"`
-	AdapterCount  int      `json:"adapter_count"`
-	Adapters      []string `json:"adapters"`
-	Error         string   `json:"error,omitempty"`
+	Status        string            `json:"status"`
+	Ready         bool              `json:"ready"`
+	Version       string            `json:"version"`
+	DataDir       string            `json:"data_dir,omitempty"`
+	VaultSource   string            `json:"vault_source,omitempty"`
+	LedgerBackend string            `json:"ledger_backend"`
+	DBPath        string            `json:"db_path,omitempty"`
+	AccountCount  int               `json:"account_count"`
+	AdapterCount  int               `json:"adapter_count"`
+	Adapters      []string          `json:"adapters"`
+	FlowAccounts  []FlowDoctorCheck `json:"flow_accounts,omitempty"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type Runtime struct {
@@ -88,6 +95,7 @@ type Runtime struct {
 	inspection       []domain.AccountState
 	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
+	FlowSessions     *flow.SessionManager
 	AssetStore       staging.AssetStore
 	AssetPrunePolicy staging.PrunePolicy
 	Ledger           ledger.Ledger
@@ -97,13 +105,18 @@ type Runtime struct {
 	Gateway          *gateway.Server
 	HTTPServer       *http.Server
 
-	cancelHTTPBase context.CancelFunc
-	jobStoreCloser io.Closer
-	klingCloser    io.Closer
-	ledgerCloser   io.Closer
-	bg             backgroundState
-	closeOnce      sync.Once
-	closeErr       error
+	flowRotateInterval    time.Duration
+	flowRotateIntervalSet bool
+	cancelHTTPBase        context.CancelFunc
+	jobStoreCloser        io.Closer
+	klingCloser           io.Closer
+	flowCloser            io.Closer
+	flowLogsCloser        io.Closer
+	flowTestPageCloser    io.Closer
+	ledgerCloser          io.Closer
+	bg                    backgroundState
+	closeOnce             sync.Once
+	closeErr              error
 }
 
 func DefaultAdapters() map[string]adapter.ProviderAdapter {
@@ -181,6 +194,21 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 		engineCfg.JournalProviders = make(map[string]bool)
 	}
 	engineCfg.JournalProviders[kling.ProviderName] = true
+	engineCfg.JournalProviders[flow.ProviderName] = true
+	if engineCfg.OnAccountDisabled == nil && (cfg.FlowSessions != nil || cfg.FlowConsole != nil) {
+		flowSessions := cfg.FlowSessions
+		consoleHook, _ := cfg.FlowConsole.(interface{ OnAccountDisabled(string) })
+		if flowSessions != nil || consoleHook != nil {
+			engineCfg.OnAccountDisabled = func(accountID string, _ string) {
+				if flowSessions != nil {
+					flowSessions.SetAccountDisabled(accountID, true)
+				}
+				if consoleHook != nil {
+					consoleHook.OnAccountDisabled(accountID)
+				}
+			}
+		}
+	}
 	var jobStoreCloser io.Closer
 	if !cfg.InspectOnly && cleanDBPath != "" && engineCfg.Store == nil {
 		sqlJobStore, err := engine.NewSQLiteJobStore(cleanDBPath)
@@ -232,11 +260,16 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 		LedgerBackend:    backend,
 		Adapters:         adapterNames,
 		adaptersByName:   cleanAdapters,
+		FlowSessions:     cfg.FlowSessions,
 		AssetStore:       assetStore,
 		AssetPrunePolicy: cfg.AssetPrunePolicy,
 		Ledger:           activeLedger,
 		jobStoreCloser:   jobStoreCloser,
 		ledgerCloser:     closer,
+	}
+	if cfg.FlowCookieRotateInterval != nil {
+		rt.flowRotateInterval = *cfg.FlowCookieRotateInterval
+		rt.flowRotateIntervalSet = true
 	}
 
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
@@ -245,22 +278,74 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 			cfg.MediaHTTPClient, MediaPersistOptions{KlingBypassProxy: cfg.KlingBypassProxy})
 	}
 
+	mcpOpts := slices.Clone(cfg.MCPOptions)
+	gwUserOpts := slices.Clone(cfg.GatewayOptions)
+	if cleanAdapters[flow.ProviderName] != nil {
+		if engineCfg.SubmitTimeout <= 0 {
+			engineCfg.SubmitTimeout = flow.DefaultEngineSubmitTimeout
+		}
+		mcpOpts = append([]mcp.Option{mcp.WithImageTimeout(flow.DefaultImageSubmitTimeout)}, mcpOpts...)
+		gwUserOpts = append([]gateway.Option{gateway.WithSyncImageTimeout(flow.DefaultImageSubmitTimeout)}, gwUserOpts...)
+	}
+
+	if engineCfg.CostEstimator == nil {
+		defaultEst := engineCfg.DefaultEstimatedCost
+		if defaultEst <= 0 {
+			defaultEst = engine.DefaultConfig().DefaultEstimatedCost
+		}
+		flowAdp := cleanAdapters[flow.ProviderName]
+		engineCfg.CostEstimator = func(spec domain.JobSpec, decision domain.RouteDecision) float64 {
+			if strings.EqualFold(strings.TrimSpace(decision.Provider), flow.ProviderName) && spec.Kind == domain.MediaImage {
+				var tier domain.FlowTier
+				if tierAcc, ok := flowAdp.(flowTierAccessor); ok && tierAcc != nil {
+					tier = tierAcc.AccountTier(decision.AccountID)
+				}
+				if tier == domain.FlowTierUnknown && activeLedger != nil {
+					snapCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					accounts, err := activeLedger.Snapshot(snapCtx)
+					cancel()
+					if err == nil {
+						for _, acc := range accounts {
+							if acc.ID == decision.AccountID && strings.EqualFold(strings.TrimSpace(acc.Provider), decision.Provider) {
+								tier = acc.Tier
+								break
+							}
+						}
+					}
+				}
+				if domain.IsFlowZeroCreditJob(decision.Provider, tier, spec.Kind) {
+					return 0
+				}
+			}
+			return defaultEst
+		}
+	}
+
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL
-	mcpSrv := mcp.NewServer(version, jobSvc, cfg.MCPOptions...)
+	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(cfg.GatewayOptions)+5)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+6)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
 		gateway.WithQuoteService(gateway.QuoteServiceFunc(activeLedger.Snapshot)),
 		gateway.WithMCPHandler(mcpSrv.StreamableHTTPHandler()),
 	)
+	if cfg.FlowConsole != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowConsoleService(cfg.FlowConsole))
+	}
+	if cfg.FlowTestPage != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowTestPageService(cfg.FlowTestPage))
+	}
+	if cfg.FlowRequestLogs != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowRequestLogService(cfg.FlowRequestLogs))
+	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
 	}
-	gwOpts = append(gwOpts, cfg.GatewayOptions...)
+	gwOpts = append(gwOpts, gwUserOpts...)
 	gwSrv := gateway.NewServer(addr, version, gwOpts...)
 
 	httpBaseCtx, cancelHTTPBase := context.WithCancel(context.Background())
@@ -396,11 +481,14 @@ func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
 			DBPath:        r.DBPath,
 			AdapterCount:  len(adapters),
 			Adapters:      adapters,
-			Error:         gateway.SanitizeMessage(err.Error()),
+			Error:         r.sanitizeInspectText(err.Error()),
 		}, err
 	}
 
-	return DoctorReport{
+	reported := r.enrichAndSanitizeAccounts(r.reportAccounts(accounts), nil)
+	flowChecks, flowErr := r.checkFlowAccountsDoctor(ctx, reported)
+
+	report := DoctorReport{
 		Status:        "ok",
 		Ready:         true,
 		Version:       r.Version,
@@ -408,10 +496,18 @@ func (r *Runtime) Doctor(ctx context.Context) (DoctorReport, error) {
 		VaultSource:   r.VaultSource,
 		LedgerBackend: r.LedgerBackend,
 		DBPath:        r.DBPath,
-		AccountCount:  len(r.reportAccounts(accounts)),
+		AccountCount:  len(reported),
 		AdapterCount:  len(adapters),
 		Adapters:      adapters,
-	}, nil
+		FlowAccounts:  flowChecks,
+	}
+	if flowErr != nil {
+		report.Status = "degraded"
+		report.Ready = false
+		report.Error = r.sanitizeInspectText(flowErr.Error())
+		return report, flowErr
+	}
+	return report, nil
 }
 
 func (r *Runtime) Close(ctx context.Context) error {
@@ -465,9 +561,24 @@ func (r *Runtime) Close(ctx context.Context) error {
 				errs = append(errs, bgDrainErr)
 			}
 		}
+		if r.flowTestPageCloser != nil {
+			if err := r.flowTestPageCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close flow test page: %w", err))
+			}
+		}
 		if r.klingCloser != nil {
 			if err := r.klingCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close kling submit journal: %w", err))
+			}
+		}
+		if r.flowCloser != nil {
+			if err := r.flowCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close flow submit journal: %w", err))
+			}
+		}
+		if r.flowLogsCloser != nil {
+			if err := r.flowLogsCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close flow request logs: %w", err))
 			}
 		}
 		if r.jobStoreCloser != nil {

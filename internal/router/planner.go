@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -62,7 +63,7 @@ func isAccountUsable(now time.Time, spec domain.JobSpec, acc domain.AccountState
 	if !acc.Enabled || acc.Capabilities.QueryOnly || !MatchesTarget(spec, acc) {
 		return false
 	}
-	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
+	if hasExhaustedConcurrency(spec.Kind, acc) {
 		return false
 	}
 	if acc.Health.CooldownUntil != nil && acc.Health.CooldownUntil.After(now) {
@@ -74,7 +75,55 @@ func isAccountUsable(now time.Time, spec domain.JobSpec, acc domain.AccountState
 	if !supportsSpec(acc.Capabilities, spec) {
 		return false
 	}
+	if strings.EqualFold(strings.TrimSpace(acc.Provider), "flow") {
+		if reqTier, _ := domain.RequiredFlowTier(spec); reqTier != domain.FlowTierUnknown && !acc.Tier.Satisfies(reqTier) {
+			return false
+		}
+	}
 	return true
+}
+
+func hasExhaustedConcurrency(kind domain.MediaKind, acc domain.AccountState) bool {
+	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
+		return true
+	}
+	switch kind {
+	case domain.MediaImage:
+		if acc.ImageConcurrency > 0 && acc.ActiveImageSlots >= acc.ImageConcurrency {
+			return true
+		}
+	case domain.MediaVideo:
+		if acc.VideoConcurrency > 0 && acc.ActiveVideoSlots >= acc.VideoConcurrency {
+			return true
+		}
+	}
+	return false
+}
+
+func effectiveSlotBonus(kind domain.MediaKind, acc domain.AccountState) float64 {
+	bonus := -1.0
+	if acc.MaxConcurrency > 0 {
+		bonus = float64(max(0, acc.MaxConcurrency-acc.ActiveSlots)) / float64(acc.MaxConcurrency)
+	}
+	var kindLimit, kindActive int
+	switch kind {
+	case domain.MediaImage:
+		kindLimit = acc.ImageConcurrency
+		kindActive = acc.ActiveImageSlots
+	case domain.MediaVideo:
+		kindLimit = acc.VideoConcurrency
+		kindActive = acc.ActiveVideoSlots
+	}
+	if kindLimit > 0 {
+		kindRatio := float64(max(0, kindLimit-kindActive)) / float64(kindLimit)
+		if bonus < 0 || kindRatio < bonus {
+			bonus = kindRatio
+		}
+	}
+	if bonus < 0 {
+		return 0
+	}
+	return bonus
 }
 
 func supportsSpec(cap domain.CapabilitySet, spec domain.JobSpec) bool {
@@ -93,7 +142,7 @@ func supportsSpec(cap domain.CapabilitySet, spec domain.JobSpec) bool {
 	if cap.MaxDurationSec > 0 && spec.DurationSec > cap.MaxDurationSec {
 		return false
 	}
-	if cap.MaxReferences > 0 && len(spec.ReferenceIDs) > cap.MaxReferences {
+	if maxRefs := cap.MaxReferencesForKind(spec.Kind); maxRefs > 0 && len(spec.ReferenceIDs) > maxRefs {
 		return false
 	}
 	return true
@@ -102,7 +151,7 @@ func supportsSpec(cap domain.CapabilitySet, spec domain.JobSpec) bool {
 func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc domain.AccountState, isProbe bool) (domain.RouteDecision, bool) {
 	switch mode {
 	case domain.RouteOrder:
-		bucket, ok := pickFirstAvailableBucket(acc, spec.AllowRelax)
+		bucket, ok := pickFirstAvailableBucket(spec, acc, spec.AllowRelax)
 		if !ok {
 			return domain.RouteDecision{}, false
 		}
@@ -117,7 +166,7 @@ func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc
 		}, true
 
 	case domain.RouteSmartFast:
-		bucket, ok := pickFirstAvailableBucket(acc, false)
+		bucket, ok := pickFirstAvailableBucket(spec, acc, false)
 		if !ok {
 			return domain.RouteDecision{}, false
 		}
@@ -135,7 +184,7 @@ func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc
 		}, true
 
 	case domain.RouteSmartValue:
-		return scoreByTier(now, acc, spec.AllowRelax, isProbe, []domain.BucketKind{
+		return scoreByTier(now, spec.Kind, acc, spec.AllowRelax, isProbe, []domain.BucketKind{
 			domain.BucketRelaxFree,
 			domain.BucketDailyFree,
 			domain.BucketMonthlySub,
@@ -143,7 +192,7 @@ func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc
 		}, "smart_value")
 
 	default: // RouteSmartBurn
-		return scoreByTier(now, acc, spec.AllowRelax, isProbe, []domain.BucketKind{
+		return scoreByTier(now, spec.Kind, acc, spec.AllowRelax, isProbe, []domain.BucketKind{
 			domain.BucketDailyFree,
 			domain.BucketMonthlySub,
 			domain.BucketRelaxFree,
@@ -154,6 +203,7 @@ func scoreAccount(now time.Time, mode domain.RouteMode, spec domain.JobSpec, acc
 
 func scoreByTier(
 	now time.Time,
+	mediaKind domain.MediaKind,
 	acc domain.AccountState,
 	allowRelax bool,
 	isProbe bool,
@@ -164,16 +214,13 @@ func scoreByTier(
 		if kind == domain.BucketRelaxFree && (!allowRelax || !acc.Capabilities.SupportsRelax) {
 			continue
 		}
-		bucket, ok := findUsableBucket(acc, kind)
+		bucket, ok := findUsableBucket(mediaKind, acc, kind)
 		if !ok {
 			continue
 		}
 		tierBase := float64((len(order) - idx) * 10000)
 		urgency := bucketUrgency(now, bucket)
-		slotBonus := 0.0
-		if acc.MaxConcurrency > 0 {
-			slotBonus = float64(acc.MaxConcurrency-acc.ActiveSlots) / float64(acc.MaxConcurrency)
-		}
+		slotBonus := effectiveSlotBonus(mediaKind, acc)
 		return domain.RouteDecision{
 			Provider:   acc.Provider,
 			AccountID:  acc.ID,
@@ -187,32 +234,35 @@ func scoreByTier(
 	return domain.RouteDecision{}, false
 }
 
-func pickFirstAvailableBucket(acc domain.AccountState, allowRelax bool) (domain.CreditBucket, bool) {
+func pickFirstAvailableBucket(spec domain.JobSpec, acc domain.AccountState, allowRelax bool) (domain.CreditBucket, bool) {
 	for _, b := range acc.Buckets {
 		if b.Kind == domain.BucketRelaxFree && (!allowRelax || !acc.Capabilities.SupportsRelax) {
 			continue
 		}
-		if bucketHasAllowance(b) {
+		if bucketHasAllowance(spec.Kind, acc, b) {
 			return b, true
 		}
 	}
 	return domain.CreditBucket{}, false
 }
 
-func findUsableBucket(acc domain.AccountState, kind domain.BucketKind) (domain.CreditBucket, bool) {
+func findUsableBucket(mediaKind domain.MediaKind, acc domain.AccountState, kind domain.BucketKind) (domain.CreditBucket, bool) {
 	for _, b := range acc.Buckets {
-		if b.Kind == kind && bucketHasAllowance(b) {
+		if b.Kind == kind && bucketHasAllowance(mediaKind, acc, b) {
 			return b, true
 		}
 	}
 	return domain.CreditBucket{}, false
 }
 
-func bucketHasAllowance(b domain.CreditBucket) bool {
+func bucketHasAllowance(mediaKind domain.MediaKind, acc domain.AccountState, b domain.CreditBucket) bool {
 	if b.Kind == domain.BucketRelaxFree {
 		return true
 	}
 	if b.KnownExact {
+		if b.Kind == domain.BucketMonthlySub && b.Remaining == 0 && domain.IsFlowZeroCreditJob(acc.Provider, acc.Tier, mediaKind) {
+			return true
+		}
 		return b.Remaining > 0
 	}
 	if b.DailySoftLimit > 0 {
@@ -226,6 +276,5 @@ func bucketUrgency(now time.Time, b domain.CreditBucket) float64 {
 		return 0
 	}
 	hoursLeft := math.Max(b.ResetsAt.Sub(now).Hours(), 1.0)
-	// 每小时需消耗的剩余积分越高，越应优先烧卡。
 	return math.Min(b.Remaining/hoursLeft, 9000.0)
 }

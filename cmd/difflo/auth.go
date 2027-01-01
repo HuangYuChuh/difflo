@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/gateway"
@@ -57,6 +58,8 @@ func runAuth(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return runAuthLibTVLogin(ctx, args[1:], stdout, stderr, hooks)
 	case "kling-login":
 		return runAuthKlingLogin(ctx, args[1:], stdin, stdout, stderr)
+	case "flow-login":
+		return runAuthFlowLogin(ctx, args[1:], stdin, stdout, stderr, hooks)
 	case "-h", "--help", "help":
 		printAuthUsage(stdout)
 		return 0
@@ -101,8 +104,9 @@ func runAuthSetKey(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 		return 2
 	}
 	if strings.HasPrefix(cleanKey, libtvPendingKeyPrefix) || strings.HasPrefix(cleanKey, kling.PendingPrefix) ||
-		strings.HasPrefix(cleanKey, kling.TokenPrefix) || strings.HasPrefix(cleanKey, kling.BindingPrefix) {
-		_, _ = fmt.Fprintln(stderr, "difflo auth set-key: key prefix is reserved for internal oauth state")
+		strings.HasPrefix(cleanKey, kling.TokenPrefix) || strings.HasPrefix(cleanKey, kling.BindingPrefix) ||
+		strings.HasPrefix(cleanKey, flow.SessionPrefix) {
+		_, _ = fmt.Fprintln(stderr, "difflo auth set-key: key prefix is reserved for internal auth state")
 		return 2
 	}
 	cleanEnv := strings.TrimSpace(*valueEnv)
@@ -299,4 +303,5 @@ func printAuthUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  difflo auth list [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth delete --key <vault_key> [--config path] [--data-dir dir]")
 	_, _ = fmt.Fprintln(w, "  difflo auth libtv-login --account <id> [--endpoint URL] [--redirect-uri URL] [--callback-url URL] [--state STATE] [--verifier VERIFIER] [--client-id ID] [--config path] [--data-dir dir]")
+	_, _ = fmt.Fprintln(w, "  difflo auth flow-login [--stdin | --file path] [--account id] [--proxy url] [--endpoint url] [--config path] [--data-dir dir]")
 }

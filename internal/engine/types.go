@@ -29,6 +29,7 @@ const (
 	defaultLeaseBuffer          = 1 * time.Minute
 	defaultLeaseTTL             = 10 * time.Minute
 	defaultPrepareCooldown      = 1 * time.Minute
+	defaultThrottleCooldown     = 90 * time.Second
 	defaultEstimatedCost        = 1.0
 	defaultSubscriberBufferSize = 64
 )
@@ -50,6 +51,7 @@ type Config struct {
 	ReconcileTimeout     time.Duration
 	PersistTimeout       time.Duration
 	PrepareCooldown      time.Duration
+	ThrottleCooldown     time.Duration
 	SettleTimeout        time.Duration
 	DefaultEstimatedCost float64
 	SubscriberBufferSize int
@@ -59,6 +61,8 @@ type Config struct {
 	ProbeGranter         func(now time.Time, accounts []domain.AccountState) map[string]bool
 	// OnHealthRecordError 在账本健康度回写失败时接收已脱敏（vault.Redact）的错误副本。
 	OnHealthRecordError func(jobID string, accountID string, err error)
+	// OnAccountDisabled 在账号因连续失败或 429 自动停用时触发同步回调（原因已脱敏）。
+	OnAccountDisabled func(accountID string, reason string)
 	// MediaPersister 在任务进入 Succeeded 前将上游临时媒体落盘并替换为稳定访问地址。
 	MediaPersister MediaPersister
 }
@@ -75,6 +79,7 @@ func DefaultConfig() Config {
 		ReconcileTimeout:     defaultReconcileTimeout,
 		PersistTimeout:       defaultPersistTimeout,
 		PrepareCooldown:      defaultPrepareCooldown,
+		ThrottleCooldown:     defaultThrottleCooldown,
 		SettleTimeout:        defaultSettleTimeout,
 		DefaultEstimatedCost: defaultEstimatedCost,
 		SubscriberBufferSize: defaultSubscriberBufferSize,
@@ -111,6 +116,9 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.PrepareCooldown <= 0 {
 		cfg.PrepareCooldown = defaultPrepareCooldown
+	}
+	if cfg.ThrottleCooldown <= 0 {
+		cfg.ThrottleCooldown = defaultThrottleCooldown
 	}
 	if cfg.SettleTimeout <= 0 {
 		cfg.SettleTimeout = defaultSettleTimeout
@@ -268,6 +276,9 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	}
 	if spec.DurationSec < 0 {
 		return domain.JobSpec{}, fmt.Errorf("%w: duration_sec must not be negative", ErrInvalidJobSpec)
+	}
+	if spec.N < 0 {
+		return domain.JobSpec{}, fmt.Errorf("%w: n must not be negative", ErrInvalidJobSpec)
 	}
 
 	cloned := spec

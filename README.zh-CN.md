@@ -248,8 +248,8 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 ## 文档索引
 
 - [架构设计规范 (`docs/architecture.md`)](docs/architecture.md) — 系统拓扑、统一协议契约、两阶段状态机、影子积分账本与官方渠道适配器矩阵。
-- [仓库工程守则 (`AGENTS.md`)](AGENTS.md) — 不可妥协的架构约束（禁绝网页逆向、防重复扣费、凭据脱敏与纯函数确定性路由）。
-- [官方渠道契约样本 (`docs/fixtures/`)](docs/fixtures/) — 实测采集的上游协议契约说明，涵盖 [LibTV 官方 Remote MCP](docs/fixtures/libtv/README.md) 与 [Dreamina（即梦）官方 CLI](docs/fixtures/dreamina/README.md)。
+- [仓库工程守则 (`AGENTS.md`)](AGENTS.md) — 不可妥协的架构约束（禁绝非授权抓包与私有接口hack、防重复扣费、凭据脱敏与纯函数确定性路由）。
+- [官方渠道契约样本 (`docs/fixtures/`)](docs/fixtures/) — 实测采集的上游协议契约说明，涵盖 [LibTV 官方 Remote MCP](docs/fixtures/libtv/README.md)、[Dreamina（即梦）官方 CLI](docs/fixtures/dreamina/README.md) 与 [Google Flow (`web_session`)](docs/fixtures/flow/README.md)。
 - [LLM 上下文索引 (`llms.txt`)](llms.txt) — 面向 AI 编程助手与生成式搜索引擎的结构化项目索引。
 
 ## 参与贡献与开源许可

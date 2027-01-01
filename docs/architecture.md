@@ -35,8 +35,9 @@ flowchart TB
         P1["LibTV (Official Remote MCP, OAuth 2.1)"]
         P2["Dreamina / 即梦 (Official dreamina CLI Sandbox)"]
         P3["Kling / 可灵 (Official Remote MCP)"]
-        P4["Vidu (Official vidu-cli, nopeak Queue)"]
-        P5["Pay-as-you-go Fallback (KaienAPI / Volcengine Ark / Official API)"]
+        P4["Google Flow (Built-in web_session Pool)"]
+        P5["Vidu (Official vidu-cli, nopeak Queue)"]
+        P6["Pay-as-you-go Fallback (KaienAPI / Volcengine Ark / Official API)"]
     end
 
     C1 --> HTTP
@@ -151,8 +152,18 @@ Every upstream channel implements a uniform `ProviderAdapter` interface:
 | P0 | **LibTV** | Remote HTTP MCP (OAuth 2.1 DCR+PKCE) | Per-account encrypted OAuth token bundle |
 | P0 | **Dreamina / 即梦** | Official `dreamina` CLI | Per-account isolated `HOME` / `XDG_CONFIG_HOME` sandbox |
 | P0 | **Kling / 可灵** | [Official Remote MCP](fixtures/kling/README.md) | Encrypted OAuth credentials per region and account, SQLite submission journal |
+| P0 | **Google Flow** | [Built-in `web_session` channel](fixtures/flow/README.md) | Multi-account encrypted cookie pool, background rotation, SQLite `flow_submit_journal` |
 | P1 | **Vidu** | Official open-source `vidu-cli` | Per-account `VIDU_TOKEN` + native `nopeak` queue |
 | P0 Fallback | **Pay-as-you-go APIs** | KaienAPI / Volcengine Ark / Official HTTP API | API key pool with rate limits |
+
+### Built-in Flow (`web_session`) Channel Details
+- **Multi-account pool & quota sync**: Runs quota sync (`nzlxg`) on startup and every 5 minutes by default (`--quota-sync-interval 5m`).
+- **Tier-aware routing**: `Free` (1K/2K images, `veo-3.1-lite`, `omni-1.2-flash` 3s–10s), `Plus` (+ `omni-1.2-flash` 11s–15s), `Ult` (+ 4K images), `Ultra` (+ 8K images). Ineligible accounts are skipped during `Prepare` without billing impact.
+- **Cookie rotation**: Background `SessionManager` renews cookies via `/RotateCookies` and `/projects` with exponential backoff and marks expired sessions for re-import via `difflo auth flow-login` or the web console.
+- **Captcha providers**: Global `providers.flow.captcha` supports `yescaptcha`, `capsolver`, `captcha.run`, and `2captcha` (v2 and legacy v1). Captcha requests follow each account's configured proxy.
+- **Media generation**: Supports image generation with `n` / `extra.image_count` (1–4) and up to 14 reference images (`maseQ`/`ogiZ0b`/`as29s`), plus video generation across `omni-1.2-flash`, `omni-1.2-flash-extend`, and `veo-3.1-lite` (text, start frame, first/last frame, up to 3 references, extend).
+- **Local Web Console (`/console`)**: Reuses gateway Bearer auth and provides Flow account management, batch import/export, a test generation page, and the latest 1000 sanitized request logs.
+- **CLI & live verification**: Managed via `difflo auth flow-login`, `difflo quota`, and `difflo doctor`. Live end-to-end verification is gated by `DIFFLO_LIVE_FLOW=1` (see `docs/fixtures/flow/README.md`).
 
 ---
 
