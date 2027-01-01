@@ -61,6 +61,7 @@ type Config struct {
 	FlowRequestLogs          gateway.FlowRequestLogService
 	KlingConsoleGateway      gateway.KlingConsoleService
 	KlingTestPage            gateway.KlingTestPageService
+	KlingTools               KlingToolsService
 	UnifiedRequestLogs       gateway.UnifiedRequestLogService
 	Adapters                 map[string]adapter.ProviderAdapter
 	EngineConfig             engine.Config
@@ -100,6 +101,7 @@ type Runtime struct {
 	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
 	KlingConsole     KlingConsoleService
+	KlingTools       KlingToolsService
 	FlowSessions     *flow.SessionManager
 	AssetStore       staging.AssetStore
 	AssetPrunePolicy staging.PrunePolicy
@@ -334,12 +336,22 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL
-	if store, ok := cfg.UnifiedRequestLogs.(*flowRequestLogStore); ok {
-		jobSvc.requestLogs = store
+	logStore, _ := cfg.UnifiedRequestLogs.(*flowRequestLogStore)
+	if logStore != nil {
+		jobSvc.requestLogs = logStore
+	}
+	klingTools := cfg.KlingTools
+	if klingTools == nil {
+		if kp, ok := cleanAdapters[kling.ProviderName].(*kling.Provider); ok && kp != nil {
+			klingTools = newKlingToolsService(kp, nil, activeLedger, logStore)
+		}
+	}
+	if klingTools != nil {
+		mcpOpts = append([]mcp.Option{mcp.WithKlingToolsService(klingTools)}, mcpOpts...)
 	}
 	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+6)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+7)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
@@ -364,6 +376,9 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	if cfg.KlingTestPage != nil {
 		gwOpts = append(gwOpts, gateway.WithKlingTestPageService(cfg.KlingTestPage))
 	}
+	if klingTools != nil {
+		gwOpts = append(gwOpts, gateway.WithKlingToolsService(klingTools))
+	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
 	}
@@ -382,6 +397,7 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 
 	rt.Engine = eng
 	rt.JobService = jobSvc
+	rt.KlingTools = klingTools
 	rt.MCP = mcpSrv
 	rt.Gateway = gwSrv
 	rt.HTTPServer = httpSrv

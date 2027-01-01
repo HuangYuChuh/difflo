@@ -182,13 +182,24 @@ func newClientWithOrigin(region Region, origin string, store vault.Vault, direct
 	client = &scopedClient
 	prefix := TokenPrefix + string(region) + "/"
 	layout := mcpclient.PrefixKeyLayout(prefix, PendingPrefix+string(region)+"/")
-	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}, "query_tasks": {}}
+	read := map[string]struct{}{
+		"who_am_i":                     {},
+		"query_membership_and_credits": {},
+		"query_tasks":                  {},
+		ToolElementList:                {},
+		ToolElementGet:                 {},
+		ToolMotionLibraryList:          {},
+		ToolVoiceList:                  {},
+	}
 	allowed := read
 	if scopes == GenerationScopes && region.GenerationReady() {
 		allowed = maps.Clone(read)
 		allowed["file_upload"] = struct{}{}
 		allowed[finalTool] = struct{}{}
 		for tool := range generationKinds {
+			allowed[tool] = struct{}{}
+		}
+		for _, tool := range mutatingExtendedTools {
 			allowed[tool] = struct{}{}
 		}
 	}

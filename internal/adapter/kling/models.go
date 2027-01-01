@@ -62,6 +62,9 @@ func outputKind(tool string) domain.MediaKind {
 	if tool == finalTool {
 		return domain.MediaVideo
 	}
+	if tool == ToolAudioEdit {
+		return domain.MediaAudio
+	}
 	return generationKinds[tool]
 }
 

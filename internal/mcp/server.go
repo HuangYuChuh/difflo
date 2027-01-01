@@ -49,6 +49,7 @@ type Server struct {
 	serverName   string
 	version      string
 	jobs         gateway.JobService
+	klingTools   gateway.KlingToolsService
 	imageTimeout time.Duration
 	maxHTTPBytes int64
 }
@@ -188,7 +189,7 @@ func (s *Server) dispatch(ctx context.Context, env rpcEnvelope, emit progressEmi
 
 	case "tools/list":
 		resp := newResultResponse(env.ID, ListToolsResult{
-			Tools: coreToolDefinitions(),
+			Tools: s.toolDefinitions(),
 		})
 		return &resp
 

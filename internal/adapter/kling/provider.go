@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type Config struct {
 	CapabilityCacheTTL time.Duration
 	Clock              func() time.Time
 	Transport          http.RoundTripper
+	UploadTransport    http.RoundTripper
 }
 
 type accountClient struct {
@@ -51,6 +53,7 @@ type Provider struct {
 	extraMediaDomains []string
 	cache             *capabilityCache
 	transport         http.RoundTripper
+	uploadTransport   http.RoundTripper
 	loginClientFn     func(account string, region Region, allowGeneration bool) (*Client, error)
 }
 
@@ -65,6 +68,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 		extraMediaDomains: NormalizeMediaDomains(cfg.ExtraMediaDomains),
 		cache:             newCapabilityCache(cfg.CapabilityCacheTTL, cfg.Clock),
 		transport:         cfg.Transport,
+		uploadTransport:   cfg.UploadTransport,
 	}
 	for account, a := range cfg.Accounts {
 		if err := p.UpsertAccount(account, a); err != nil {
@@ -90,6 +94,11 @@ func (p *Provider) newAccountClient(account string, a AccountConfig) (accountCli
 	client, err := newClientWithBaseTransport(a.Region, p.vault, p.bypassProxy, scopes, p.transport)
 	if err != nil {
 		return accountClient{}, err
+	}
+	if p.uploadTransport != nil {
+		cp := *client.uploadHTTP
+		cp.Transport = p.uploadTransport
+		client.uploadHTTP = &cp
 	}
 	client.SetExtraMediaDomains(p.extraMediaDomains)
 	client.SetCapabilityCache(p.cache)
@@ -245,6 +254,18 @@ func (p *Provider) AccountRegion(account string) (Region, bool) {
 		return "", false
 	}
 	return c.region, true
+}
+
+// AccountIDs returns a sorted snapshot of configured Kling account identifiers.
+func (p *Provider) AccountIDs() []string {
+	p.mu.RLock()
+	ids := make([]string, 0, len(p.accounts))
+	for id := range p.accounts {
+		ids = append(ids, id)
+	}
+	p.mu.RUnlock()
+	slices.Sort(ids)
+	return ids
 }
 
 func (p *Provider) Name() string                { return ProviderName }
