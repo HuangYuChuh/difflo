@@ -726,9 +726,23 @@ func (s *flowConsoleService) refreshDynamicAdapterLocked(ctx context.Context) er
 		}
 		accounts = append(accounts, acc)
 	}
-	sessions, _, err := configuredFlowSessions(s.cfg, accounts, s.vault, s.flowHTTPClient)
-	if err != nil {
-		return err
+	var sessions *flow.SessionManager
+	switch {
+	case s.rt != nil && s.rt.FlowSessions != nil:
+		sessions = s.rt.FlowSessions
+	case s.sessions != nil:
+		sessions = s.sessions
+	}
+	if sessions != nil {
+		if err := sessions.UpdateTargets(buildFlowAccountTargets(accounts, s.provCfg.ShouldBypassProxy(flow.ProviderName))); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		sessions, _, err = configuredFlowSessions(s.cfg, accounts, s.vault, s.flowHTTPClient)
+		if err != nil {
+			return err
+		}
 	}
 	if s.dynAdapter == nil {
 		s.sessions = sessions
