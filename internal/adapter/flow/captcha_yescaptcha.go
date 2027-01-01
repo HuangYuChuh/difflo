@@ -3,7 +3,6 @@ package flow
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,7 +30,7 @@ func NewYesCaptchaSolver(cfg YesCaptchaConfig) (*YesCaptchaSolver, error) {
 	if provider, err := NormalizeCaptchaProvider(cfg.Provider); err != nil {
 		return nil, err
 	} else if provider != CaptchaProviderYesCaptcha {
-		return nil, fmt.Errorf("%w: NewYesCaptchaSolver requires provider %q, got %q", ErrCaptchaFailed, CaptchaProviderYesCaptcha, provider)
+		return nil, captchaProviderErrorf("NewYesCaptchaSolver requires provider %q, got %q", CaptchaProviderYesCaptcha, provider)
 	}
 
 	core, err := newCaptchaCore(CaptchaProviderYesCaptcha, DefaultYesCaptchaBaseURL, DefaultYesCaptchaTask, cfg)
@@ -51,7 +50,7 @@ func NewYesCaptchaSolver(cfg YesCaptchaConfig) (*YesCaptchaSolver, error) {
 // ValidateConfigured checks whether the YesCaptcha clientKey can be loaded.
 func (s *YesCaptchaSolver) ValidateConfigured() error {
 	if s == nil {
-		return fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return captchaProviderErrorf("captcha solver is not configured")
 	}
 	_, err := s.resolveAPIKey()
 	return err
@@ -88,7 +87,7 @@ func (s *YesCaptchaSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 		ctx = context.Background()
 	}
 	if s == nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return CaptchaSolution{}, captchaProviderErrorf("captcha solver is not configured")
 	}
 
 	clientKey, err := s.resolveAPIKey()
@@ -129,7 +128,7 @@ func (s *YesCaptchaSolver) createTaskWithBackoff(ctx context.Context, httpClient
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("%w: %s createTask: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, clientKey))
+			return nil, captchaProviderCtxError(s.provider, "createTask", err, clientKey)
 		}
 
 		var resp standardCaptchaCreateResponse
@@ -140,7 +139,7 @@ func (s *YesCaptchaSolver) createTaskWithBackoff(ctx context.Context, httpClient
 		if resp.ErrorID != 0 {
 			if isYesCaptchaNoSlotError(resp.ErrorCode) && attempt < len(s.slotBackoff) {
 				if err := sleepWithContext(ctx, s.slotBackoff[attempt]); err != nil {
-					return nil, fmt.Errorf("%w: %s createTask: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, clientKey))
+					return nil, captchaProviderCtxError(s.provider, "createTask", err, clientKey)
 				}
 				continue
 			}
@@ -149,12 +148,12 @@ func (s *YesCaptchaSolver) createTaskWithBackoff(ctx context.Context, httpClient
 
 		taskID, _, ok := parseCaptchaTaskID(resp.TaskID)
 		if !ok {
-			return nil, fmt.Errorf("%w: %s createTask returned empty taskId", ErrCaptchaFailed, s.provider)
+			return nil, captchaProviderErrorf("%s createTask returned empty taskId", s.provider)
 		}
 		return taskID, nil
 	}
 
-	return nil, fmt.Errorf("%w: %s createTask exhausted slot retries", ErrCaptchaFailed, s.provider)
+	return nil, captchaProviderErrorf("%s createTask exhausted slot retries", s.provider)
 }
 
 func (c *captchaCore) pollStandardTaskResult(ctx context.Context, httpClient *http.Client, taskID any, clientKey string) (CaptchaSolution, error) {
@@ -166,7 +165,7 @@ func (c *captchaCore) pollStandardTaskResult(ctx context.Context, httpClient *ht
 
 	for attempt := 0; attempt < c.maxPollAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: %s", ErrCaptchaFailed, c.provider, redactCaptchaError(err, clientKey))
+			return CaptchaSolution{}, captchaProviderCtxError(c.provider, "getTaskResult", err, clientKey)
 		}
 
 		var resp standardCaptchaResultResponse
@@ -186,7 +185,7 @@ func (c *captchaCore) pollStandardTaskResult(ctx context.Context, httpClient *ht
 				token = strings.TrimSpace(resp.Solution.Token)
 			}
 			if token == "" {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult returned ready with empty token", ErrCaptchaFailed, c.provider)
+				return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult returned ready with empty token", c.provider)
 			}
 			return CaptchaSolution{
 				Token:     token,
@@ -196,17 +195,17 @@ func (c *captchaCore) pollStandardTaskResult(ctx context.Context, httpClient *ht
 			return CaptchaSolution{}, formatCaptchaTaskError(c.provider, "getTaskResult", resp.ErrorID, resp.ErrorCode, resp.ErrorDescription, clientKey)
 		case "processing", "idle", "pending", "":
 		default:
-			return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult returned unexpected status %q", ErrCaptchaFailed, c.provider, redactSecrets(status, clientKey))
+			return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult returned unexpected status %q", c.provider, redactSecrets(status, clientKey))
 		}
 
 		if attempt+1 < c.maxPollAttempts {
 			if err := sleepWithContext(ctx, c.pollInterval); err != nil {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: %s", ErrCaptchaFailed, c.provider, redactCaptchaError(err, clientKey))
+				return CaptchaSolution{}, captchaProviderCtxError(c.provider, "getTaskResult", err, clientKey)
 			}
 		}
 	}
 
-	return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: polling timed out after %d attempts", ErrCaptchaFailed, c.provider, c.maxPollAttempts)
+	return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult: polling timed out after %d attempts", c.provider, c.maxPollAttempts)
 }
 
 func yesCaptchaMinScore(taskType string) (float64, bool) {

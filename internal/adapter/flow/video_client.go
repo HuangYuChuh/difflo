@@ -46,7 +46,7 @@ func (a *Adapter) submitVideo(
 	}
 
 	if a.captcha == nil {
-		capErr := fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		capErr := captchaProviderErrorf("captcha solver is not configured")
 		a.recordRequestLog(ctx, accountID, resolved.Model, string(domain.MediaVideo), startedAt, "failed", capErr, allSecrets...)
 		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(capErr, allSecrets...)
 	}

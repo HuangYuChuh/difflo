@@ -336,11 +336,11 @@ func (a *Adapter) Prepare(ctx context.Context, accountID string, spec domain.Job
 		}
 	}
 	if a.captcha == nil {
-		return adapter.PreparedPayload{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return adapter.PreparedPayload{}, captchaProviderErrorf("captcha solver is not configured")
 	}
 	if validator, ok := a.captcha.(CaptchaConfigValidator); ok {
 		if err := validator.ValidateConfigured(); err != nil {
-			return adapter.PreparedPayload{}, err
+			return adapter.PreparedPayload{}, wrapCaptchaProviderError(err, acc.secrets...)
 		}
 	}
 
@@ -391,7 +391,7 @@ func (a *Adapter) Submit(ctx context.Context, prepared adapter.PreparedPayload) 
 	}
 
 	if a.captcha == nil {
-		capErr := fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		capErr := captchaProviderErrorf("captcha solver is not configured")
 		a.recordRequestLog(ctx, prepared.AccountID, resolved.Model, string(domain.MediaImage), startedAt, "failed", capErr, allSecrets...)
 		return adapter.UpstreamReceipt{}, wrapPreCommitRejectError(capErr, allSecrets...)
 	}

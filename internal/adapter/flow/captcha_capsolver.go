@@ -2,7 +2,6 @@ package flow
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 )
@@ -24,7 +23,7 @@ func NewCapSolver(cfg CaptchaConfig) (*CapSolver, error) {
 // ValidateConfigured checks whether the CapSolver clientKey can be loaded.
 func (s *CapSolver) ValidateConfigured() error {
 	if s == nil {
-		return fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return captchaProviderErrorf("captcha solver is not configured")
 	}
 	_, err := s.resolveAPIKey()
 	return err
@@ -36,7 +35,7 @@ func (s *CapSolver) Solve(ctx context.Context, req CaptchaRequest) (CaptchaSolut
 		ctx = context.Background()
 	}
 	if s == nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return CaptchaSolution{}, captchaProviderErrorf("captcha solver is not configured")
 	}
 
 	clientKey, err := s.resolveAPIKey()
@@ -46,7 +45,7 @@ func (s *CapSolver) Solve(ctx context.Context, req CaptchaRequest) (CaptchaSolut
 	websiteURL, websiteKey, pageAction, httpClient := s.resolveRequest(req)
 
 	if err := ctx.Err(); err != nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, clientKey))
+		return CaptchaSolution{}, captchaProviderCtxError(s.provider, "createTask", err, clientKey)
 	}
 
 	task := map[string]any{
@@ -87,7 +86,7 @@ func (s *CapSolver) Solve(ctx context.Context, req CaptchaRequest) (CaptchaSolut
 
 	taskID, _, ok := parseCaptchaTaskID(resp.TaskID)
 	if !ok {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask returned empty taskId", ErrCaptchaFailed, s.provider)
+		return CaptchaSolution{}, captchaProviderErrorf("%s createTask returned empty taskId", s.provider)
 	}
 
 	return s.pollStandardTaskResult(ctx, httpClient, taskID, clientKey)

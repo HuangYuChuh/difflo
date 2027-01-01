@@ -50,7 +50,7 @@ func resolveTwoCaptchaMode(baseURL string, parsed *url.URL, taskType string) (bo
 // ValidateConfigured checks whether the 2Captcha API key can be loaded.
 func (s *TwoCaptchaSolver) ValidateConfigured() error {
 	if s == nil {
-		return fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return captchaProviderErrorf("captcha solver is not configured")
 	}
 	_, err := s.resolveAPIKey()
 	return err
@@ -62,7 +62,7 @@ func (s *TwoCaptchaSolver) Solve(ctx context.Context, req CaptchaRequest) (Captc
 		ctx = context.Background()
 	}
 	if s == nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: captcha solver is not configured", ErrCaptchaFailed)
+		return CaptchaSolution{}, captchaProviderErrorf("captcha solver is not configured")
 	}
 
 	apiKey, err := s.resolveAPIKey()
@@ -83,7 +83,7 @@ func (s *TwoCaptchaSolver) solveV2(
 	websiteURL, websiteKey, pageAction, userAgent, apiKey string,
 ) (CaptchaSolution, error) {
 	if err := ctx.Err(); err != nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+		return CaptchaSolution{}, captchaProviderCtxError(s.provider, "createTask", err, apiKey)
 	}
 
 	lowerTask := strings.ToLower(s.taskType)
@@ -126,7 +126,7 @@ func (s *TwoCaptchaSolver) solveV2(
 
 	taskID, _, ok := parseCaptchaTaskID(resp.TaskID)
 	if !ok {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask returned empty taskId", ErrCaptchaFailed, s.provider)
+		return CaptchaSolution{}, captchaProviderErrorf("%s createTask returned empty taskId", s.provider)
 	}
 
 	return s.pollStandardTaskResult(ctx, httpClient, taskID, apiKey)
@@ -145,7 +145,7 @@ func (s *TwoCaptchaSolver) solveLegacyV1(
 	websiteURL, websiteKey, pageAction, userAgent, apiKey string,
 ) (CaptchaSolution, error) {
 	if err := ctx.Err(); err != nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+		return CaptchaSolution{}, captchaProviderCtxError(s.provider, "createTask", err, apiKey)
 	}
 
 	methodName := s.taskType
@@ -175,13 +175,13 @@ func (s *TwoCaptchaSolver) solveLegacyV1(
 
 	createStatus, taskID, errDetail, _, parseErr := parseTwoCaptchaLegacyPayload(rawCreate)
 	if parseErr != nil {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask: decode response: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(parseErr, apiKey))
+		return CaptchaSolution{}, captchaProviderErrorf("%s createTask: decode response: %s", s.provider, redactCaptchaError(parseErr, apiKey))
 	}
 	if createStatus != 1 {
 		return CaptchaSolution{}, s.formatLegacyError("createTask", taskID, errDetail, apiKey)
 	}
 	if taskID == "" {
-		return CaptchaSolution{}, fmt.Errorf("%w: %s createTask returned empty taskId", ErrCaptchaFailed, s.provider)
+		return CaptchaSolution{}, captchaProviderErrorf("%s createTask returned empty taskId", s.provider)
 	}
 
 	pollQuery := url.Values{}
@@ -193,7 +193,7 @@ func (s *TwoCaptchaSolver) solveLegacyV1(
 
 	for attempt := 0; attempt < s.maxPollAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+			return CaptchaSolution{}, captchaProviderCtxError(s.provider, "getTaskResult", err, apiKey)
 		}
 
 		rawPoll, err := s.doHTTP(ctx, httpClient, "getTaskResult", http.MethodGet, pollEndpoint, nil, nil, apiKey)
@@ -203,11 +203,11 @@ func (s *TwoCaptchaSolver) solveLegacyV1(
 
 		status, reqField, pollErrDetail, solvedUA, parseErr := parseTwoCaptchaLegacyPayload(rawPoll)
 		if parseErr != nil {
-			return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: decode response: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(parseErr, apiKey))
+			return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult: decode response: %s", s.provider, redactCaptchaError(parseErr, apiKey))
 		}
 		if status == 1 {
 			if reqField == "" {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult returned ready with empty token", ErrCaptchaFailed, s.provider)
+				return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult returned ready with empty token", s.provider)
 			}
 			return CaptchaSolution{
 				Token:     reqField,
@@ -222,12 +222,12 @@ func (s *TwoCaptchaSolver) solveLegacyV1(
 
 		if attempt+1 < s.maxPollAttempts {
 			if err := sleepWithContext(ctx, s.pollInterval); err != nil {
-				return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: %s", ErrCaptchaFailed, s.provider, redactCaptchaError(err, apiKey))
+				return CaptchaSolution{}, captchaProviderCtxError(s.provider, "getTaskResult", err, apiKey)
 			}
 		}
 	}
 
-	return CaptchaSolution{}, fmt.Errorf("%w: %s getTaskResult: polling timed out after %d attempts", ErrCaptchaFailed, s.provider, s.maxPollAttempts)
+	return CaptchaSolution{}, captchaProviderErrorf("%s getTaskResult: polling timed out after %d attempts", s.provider, s.maxPollAttempts)
 }
 
 func (s *TwoCaptchaSolver) formatLegacyError(op, code, detail, apiKey string) error {
@@ -235,13 +235,13 @@ func (s *TwoCaptchaSolver) formatLegacyError(op, code, detail, apiKey string) er
 	cleanDetail := strings.TrimSpace(redactSecrets(detail, apiKey))
 	switch {
 	case cleanCode != "" && cleanDetail != "":
-		return fmt.Errorf("%w: %s %s code=%s: %s", ErrCaptchaFailed, s.provider, op, cleanCode, cleanDetail)
+		return captchaProviderErrorf("%s %s code=%s: %s", s.provider, op, cleanCode, cleanDetail)
 	case cleanCode != "":
-		return fmt.Errorf("%w: %s %s code=%s", ErrCaptchaFailed, s.provider, op, cleanCode)
+		return captchaProviderErrorf("%s %s code=%s", s.provider, op, cleanCode)
 	case cleanDetail != "":
-		return fmt.Errorf("%w: %s %s: %s", ErrCaptchaFailed, s.provider, op, cleanDetail)
+		return captchaProviderErrorf("%s %s: %s", s.provider, op, cleanDetail)
 	default:
-		return fmt.Errorf("%w: %s %s failed", ErrCaptchaFailed, s.provider, op)
+		return captchaProviderErrorf("%s %s failed", s.provider, op)
 	}
 }
 

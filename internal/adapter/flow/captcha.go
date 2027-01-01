@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
@@ -37,13 +38,91 @@ const (
 	DefaultRecaptchaSiteKey = "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV"
 	ImageGenerationAction   = "IMAGE_GENERATION"
 
-	defaultCaptchaPollDelay = 3 * time.Second
-	defaultCaptchaMaxPolls  = 40
-	maxCaptchaResponseBytes = 2 << 20
+	defaultCaptchaPollDelay        = 3 * time.Second
+	defaultCaptchaMaxPolls         = 40
+	maxCaptchaResponseBytes        = 2 << 20
+	captchaProviderFailedErrorCode = "flow_captcha_provider_failed"
 )
 
 // ErrCaptchaFailed indicates missing captcha credentials, upstream errors, or polling timeouts.
 var ErrCaptchaFailed = errors.New("flow: captcha solving failed")
+
+// ErrCaptchaProviderFailed indicates a third-party captcha solver infrastructure failure
+// (zero balance, invalid/missing API key, HTTP 4xx/5xx, polling timeout, or network error),
+// isolated from Google Flow account health.
+var ErrCaptchaProviderFailed = fmt.Errorf("%w: captcha provider failed", adapter.ErrExternalInfraFailed)
+
+type captchaProviderError struct {
+	msg    string
+	causes []error
+}
+
+func (e *captchaProviderError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.msg
+}
+
+func (e *captchaProviderError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	return e.causes
+}
+
+func (e *captchaProviderError) ErrorCode() string {
+	return captchaProviderFailedErrorCode
+}
+
+func captchaProviderErrorf(detailFormat string, args ...any) error {
+	detail := strings.TrimSpace(fmt.Sprintf(detailFormat, args...))
+	msg := ErrCaptchaFailed.Error()
+	if detail != "" {
+		msg += ": " + detail
+	}
+	return &captchaProviderError{
+		msg:    msg,
+		causes: []error{ErrCaptchaFailed, ErrCaptchaProviderFailed, adapter.ErrExternalInfraFailed},
+	}
+}
+
+func captchaProviderCtxError(provider, op string, ctxErr error, secrets ...string) error {
+	causes := []error{ErrCaptchaFailed, ErrCaptchaProviderFailed, adapter.ErrExternalInfraFailed}
+	if errors.Is(ctxErr, context.Canceled) {
+		causes = append(causes, context.Canceled)
+	}
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		causes = append(causes, context.DeadlineExceeded)
+	}
+	return &captchaProviderError{
+		msg:    fmt.Sprintf("%s: %s %s: %s", ErrCaptchaFailed.Error(), provider, op, redactCaptchaError(ctxErr, secrets...)),
+		causes: causes,
+	}
+}
+
+func wrapCaptchaProviderError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	cleanMsg := strings.TrimSpace(redactSecrets(err.Error(), secrets...))
+	if cleanMsg == "" {
+		cleanMsg = ErrCaptchaFailed.Error()
+	} else if !strings.HasPrefix(cleanMsg, ErrCaptchaFailed.Error()) {
+		cleanMsg = ErrCaptchaFailed.Error() + ": " + cleanMsg
+	}
+	causes := []error{ErrCaptchaFailed, ErrCaptchaProviderFailed, adapter.ErrExternalInfraFailed}
+	if errors.Is(err, context.Canceled) {
+		causes = append(causes, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		causes = append(causes, context.DeadlineExceeded)
+	}
+	return &captchaProviderError{
+		msg:    cleanMsg,
+		causes: causes,
+	}
+}
 
 // CaptchaRequest describes a single reCAPTCHA token request.
 type CaptchaRequest struct {
@@ -100,7 +179,7 @@ func NormalizeCaptchaProvider(raw string) (string, error) {
 	case CaptchaProviderTwoCaptcha, "2_captcha", "2-captcha", "twocaptcha", "two_captcha", "two-captcha":
 		return CaptchaProviderTwoCaptcha, nil
 	default:
-		return "", fmt.Errorf("%w: unsupported captcha provider %q", ErrCaptchaFailed, redactSecrets(trimmed))
+		return "", captchaProviderErrorf("unsupported captcha provider %q", redactSecrets(trimmed))
 	}
 }
 
@@ -121,7 +200,7 @@ func NewCaptchaSolver(cfg CaptchaConfig) (CaptchaSolver, error) {
 	case CaptchaProviderTwoCaptcha:
 		return NewTwoCaptchaSolver(cfg)
 	default:
-		return nil, fmt.Errorf("%w: unsupported captcha provider %q", ErrCaptchaFailed, provider)
+		return nil, captchaProviderErrorf("unsupported captcha provider %q", provider)
 	}
 }
 
@@ -145,7 +224,7 @@ func newCaptchaCore(provider, defaultBaseURL, defaultTaskType string, cfg Captch
 	}
 	parsedBase, err := parseCaptchaBaseURL(rawBase)
 	if err != nil {
-		return captchaCore{}, fmt.Errorf("%w: %s: invalid base_url", ErrCaptchaFailed, provider)
+		return captchaCore{}, captchaProviderErrorf("%s: invalid base_url", provider)
 	}
 
 	taskType := strings.TrimSpace(cfg.TaskType)
@@ -166,7 +245,7 @@ func newCaptchaCore(provider, defaultBaseURL, defaultTaskType string, cfg Captch
 	if httpClient == nil {
 		httpClient, err = NewHTTPClient(DefaultValidationTimeout, "", false)
 		if err != nil {
-			return captchaCore{}, fmt.Errorf("%w: %s: init http client: %s", ErrCaptchaFailed, provider, redactSecrets(err.Error()))
+			return captchaCore{}, captchaProviderErrorf("%s: init http client: %s", provider, redactSecrets(err.Error()))
 		}
 	}
 
@@ -187,20 +266,20 @@ func newCaptchaCore(provider, defaultBaseURL, defaultTaskType string, cfg Captch
 func (c *captchaCore) resolveAPIKey() (string, error) {
 	if c.vaultKey != "" {
 		if c.vault == nil {
-			return "", fmt.Errorf("%w: %s: vault is required for captcha vault_key", ErrCaptchaFailed, c.provider)
+			return "", captchaProviderErrorf("%s: vault is required for captcha vault_key", c.provider)
 		}
 		secret, err := c.vault.Get(c.vaultKey)
 		if err != nil {
-			return "", fmt.Errorf("%w: %s: load captcha key from vault: %s", ErrCaptchaFailed, c.provider, redactSecrets(err.Error()))
+			return "", captchaProviderErrorf("%s: load captcha key from vault: %s", c.provider, redactSecrets(err.Error()))
 		}
 		key := strings.TrimSpace(secret.Expose())
 		if key == "" {
-			return "", fmt.Errorf("%w: %s: captcha key in vault is empty", ErrCaptchaFailed, c.provider)
+			return "", captchaProviderErrorf("%s: captcha key in vault is empty", c.provider)
 		}
 		return key, nil
 	}
 	if c.apiKey == "" {
-		return "", fmt.Errorf("%w: %s: captcha api_key is not configured", ErrCaptchaFailed, c.provider)
+		return "", captchaProviderErrorf("%s: captcha api_key is not configured", c.provider)
 	}
 	return c.apiKey, nil
 }
@@ -241,7 +320,7 @@ func (c *captchaCore) doHTTP(
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: build request: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
+		return nil, captchaProviderErrorf("%s %s: build request: %s", c.provider, op, redactCaptchaError(err, apiKey))
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -253,26 +332,32 @@ func (c *captchaCore) doHTTP(
 
 	resp, err := noRedirectClient(httpClient).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s %s: request failed: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, captchaProviderCtxError(c.provider, op, ctxErr, apiKey)
+		}
+		return nil, captchaProviderErrorf("%s %s: request failed: %s", c.provider, op, redactCaptchaError(err, apiKey))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxCaptchaResponseBytes+1))
 	if readErr != nil {
-		return nil, fmt.Errorf("%w: %s %s: read response: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(readErr, apiKey))
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, captchaProviderCtxError(c.provider, op, ctxErr, apiKey)
+		}
+		return nil, captchaProviderErrorf("%s %s: read response: %s", c.provider, op, redactCaptchaError(readErr, apiKey))
 	}
 	if len(raw) > maxCaptchaResponseBytes {
-		return nil, fmt.Errorf("%w: %s %s: response exceeded %d bytes", ErrCaptchaFailed, c.provider, op, maxCaptchaResponseBytes)
+		return nil, captchaProviderErrorf("%s %s: response exceeded %d bytes", c.provider, op, maxCaptchaResponseBytes)
 	}
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		return nil, fmt.Errorf("%w: %s %s: unexpected redirect HTTP %d", ErrCaptchaFailed, c.provider, op, resp.StatusCode)
+		return nil, captchaProviderErrorf("%s %s: unexpected redirect HTTP %d", c.provider, op, resp.StatusCode)
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		snippet := truncateUTF8(strings.TrimSpace(redactSecrets(string(raw), apiKey)), 256)
 		if snippet == "" {
-			return nil, fmt.Errorf("%w: %s %s: HTTP %d", ErrCaptchaFailed, c.provider, op, resp.StatusCode)
+			return nil, captchaProviderErrorf("%s %s: HTTP %d", c.provider, op, resp.StatusCode)
 		}
-		return nil, fmt.Errorf("%w: %s %s: HTTP %d: %s", ErrCaptchaFailed, c.provider, op, resp.StatusCode, snippet)
+		return nil, captchaProviderErrorf("%s %s: HTTP %d: %s", c.provider, op, resp.StatusCode, snippet)
 	}
 	return raw, nil
 }
@@ -293,7 +378,7 @@ func (c *captchaCore) doJSON(
 		var err error
 		body, err = json.Marshal(payload)
 		if err != nil {
-			return fmt.Errorf("%w: %s %s: encode request: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
+			return captchaProviderErrorf("%s %s: encode request: %s", c.provider, op, redactCaptchaError(err, apiKey))
 		}
 	}
 	raw, err := c.doHTTP(ctx, httpClient, op, method, endpoint, headers, body, apiKey)
@@ -301,7 +386,7 @@ func (c *captchaCore) doJSON(
 		return err
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%w: %s %s: decode response: %s", ErrCaptchaFailed, c.provider, op, redactCaptchaError(err, apiKey))
+		return captchaProviderErrorf("%s %s: decode response: %s", c.provider, op, redactCaptchaError(err, apiKey))
 	}
 	return nil
 }
@@ -334,13 +419,13 @@ func formatCaptchaTaskError(provider, op string, errorID int, code, desc, apiKey
 	cleanDesc := strings.TrimSpace(redactSecrets(desc, apiKey))
 	switch {
 	case cleanCode != "" && cleanDesc != "":
-		return fmt.Errorf("%w: %s %s errorId=%d code=%s: %s", ErrCaptchaFailed, provider, op, errorID, cleanCode, cleanDesc)
+		return captchaProviderErrorf("%s %s errorId=%d code=%s: %s", provider, op, errorID, cleanCode, cleanDesc)
 	case cleanCode != "":
-		return fmt.Errorf("%w: %s %s errorId=%d code=%s", ErrCaptchaFailed, provider, op, errorID, cleanCode)
+		return captchaProviderErrorf("%s %s errorId=%d code=%s", provider, op, errorID, cleanCode)
 	case cleanDesc != "":
-		return fmt.Errorf("%w: %s %s errorId=%d: %s", ErrCaptchaFailed, provider, op, errorID, cleanDesc)
+		return captchaProviderErrorf("%s %s errorId=%d: %s", provider, op, errorID, cleanDesc)
 	default:
-		return fmt.Errorf("%w: %s %s failed (errorId=%d)", ErrCaptchaFailed, provider, op, errorID)
+		return captchaProviderErrorf("%s %s failed (errorId=%d)", provider, op, errorID)
 	}
 }
 
