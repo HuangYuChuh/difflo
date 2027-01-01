@@ -18,6 +18,13 @@ type rateLimitedError interface {
 	IsRateLimited() bool
 }
 
+type transientThrottledError interface {
+	error
+	IsTransientThrottle() bool
+}
+
+const transientThrottleMarker = "public_error_user_requests_throttled"
+
 func (e *Engine) acquireAccountSlot(
 	ctx context.Context,
 	accountID string,
@@ -110,6 +117,48 @@ func isRateLimitError(err error) bool {
 
 func isRateLimitStatus(status adapter.UpstreamStatus) bool {
 	return containsRateLimitIndicator(status.ErrorCode, status.ErrorText)
+}
+
+func isTransientThrottleError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, adapter.ErrCandidateIneligible) {
+		return false
+	}
+	var tt transientThrottledError
+	if errors.As(err, &tt) && tt.IsTransientThrottle() {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), transientThrottleMarker)
+}
+
+func isTransientThrottleStatus(status adapter.UpstreamStatus) bool {
+	return strings.Contains(strings.ToLower(status.ErrorCode), transientThrottleMarker) ||
+		strings.Contains(strings.ToLower(status.ErrorText), transientThrottleMarker)
+}
+
+func (e *Engine) markThrottleCooldown(ctx context.Context, jobID, accountID, reason string) {
+	cleanID := strings.TrimSpace(accountID)
+	if cleanID == "" || e.cfg.ThrottleCooldown <= 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := e.cfg.SettleTimeout
+	if timeout <= 0 {
+		timeout = defaultSettleTimeout
+	}
+	cdCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cleanReason := sanitizeErrorText(reason)
+	if err := e.ledger.MarkCooldown(cdCtx, cleanID, e.cfg.ThrottleCooldown, cleanReason); err != nil {
+		log.Printf(
+			"difflo engine: throttle cooldown writeback failed (job=%s account=%s): %s",
+			jobID,
+			cleanID,
+			sanitizeErrorText(err.Error()),
+		)
+	}
 }
 
 func containsRateLimitIndicator(code, text string) bool {

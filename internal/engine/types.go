@@ -29,6 +29,7 @@ const (
 	defaultLeaseBuffer          = 1 * time.Minute
 	defaultLeaseTTL             = 10 * time.Minute
 	defaultPrepareCooldown      = 1 * time.Minute
+	defaultThrottleCooldown     = 90 * time.Second
 	defaultEstimatedCost        = 1.0
 	defaultSubscriberBufferSize = 64
 )
@@ -47,6 +48,7 @@ type Config struct {
 	ReconcileTimeout     time.Duration
 	PersistTimeout       time.Duration
 	PrepareCooldown      time.Duration
+	ThrottleCooldown     time.Duration
 	SettleTimeout        time.Duration
 	DefaultEstimatedCost float64
 	SubscriberBufferSize int
@@ -74,6 +76,7 @@ func DefaultConfig() Config {
 		ReconcileTimeout:     defaultReconcileTimeout,
 		PersistTimeout:       defaultPersistTimeout,
 		PrepareCooldown:      defaultPrepareCooldown,
+		ThrottleCooldown:     defaultThrottleCooldown,
 		SettleTimeout:        defaultSettleTimeout,
 		DefaultEstimatedCost: defaultEstimatedCost,
 		SubscriberBufferSize: defaultSubscriberBufferSize,
@@ -110,6 +113,9 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.PrepareCooldown <= 0 {
 		cfg.PrepareCooldown = defaultPrepareCooldown
+	}
+	if cfg.ThrottleCooldown <= 0 {
+		cfg.ThrottleCooldown = defaultThrottleCooldown
 	}
 	if cfg.SettleTimeout <= 0 {
 		cfg.SettleTimeout = defaultSettleTimeout
