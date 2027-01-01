@@ -250,3 +250,4 @@ go test -count=1 -tags klinglive -run '^TestLiveKlingReconcile$' ./internal/e2e
 - **海外站生成**：`global` 与 `cn` 均支持 `Prepare` / `Submit` / `Poll` / `Reconcile`；中国站默认直连，海外站默认跟随代理（尊重 `bypass_proxy`）。
 - **加密动态账号目录与热加载**：动态账号以 AES-256-GCM 加密写入 `data_dir/kling_accounts.enc`（`data_dir` 为空时退回内存），启动时与 `config.json` 合并而不改写 `config.json`。`Runtime.KlingConsole`（`KlingConsoleService`）支持免重启增删改、启停及绑定/配额刷新，保护存在在途 `ActiveSlots` 或未决提交的账号。
 - **短时能力缓存**：`who_am_i`（用户 ID 与模型目录）和 `tools/list` 按 `(account, binding, region, resource)`（`who_am_i` 另含排序后的工具筛选）在内存中缓存（默认 60 秒，可注入时钟），并在显式刷新/失效、OAuth 绑定/资源变更、令牌刷新、身份不一致或上游工具/模型拒绝时失效。
+- **多提供商本地控制台（`/console`）**：`/console/api/kling/accounts*` 与 `/console/api/kling/accounts/{account_id}/oauth/*` 支持免重启账号增删改、启停、刷新和网页端 OAuth 授权（回环监听 + 手动回调补交 fallback，脱敏一次授权码与 PKCE 验证器）；`/console/api/kling/test-*` 支持固定账号生图、生视频、4.5 Preview 草稿确认成片和文生音频；`/console/api/request-logs` 提供 Flow 与 Kling 统一的 SQLite 请求日志（上限 1000 条，保留 `/console/api/flow/request-logs` 兼容视图）。

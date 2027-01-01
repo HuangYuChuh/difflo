@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
@@ -279,17 +278,8 @@ func (b *klingBrowser) manual(ctx context.Context, r *http.Request) (klingPage, 
 	if err := r.ParseForm(); err != nil || len(r.PostForm) != 1 || len(r.PostForm["callback"]) != 1 {
 		return invalid, nil
 	}
-	raw, ok := strings.CutPrefix(strings.TrimSpace(r.PostForm.Get("callback")), b.origin+defaultOAuthCallbackPath+"?")
-	if !ok || strings.ContainsAny(raw, "#\r\n") {
-		return invalid, nil
-	}
-	q, err := url.ParseQuery(raw)
-	if err != nil || len(q["state"]) != 1 || !constantTimeStateEqual(b.state, q.Get("state")) {
-		return invalid, nil
-	}
-	hasCode := len(q["code"]) == 1 && strings.TrimSpace(q.Get("code")) != "" && !q.Has("error")
-	denied := len(q["error"]) == 1 && q.Get("error") == "access_denied" && !q.Has("code")
-	if !hasCode && !denied {
+	raw, err := kling.ParseManualCallbackQuery(b.origin, b.state, r.PostForm.Get("callback"))
+	if err != nil {
 		return invalid, nil
 	}
 	b.progress.Print("[manual_callback] 已收到本机补交的回调")
@@ -301,7 +291,7 @@ func (b *klingBrowser) complete(ctx context.Context, rawQuery string) (klingPage
 	if err != nil || len(q["state"]) != 1 {
 		return b.reject("parameters")
 	}
-	if !constantTimeStateEqual(b.state, q.Get("state")) {
+	if !kling.ConstantTimeStateEqual(b.state, q.Get("state")) {
 		return b.reject("state")
 	}
 	b.progress.Print("[callback_received] 回调已匹配，正在向可灵核验")

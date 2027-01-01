@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS flow_request_logs (
 	error TEXT NOT NULL DEFAULT '',
 	kind TEXT NOT NULL DEFAULT '',
 	source TEXT NOT NULL DEFAULT '',
+	provider TEXT NOT NULL DEFAULT 'flow',
+	region TEXT NOT NULL DEFAULT '',
 	captcha_retries INTEGER NOT NULL DEFAULT 0,
 	created_ms INTEGER NOT NULL
 )`
@@ -79,6 +81,8 @@ ON flow_request_logs (id DESC)`
 // RequestLogEntry represents one persisted Flow generation request log record.
 type RequestLogEntry struct {
 	ID             int64     `json:"id"`
+	Provider       string    `json:"provider"`
+	Region         string    `json:"region,omitempty"`
 	Model          string    `json:"model"`
 	Account        string    `json:"account"`
 	Status         string    `json:"status"`
@@ -92,7 +96,8 @@ type RequestLogEntry struct {
 
 // RequestLogFilter narrows listed Flow request logs.
 type RequestLogFilter struct {
-	Account string
+	Provider string
+	Account  string
 	Model   string
 	Status  string
 	Limit   int
@@ -123,7 +128,13 @@ func (j *Journal) RecordRequestLog(ctx context.Context, entry RequestLogEntry) (
 	if captchaRetries < 0 {
 		captchaRetries = 0
 	}
+	prov := strings.ToLower(strings.TrimSpace(entry.Provider))
+	if prov == "" {
+		prov = "flow"
+	}
 	clean := RequestLogEntry{
+		Provider:       prov,
+		Region:         strings.ToLower(strings.TrimSpace(entry.Region)),
 		Model:          strings.TrimSpace(entry.Model),
 		Account:        strings.TrimSpace(entry.Account),
 		Status:         strings.TrimSpace(entry.Status),
@@ -148,8 +159,10 @@ func (j *Journal) RecordRequestLog(ctx context.Context, entry RequestLogEntry) (
 	defer func() { _ = tx.Rollback() }()
 
 	res, err := tx.ExecContext(writeCtx, `
-		INSERT INTO flow_request_logs (model, account, status, duration_ms, error, kind, source, captcha_retries, created_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO flow_request_logs (provider, region, model, account, status, duration_ms, error, kind, source, captcha_retries, created_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		clean.Provider,
+		clean.Region,
 		clean.Model,
 		clean.Account,
 		clean.Status,
@@ -206,6 +219,10 @@ func (j *Journal) ListRequestLogs(ctx context.Context, filter RequestLogFilter) 
 		clauses []string
 		args    []any
 	)
+	if prov := strings.ToLower(strings.TrimSpace(filter.Provider)); prov != "" && prov != "all" {
+		clauses = append(clauses, "LOWER(provider) = LOWER(?)")
+		args = append(args, prov)
+	}
 	if acc := strings.TrimSpace(filter.Account); acc != "" {
 		clauses = append(clauses, "account = ?")
 		args = append(args, acc)
@@ -230,7 +247,7 @@ func (j *Journal) ListRequestLogs(ctx context.Context, filter RequestLogFilter) 
 		return nil, 0, fmt.Errorf("flow: count request logs: %w", err)
 	}
 
-	selectQuery := `SELECT id, model, account, status, duration_ms, error, kind, source, captcha_retries, created_ms FROM flow_request_logs` +
+	selectQuery := `SELECT id, provider, region, model, account, status, duration_ms, error, kind, source, captcha_retries, created_ms FROM flow_request_logs` +
 		where + ` ORDER BY id DESC LIMIT ?`
 	queryArgs := append(append([]any(nil), args...), limit)
 	rows, err := j.db.QueryContext(ctx, selectQuery, queryArgs...)
@@ -247,6 +264,8 @@ func (j *Journal) ListRequestLogs(ctx context.Context, filter RequestLogFilter) 
 		)
 		if err := rows.Scan(
 			&rec.ID,
+			&rec.Provider,
+			&rec.Region,
 			&rec.Model,
 			&rec.Account,
 			&rec.Status,
@@ -258,6 +277,9 @@ func (j *Journal) ListRequestLogs(ctx context.Context, filter RequestLogFilter) 
 			&createdMS,
 		); err != nil {
 			return nil, 0, fmt.Errorf("flow: scan request log: %w", err)
+		}
+		if strings.TrimSpace(rec.Provider) == "" {
+			rec.Provider = "flow"
 		}
 		if rec.CaptchaRetries < 0 {
 			rec.CaptchaRetries = 0

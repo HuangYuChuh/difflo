@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -190,12 +189,7 @@ func (s *Server) handleGetFlowTestJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rawID := strings.TrimSpace(r.PathValue("job_id"))
-	if rawID != "" {
-		if decoded, err := url.PathUnescape(rawID); err == nil {
-			rawID = strings.TrimSpace(decoded)
-		}
-	}
+	rawID := parseTestJobID(r)
 	if rawID == "" {
 		s.writeScrubbedConsoleBadRequest(w, "job_id is required")
 		return
@@ -219,10 +213,6 @@ func sanitizeFlowTestJobView(v FlowTestJobView) FlowTestJobView {
 	out := v
 	out.Message = SanitizeMessage(strings.TrimSpace(out.Message))
 	out.Error = SanitizeMessage(strings.TrimSpace(out.Error))
-	if out.Assets != nil {
-		copied := make([]FlowTestAsset, len(out.Assets))
-		copy(copied, out.Assets)
-		out.Assets = copied
-	}
+	out.Assets = cloneTestAssets(out.Assets)
 	return out
 }

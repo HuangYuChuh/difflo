@@ -69,6 +69,9 @@ type Server struct {
 	flowConsole      FlowConsoleService
 	flowTestPage     FlowTestPageService
 	flowLogs         FlowRequestLogService
+	klingConsole     KlingConsoleService
+	klingTestPage    KlingTestPageService
+	unifiedLogs      UnifiedRequestLogService
 	mcpHandler       http.Handler
 	syncImageTimeout time.Duration
 	sseHeartbeat     time.Duration
