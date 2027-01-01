@@ -59,6 +59,7 @@ type Config struct {
 	FlowConsole              gateway.FlowConsoleService
 	FlowTestPage             gateway.FlowTestPageService
 	FlowRequestLogs          gateway.FlowRequestLogService
+	FlowCaptchaStatus        gateway.FlowCaptchaStatusService
 	KlingConsoleGateway      gateway.KlingConsoleService
 	KlingTestPage            gateway.KlingTestPageService
 	KlingTools               KlingToolsService
@@ -351,7 +352,7 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+7)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+13)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
@@ -366,6 +367,9 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	if cfg.FlowRequestLogs != nil {
 		gwOpts = append(gwOpts, gateway.WithFlowRequestLogService(cfg.FlowRequestLogs))
+	}
+	if cfg.FlowCaptchaStatus != nil {
+		gwOpts = append(gwOpts, gateway.WithFlowCaptchaStatusService(cfg.FlowCaptchaStatus))
 	}
 	if cfg.UnifiedRequestLogs != nil {
 		gwOpts = append(gwOpts, gateway.WithUnifiedRequestLogService(cfg.UnifiedRequestLogs))

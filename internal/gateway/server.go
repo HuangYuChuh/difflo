@@ -59,25 +59,26 @@ func WithMaxBodyBytes(limit int64) Option {
 }
 
 type Server struct {
-	Addr             string
-	Version          string
-	apiToken         string
-	mux              *http.ServeMux
-	jobs             JobService
-	assets           AssetStore
-	quotes           QuoteService
-	flowConsole      FlowConsoleService
-	flowTestPage     FlowTestPageService
-	flowLogs         FlowRequestLogService
-	klingConsole     KlingConsoleService
-	klingTestPage    KlingTestPageService
-	klingTools       KlingToolsService
-	unifiedLogs      UnifiedRequestLogService
-	mcpHandler       http.Handler
-	syncImageTimeout time.Duration
-	sseHeartbeat     time.Duration
-	maxBodyBytes     int64
-	nowFn            func() time.Time
+	Addr              string
+	Version           string
+	apiToken          string
+	mux               *http.ServeMux
+	jobs              JobService
+	assets            AssetStore
+	quotes            QuoteService
+	flowConsole       FlowConsoleService
+	flowTestPage      FlowTestPageService
+	flowLogs          FlowRequestLogService
+	flowCaptchaStatus FlowCaptchaStatusService
+	klingConsole      KlingConsoleService
+	klingTestPage     KlingTestPageService
+	klingTools        KlingToolsService
+	unifiedLogs       UnifiedRequestLogService
+	mcpHandler        http.Handler
+	syncImageTimeout  time.Duration
+	sseHeartbeat      time.Duration
+	maxBodyBytes      int64
+	nowFn             func() time.Time
 }
 
 func NewServer(addr, version string, opts ...Option) *Server {

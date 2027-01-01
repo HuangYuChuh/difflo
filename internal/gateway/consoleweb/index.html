@@ -9,6 +9,7 @@
   <script src="/console/assets/kling.js" defer></script>
   <script src="/console/assets/testpage.js" defer></script>
   <script src="/console/assets/logs.js" defer></script>
+  <script src="/console/assets/captcha_status.js" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -68,6 +69,19 @@
           <span class="stat-label">Expired / Cooldown</span>
           <strong class="stat-value stat-warn" id="statAttention">0</strong>
         </article>
+      </section>
+
+      <section class="captcha-status-bar" id="captchaStatusBar" aria-label="Captcha pool health">
+        <div class="captcha-status-head">
+          <div class="captcha-status-title-row">
+            <span class="captcha-status-title">Captcha Pool</span>
+            <span class="captcha-strategy-badge" id="captchaStrategyBadge" data-strategy="balanced">Balanced</span>
+          </div>
+          <span class="captcha-status-meta" id="captchaStatusMeta">read-only</span>
+        </div>
+        <div class="captcha-provider-list" id="captchaProviderList">
+          <span class="captcha-empty">Loading captcha pool status…</span>
+        </div>
       </section>
 
       <section class="panel">

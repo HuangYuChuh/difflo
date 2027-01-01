@@ -17,6 +17,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/adapter/payg"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -167,6 +168,23 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		return nil, fmt.Errorf("init flow request logs: %w", err)
 	}
 	flowTestPage := newFlowTestPageService(flowConsole, flowLogStore)
+	var flowCaptchaStatus gateway.FlowCaptchaStatusService
+	flowProvCfg := cfg.Providers[flow.ProviderName]
+	if dynFlow != nil || flowAdapter != nil || len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
+		var statusPool *flow.CaptchaPool
+		if len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
+			capClient, poolErr := flow.NewHTTPClient(flow.DefaultValidationTimeout, "", flowProvCfg.ShouldBypassProxy(flow.ProviderName))
+			if poolErr == nil {
+				if opts.FlowHTTPClient != nil {
+					capClient = opts.FlowHTTPClient
+				}
+				if p, err := buildFlowCaptchaPool(flowProvCfg, v, capClient); err == nil {
+					statusPool = p
+				}
+			}
+		}
+		flowCaptchaStatus = newFlowCaptchaStatusService(statusPool, dynFlow, flowProvCfg.EffectiveCaptchaStrategy())
+	}
 	var (
 		klingConsoleGW *klingConsoleGatewayAdapter
 		klingTestPage  *klingTestPageService
@@ -205,6 +223,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		FlowConsole:              flowConsole,
 		FlowTestPage:             flowTestPage,
 		FlowRequestLogs:          flowLogStore,
+		FlowCaptchaStatus:        flowCaptchaStatus,
 		UnifiedRequestLogs:       flowLogStore,
 		KlingConsoleGateway:      klingConsoleGW,
 		KlingTestPage:            klingTestPage,

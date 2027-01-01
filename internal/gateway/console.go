@@ -39,6 +39,7 @@ func (s *Server) registerConsoleRoutes() {
 	s.registerConsoleTestPageRoutes()
 	s.registerKlingTestPageRoutes()
 	s.registerConsoleLogRoutes()
+	s.registerConsoleCaptchaStatusRoutes()
 }
 
 func setConsoleSecurityHeaders(w http.ResponseWriter) {
@@ -122,7 +123,7 @@ func (s *Server) handleConsoleMeta(w http.ResponseWriter, _ *http.Request) {
 		"service":      "difflo",
 		"version":      s.Version,
 		"auth_enabled": s.HasAPIToken(),
-		"providers": []string{"flow", "kling"},
+		"providers":    []string{"flow", "kling"},
 		"sections": []consoleNavSection{
 			{ID: "accounts", Label: "Flow Accounts", Active: true, Available: true},
 			{ID: "kling", Label: "Kling Accounts", Active: false, Available: true},

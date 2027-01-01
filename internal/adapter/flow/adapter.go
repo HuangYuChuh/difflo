@@ -49,6 +49,7 @@ type Config struct {
 	Accounts           map[string]AccountConfig
 	Captcha            CaptchaSolver
 	CaptchaConfig      *CaptchaConfig
+	CaptchaPool        *CaptchaPool
 	ImageSubmitTimeout time.Duration
 	VideoSubmitTimeout time.Duration
 	VideoPollInterval  time.Duration
@@ -72,6 +73,7 @@ type Adapter struct {
 	journal                 *Journal
 	client                  *rpcClient
 	captcha                 CaptchaSolver
+	captchaPool             *CaptchaPool
 	providerSecrets         []string
 	accounts                map[string]accountRuntime
 	imageSubmitTimeout      time.Duration
@@ -118,6 +120,9 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 	}
 
 	providerSecrets := collectProviderSecrets(cfg, defaultBase)
+	if cfg.CaptchaPool != nil {
+		providerSecrets = append(providerSecrets, cfg.CaptchaPool.collectSecrets()...)
+	}
 
 	var captchaBaseClient *http.Client
 	if cfg.CaptchaConfig != nil && cfg.CaptchaConfig.HTTPClient != nil {
@@ -180,6 +185,14 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 	}
 
 	captchaSolver := cfg.Captcha
+	captchaPool := cfg.CaptchaPool
+	if captchaSolver == nil && captchaPool != nil {
+		captchaSolver = captchaPool
+	} else if captchaPool == nil {
+		if pool, ok := captchaSolver.(*CaptchaPool); ok {
+			captchaPool = pool
+		}
+	}
 	if captchaSolver == nil && cfg.CaptchaConfig != nil {
 		capCfg := *cfg.CaptchaConfig
 		if capCfg.Vault == nil {
@@ -196,7 +209,26 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		if err != nil {
 			return nil, err
 		}
-		captchaSolver = solver
+		provName, _ := NormalizeCaptchaProvider(capCfg.Provider)
+		pool, err := NewCaptchaPool(CaptchaPoolConfig{
+			Strategy: CaptchaStrategyBalanced,
+			Entries: []CaptchaPoolEntry{{
+				ID:       provName,
+				Name:     provName,
+				Provider: provName,
+				Config:   capCfg,
+				Solver:   solver,
+			}},
+			Vault:                capCfg.Vault,
+			HTTPClient:           capCfg.HTTPClient,
+			Clock:                cfg.Clock,
+			SkipCooldownBlocking: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		captchaPool = pool
+		captchaSolver = pool
 	}
 
 	journalPath := strings.TrimSpace(cfg.JournalPath)
@@ -220,6 +252,7 @@ func New(ctx context.Context, cfg Config) (*Adapter, error) {
 		journal:                 journal,
 		client:                  newRPCClient(cfg.Vault, cfg.Sessions, clock),
 		captcha:                 captchaSolver,
+		captchaPool:             captchaPool,
 		providerSecrets:         providerSecrets,
 		accounts:                accounts,
 		imageSubmitTimeout:      imageTimeout,
@@ -681,3 +714,14 @@ func statusFromJournalRecord(rec JournalRecord, tier domain.FlowTier) (adapter.U
 }
 
 var _ adapter.ProviderAdapter = (*Adapter)(nil)
+
+// CaptchaStatus returns the sanitized runtime status snapshot of the configured captcha pool.
+func (a *Adapter) CaptchaStatus() CaptchaPoolStatus {
+	if a == nil || a.captchaPool == nil {
+		return CaptchaPoolStatus{
+			Strategy:  CaptchaStrategyBalanced,
+			Providers: []CaptchaProviderStatus{},
+		}
+	}
+	return a.captchaPool.Status()
+}

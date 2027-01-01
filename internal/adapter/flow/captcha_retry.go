@@ -171,7 +171,11 @@ func retryWithInitialCaptcha[T any](
 				return zero, ctxErr
 			}
 			incrementCaptchaRetry(ctx)
-			fresh, err := solveAndRecordCaptcha(ctx, solver, req, mu, secrets)
+			attemptReq := req
+			if sol.ProviderID != "" {
+				attemptReq.AvoidProviderID = sol.ProviderID
+			}
+			fresh, err := solveAndRecordCaptcha(ctx, solver, attemptReq, mu, secrets)
 			if err != nil {
 				var zero T
 				return zero, err
