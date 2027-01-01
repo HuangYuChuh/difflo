@@ -46,3 +46,60 @@ func TestPreviewOfficialCatalog(t *testing.T) {
 		t.Fatal("没有音频权限的账号不应生成音频参数")
 	}
 }
+
+func TestCurrentDraftLiveProductionShape(t *testing.T) {
+	t.Parallel()
+	var liveDraft queryResponse
+	fixture(t, RegionGlobal, "query_draft_480p_completed", &liveDraft)
+	ref, err := liveDraft.currentDraft()
+	if err != nil || ref != "redacted-work-ref" {
+		t.Fatalf("expected live 480p draft without isSample to be finalizable, got ref=%q err=%v", ref, err)
+	}
+
+	boolPtr := func(v bool) *bool { return &v }
+	for _, tc := range []struct {
+		name string
+		w    work
+	}{
+		{
+			name: "explicit_isSample_false",
+			w: work{
+				ContentType: "video", Status: "COMPLETED", CanUpscaleFinal: true, WorkRef: "ref",
+				SampleInfo: &sampleInfo{IsSample: boolPtr(false), IsExpired: boolPtr(false)},
+			},
+		},
+		{
+			name: "expired_draft",
+			w: work{
+				ContentType: "video", Status: "COMPLETED", CanUpscaleFinal: true, WorkRef: "ref",
+				SampleInfo: &sampleInfo{IsExpired: boolPtr(true)},
+			},
+		},
+		{
+			name: "missing_isExpired",
+			w: work{
+				ContentType: "video", Status: "COMPLETED", CanUpscaleFinal: true, WorkRef: "ref",
+				SampleInfo: &sampleInfo{},
+			},
+		},
+		{
+			name: "cannot_upscale_final",
+			w: work{
+				ContentType: "video", Status: "COMPLETED", CanUpscaleFinal: false, WorkRef: "ref",
+				SampleInfo: &sampleInfo{IsExpired: boolPtr(false)},
+			},
+		},
+		{
+			name: "empty_workRef",
+			w: work{
+				ContentType: "video", Status: "COMPLETED", CanUpscaleFinal: true, WorkRef: "  ",
+				SampleInfo: &sampleInfo{IsExpired: boolPtr(false)},
+			},
+		},
+	} {
+		resp := queryResponse{Status: "COMPLETED", Works: []work{tc.w}}
+		if got, err := resp.currentDraft(); err == nil || got != "" {
+			t.Fatalf("%s: expected rejection, got ref=%q err=%v", tc.name, got, err)
+		}
+	}
+}

@@ -1,0 +1,17 @@
+{
+  "status": "COMPLETED",
+  "works": [
+    {
+      "canUpscaleFinal": true,
+      "contentType": "video",
+      "sampleInfo": {
+        "expireTip": "Drafts can be used to generate final videos within 14 days.",
+        "isExpired": false
+      },
+      "status": "COMPLETED",
+      "url": "https://v15-kling.klingai.com/redacted/draft-480p.mp4",
+      "urlWithoutWatermark": "https://v15-kling.klingai.com/redacted/draft-480p-clean.mp4",
+      "workRef": "redacted-work-ref"
+    }
+  ]
+}

@@ -130,12 +130,14 @@ func TestStage4AKlingMediaPersisterDynamicCDNSSRFNoRedirectAndRedaction(t *testi
 	}
 
 	var dialCalls atomic.Int32
+	bypassProxy := true
 	store := staging.NewMemoryAssetStore()
 	persister := NewStagingPersisterWithOptions(
 		store,
 		func() string { return stage4aURL("http", "127.0.0.1:3426", "") },
 		nil,
 		MediaPersistOptions{
+			KlingBypassProxy:       &bypassProxy,
 			KlingExtraMediaDomains: []string{stage4aHost("partner-cdn", "test")},
 			MaxAttempts:            3,
 			Backoff:                func(int) time.Duration { return time.Millisecond },
