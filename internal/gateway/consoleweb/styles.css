@@ -665,6 +665,32 @@ body {
   min-width: 190px;
 }
 
+.oauth-session-box {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.oauth-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.oauth-fallback summary {
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.85;
+  margin-bottom: 8px;
+}
+.preview-card audio {
+  width: 100%;
+  margin-top: 6px;
+}
+
 .captcha-status-bar {
   margin-bottom: 16px;
   padding: 12px 16px;

@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Difflo Console · Flow Accounts</title>
+  <title>Difflo Console · Multi-Provider</title>
   <link rel="stylesheet" href="/console/assets/styles.css">
   <script src="/console/assets/app.js" defer></script>
+  <script src="/console/assets/kling.js" defer></script>
   <script src="/console/assets/testpage.js" defer></script>
   <script src="/console/assets/logs.js" defer></script>
   <script src="/console/assets/captcha_status.js" defer></script>
@@ -17,13 +18,16 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <div class="brand-title">Difflo Console</div>
-          <div class="brand-sub" id="serverMeta">Local Gateway · Flow Channel</div>
+          <div class="brand-sub" id="serverMeta">Local Gateway · Multi-Provider</div>
         </div>
       </div>
 
       <nav class="main-nav" aria-label="Console navigation">
         <button type="button" class="nav-tab is-active" data-nav="accounts" aria-current="page">
           Flow Accounts
+        </button>
+        <button type="button" class="nav-tab" data-nav="kling">
+          Kling Accounts
         </button>
         <button type="button" class="nav-tab" data-nav="playground">
           Test Generation
@@ -125,6 +129,63 @@
       </section>
     </main>
 
+
+    <main class="content" id="section-kling" data-section="kling" hidden>
+      <section class="summary-grid" aria-label="Kling pool summary">
+        <article class="stat-card">
+          <span class="stat-label">Total Accounts</span>
+          <strong class="stat-value" id="klingStatTotal">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Authorized</span>
+          <strong class="stat-value stat-ok" id="klingStatAuthorized">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Generation Ready</span>
+          <strong class="stat-value stat-ok" id="klingStatGenReady">0</strong>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Disabled</span>
+          <strong class="stat-value stat-muted" id="klingStatDisabled">0</strong>
+        </article>
+      </section>
+
+      <section class="panel">
+        <div class="toolbar">
+          <div>
+            <h1 class="panel-title">Kling Account Pool</h1>
+            <p class="panel-desc">Manage official Kling Remote MCP accounts backed by encrypted kling_accounts.enc with zero-restart OAuth login.</p>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="klingOpenAddBtn" class="btn btn-primary">+ Add Kling Account</button>
+            <button type="button" id="klingRefreshBtn" class="btn btn-ghost">Refresh</button>
+          </div>
+        </div>
+
+        <div id="klingNotice" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <div class="table-wrap">
+          <table class="accounts-table" id="klingAccountsTable">
+            <thead>
+              <tr>
+                <th>Account ID / Alias</th>
+                <th>Region</th>
+                <th>Auth &amp; Scope</th>
+                <th>Membership &amp; Credits</th>
+                <th>Concurrency</th>
+                <th class="col-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="klingAccountsTbody">
+              <tr>
+                <td colspan="6" class="empty-cell">Select Kling Accounts to load entries.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
     <main class="content" id="section-playground" data-section="playground" hidden>
       <section class="panel">
         <div class="toolbar">
@@ -141,7 +202,14 @@
 
         <form id="testGenForm" class="form-grid" autocomplete="off">
           <div class="field">
-            <label for="testAccountSelect">Flow Account</label>
+            <label for="testProviderSelect">Provider</label>
+            <select id="testProviderSelect">
+              <option value="flow">Flow</option>
+              <option value="kling">Kling</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="testAccountSelect">Account</label>
             <select id="testAccountSelect" required></select>
           </div>
           <div class="field">
@@ -149,6 +217,7 @@
             <select id="testKindSelect">
               <option value="image">Image</option>
               <option value="video">Video</option>
+              <option value="audio" id="testAudioKindOption" hidden>Audio</option>
             </select>
           </div>
           <div class="field">
@@ -166,6 +235,18 @@
           <div class="field" id="testDurationField" hidden>
             <label for="testDurationSelect">Duration (sec)</label>
             <select id="testDurationSelect"></select>
+          </div>
+          <div class="field" id="testAudioModeField" hidden>
+            <label for="testAudioModeSelect">Audio Mode</label>
+            <select id="testAudioModeSelect">
+              <option value="fast">fast</option>
+              <option value="pro">pro</option>
+            </select>
+          </div>
+          <div class="field" id="testRefUploadField" hidden>
+            <label for="testRefFileInput">Reference Media (optional)</label>
+            <input id="testRefFileInput" type="file" accept="image/*,video/*">
+            <div class="cell-sub" id="testRefStatus"></div>
           </div>
           <div class="field field-full">
             <label for="testPromptInput">Prompt</label>
@@ -189,6 +270,8 @@
           <div class="progress-track">
             <div id="testProgressBar" class="progress-bar" style="width: 0%"></div>
           </div>
+          <div id="testAccountingBadge" class="cell-sub" hidden></div>
+          <div id="testFinalizeWrap" hidden><button type="button" id="testFinalizeBtn" class="btn btn-primary btn-sm">Confirm Paid 1080p Final Render</button></div>
           <div id="testPreviewArea" class="preview-grid"></div>
         </section>
 
@@ -203,7 +286,7 @@
       <section class="panel">
         <div class="toolbar">
           <div>
-            <h1 class="panel-title">Flow Request Logs</h1>
+            <h1 class="panel-title">Request Logs</h1>
             <p class="panel-desc" id="logsSummaryLabel">Showing latest requests (rolling cap: 1000).</p>
           </div>
           <div class="toolbar-actions">
@@ -212,6 +295,11 @@
         </div>
 
         <form id="logsFilterForm" class="filter-bar" autocomplete="off">
+          <select id="logsProviderFilter">
+            <option value="all">All providers</option>
+            <option value="flow">Flow</option>
+            <option value="kling">Kling</option>
+          </select>
           <input id="logsAccountFilter" type="text" placeholder="Filter by account ID or email" spellcheck="false">
           <input id="logsModelFilter" type="text" placeholder="Filter by model" spellcheck="false">
           <select id="logsStatusFilter">
@@ -231,6 +319,7 @@
             <thead>
               <tr>
                 <th>Time (UTC)</th>
+                <th>Provider</th>
                 <th>Model</th>
                 <th>Account</th>
                 <th>Status</th>
@@ -241,7 +330,7 @@
             </thead>
             <tbody id="logsTbody">
               <tr>
-                <td colspan="7" class="empty-cell">Select Request Logs to load entries.</td>
+                <td colspan="8" class="empty-cell">Select Request Logs to load entries.</td>
               </tr>
             </tbody>
           </table>
@@ -363,6 +452,106 @@
         <button type="submit" id="batchSubmitBtn" class="btn btn-primary">Import Batch</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="klingAccountDialog" class="modal">
+    <form id="klingAccountForm" method="dialog" class="modal-card" autocomplete="off">
+      <div class="modal-header">
+        <h2 id="klingAccountDialogTitle">Add Kling Account</h2>
+        <button type="button" class="btn-close" data-close="klingAccountDialog" aria-label="Close">&times;</button>
+      </div>
+      <div id="klingAccountFormError" class="notice notice-error" hidden></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="klingIdInput">Account ID</label>
+          <input id="klingIdInput" type="text" placeholder="e.g. kling-cn-1" required spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="klingAliasInput">Alias</label>
+          <input id="klingAliasInput" type="text" placeholder="Display name">
+        </div>
+        <div class="field">
+          <label for="klingRegionSelect">Region</label>
+          <select id="klingRegionSelect">
+            <option value="cn">CN (klingai.com)</option>
+            <option value="global">Global (kling.ai)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="klingPriorityInput">Priority</label>
+          <input id="klingPriorityInput" type="number" min="-1000" max="10000" step="1" value="0">
+        </div>
+        <div class="field">
+          <label for="klingMaxConcInput">Max Concurrency</label>
+          <input id="klingMaxConcInput" type="number" min="0" max="64" step="1" value="1">
+        </div>
+        <div class="field">
+          <label for="klingImageConcInput">Image Concurrency</label>
+          <input id="klingImageConcInput" type="number" min="0" max="64" step="1" value="0">
+        </div>
+        <div class="field">
+          <label for="klingVideoConcInput">Video Concurrency</label>
+          <input id="klingVideoConcInput" type="number" min="0" max="64" step="1" value="0">
+        </div>
+        <div class="field field-check">
+          <label class="inline-check">
+            <input type="checkbox" id="klingWatermarkCheck" checked>
+            <span>Prefer watermark-free outputs</span>
+          </label>
+        </div>
+        <div class="field field-check">
+          <label class="inline-check">
+            <input type="checkbox" id="klingEnabledCheck" checked>
+            <span>Account enabled for routing</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close="klingAccountDialog">Cancel</button>
+        <button type="submit" id="klingAccountSubmitBtn" class="btn btn-primary">Add Account</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="klingOAuthDialog" class="modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="klingOAuthTitle">Authorize Kling OAuth</h2>
+        <button type="button" class="btn-close" data-close="klingOAuthDialog" aria-label="Close">&times;</button>
+      </div>
+      <div id="klingOAuthError" class="notice notice-error" hidden></div>
+      <div class="field field-check">
+        <label class="inline-check">
+          <input type="checkbox" id="klingOAuthAllowGen" checked>
+          <span>Allow Generation (include <code>generation.create</code> scope)</span>
+        </label>
+      </div>
+      <div>
+        <button type="button" id="klingOAuthStartBtn" class="btn btn-primary">Start Authorization</button>
+      </div>
+      <div id="klingOAuthSessionBox" class="oauth-session-box" hidden>
+        <div class="oauth-status-row">
+          <span id="klingOAuthStatusBadge" class="pill pill-cooldown">waiting</span>
+          <span id="klingOAuthStageText" class="cell-sub mono"></span>
+        </div>
+        <div>
+          <a id="klingOAuthOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Open Kling Authorization Page</a>
+        </div>
+        <details class="oauth-fallback">
+          <summary>Manual Callback URL Fallback</summary>
+          <div class="field field-full">
+            <label for="klingOAuthCallbackInput">Paste full loopback callback URL</label>
+            <input id="klingOAuthCallbackInput" type="password" placeholder="http://127.0.0.1:.../oauth/callback?code=...&state=..." autocomplete="off" spellcheck="false">
+            <div>
+              <button type="button" id="klingOAuthCallbackBtn" class="btn btn-secondary btn-sm">Submit Callback URL</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="klingOAuthCancelBtn" class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
   </dialog>
 </body>
 </html>

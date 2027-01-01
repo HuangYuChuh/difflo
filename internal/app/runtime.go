@@ -60,6 +60,9 @@ type Config struct {
 	FlowTestPage             gateway.FlowTestPageService
 	FlowRequestLogs          gateway.FlowRequestLogService
 	FlowCaptchaStatus        gateway.FlowCaptchaStatusService
+	KlingConsoleGateway      gateway.KlingConsoleService
+	KlingTestPage            gateway.KlingTestPageService
+	UnifiedRequestLogs       gateway.UnifiedRequestLogService
 	Adapters                 map[string]adapter.ProviderAdapter
 	EngineConfig             engine.Config
 	GatewayOptions           []gateway.Option
@@ -116,6 +119,8 @@ type Runtime struct {
 	flowCloser            io.Closer
 	flowLogsCloser        io.Closer
 	flowTestPageCloser    io.Closer
+	klingOAuthCloser      io.Closer
+	klingTestPageCloser   io.Closer
 	ledgerCloser          io.Closer
 	bg                    backgroundState
 	closeOnce             sync.Once
@@ -330,9 +335,12 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	eng := engine.New(activeLedger, cleanAdapters, engineCfg)
 	jobSvc := NewEngineJobService(eng)
 	jobSvc.baseURLFn = rt.effectivePublicBaseURL
+	if store, ok := cfg.UnifiedRequestLogs.(*flowRequestLogStore); ok {
+		jobSvc.requestLogs = store
+	}
 	mcpSrv := mcp.NewServer(version, jobSvc, mcpOpts...)
 
-	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+6)
+	gwOpts := make([]gateway.Option, 0, len(gwUserOpts)+10)
 	gwOpts = append(gwOpts,
 		gateway.WithJobService(jobSvc),
 		gateway.WithAssetStore(assetStore),
@@ -350,6 +358,15 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	}
 	if cfg.FlowCaptchaStatus != nil {
 		gwOpts = append(gwOpts, gateway.WithFlowCaptchaStatusService(cfg.FlowCaptchaStatus))
+	}
+	if cfg.UnifiedRequestLogs != nil {
+		gwOpts = append(gwOpts, gateway.WithUnifiedRequestLogService(cfg.UnifiedRequestLogs))
+	}
+	if cfg.KlingConsoleGateway != nil {
+		gwOpts = append(gwOpts, gateway.WithKlingConsoleService(cfg.KlingConsoleGateway))
+	}
+	if cfg.KlingTestPage != nil {
+		gwOpts = append(gwOpts, gateway.WithKlingTestPageService(cfg.KlingTestPage))
 	}
 	if apiToken := strings.TrimSpace(cfg.APIToken); apiToken != "" {
 		gwOpts = append(gwOpts, gateway.WithAPIToken(apiToken))
@@ -573,6 +590,16 @@ func (r *Runtime) Close(ctx context.Context) error {
 		if r.flowTestPageCloser != nil {
 			if err := r.flowTestPageCloser.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close flow test page: %w", err))
+			}
+		}
+		if r.klingTestPageCloser != nil {
+			if err := r.klingTestPageCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close kling test page: %w", err))
+			}
+		}
+		if r.klingOAuthCloser != nil {
+			if err := r.klingOAuthCloser.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close kling oauth listeners: %w", err))
 			}
 		}
 		if r.klingCloser != nil {

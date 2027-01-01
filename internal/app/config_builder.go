@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/adapter/payg"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -170,9 +170,9 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	flowTestPage := newFlowTestPageService(flowConsole, flowLogStore)
 	var flowCaptchaStatus gateway.FlowCaptchaStatusService
 	flowProvCfg := cfg.Providers[flow.ProviderName]
-	if flowAdapter != nil || len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
+	if dynFlow != nil || flowAdapter != nil || len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
 		var statusPool *flow.CaptchaPool
-		if flowAdapter == nil && len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
+		if len(flowProvCfg.EffectiveCaptchaPool()) > 0 {
 			capClient, poolErr := flow.NewHTTPClient(flow.DefaultValidationTimeout, "", flowProvCfg.ShouldBypassProxy(flow.ProviderName))
 			if poolErr == nil {
 				if opts.FlowHTTPClient != nil {
@@ -184,6 +184,21 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 			}
 		}
 		flowCaptchaStatus = newFlowCaptchaStatusService(statusPool, dynFlow, flowProvCfg.EffectiveCaptchaStrategy())
+	}
+	var (
+		klingConsoleGW *klingConsoleGatewayAdapter
+		klingTestPage  *klingTestPageService
+	)
+	if klingConsole != nil {
+		klingConsoleGW = newKlingConsoleGatewayAdapter(klingConsole)
+		klingTestPage = newKlingTestPageService(
+			klingConsole,
+			flowLogStore,
+			assetStore,
+			opts.MediaHTTPClient,
+			cfg.Providers[kling.ProviderName].BypassProxy,
+			cfg.Providers[kling.ProviderName].ExtraMediaDomains,
+		)
 	}
 
 	rt, err := buildRuntime(ctx, Config{
@@ -205,10 +220,19 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		FlowTestPage:             flowTestPage,
 		FlowRequestLogs:          flowLogStore,
 		FlowCaptchaStatus:        flowCaptchaStatus,
+		UnifiedRequestLogs:       flowLogStore,
+		KlingConsoleGateway:      klingConsoleGW,
+		KlingTestPage:            klingTestPage,
 		Adapters:                 adapters,
 	}, false)
 	if err != nil {
 		var closeErrs []error
+		if klingTestPage != nil {
+			closeErrs = append(closeErrs, klingTestPage.Close())
+		}
+		if klingConsoleGW != nil {
+			closeErrs = append(closeErrs, klingConsoleGW.Close())
+		}
 		closeErrs = append(closeErrs, flowTestPage.Close(), flowLogStore.Close())
 		if klingAdapter != nil {
 			closeErrs = append(closeErrs, klingAdapter.Close())
@@ -220,6 +244,12 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	}
 	rt.flowTestPageCloser = flowTestPage
 	rt.flowLogsCloser = flowLogStore
+	if klingTestPage != nil {
+		rt.klingTestPageCloser = klingTestPage
+	}
+	if klingConsoleGW != nil {
+		rt.klingOAuthCloser = klingConsoleGW
+	}
 	if klingAdapter != nil {
 		rt.klingCloser = klingAdapter
 	}

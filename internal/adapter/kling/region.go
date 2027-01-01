@@ -142,11 +142,27 @@ func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes strin
 	if err != nil {
 		return nil, err
 	}
+	direct := region.BypassProxy(bypassProxy)
+	client := mcpclient.NewHTTPClient(30*time.Second, direct)
+	return newClientWithOrigin(region, origin, store, direct, client, scopes)
+}
+
+// NewClientForTest constructs a Kling client targeting a local loopback mock origin for integration tests.
+func NewClientForTest(region Region, origin string, store vault.Vault, httpClient *http.Client, allowGeneration bool) (*Client, error) {
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	scopes := ReadScopes
+	if allowGeneration {
+		scopes = GenerationScopes
+	}
+	return newClientWithOrigin(region, strings.TrimRight(origin, "/"), store, true, httpClient, scopes)
+}
+
+func newClientWithOrigin(region Region, origin string, store vault.Vault, direct bool, client *http.Client, scopes string) (*Client, error) {
 	if store == nil {
 		return nil, mcpclient.ErrMissingVault
 	}
-	direct := region.BypassProxy(bypassProxy)
-	client := mcpclient.NewHTTPClient(30*time.Second, direct)
 	client.Transport = &regionalTransport{origin: origin, base: client.Transport}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	prefix := TokenPrefix + string(region) + "/"

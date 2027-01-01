@@ -49,6 +49,7 @@ type Provider struct {
 	bypassProxy       *bool
 	extraMediaDomains []string
 	cache             *capabilityCache
+	loginClientFn     func(account string, region Region, allowGeneration bool) (*Client, error)
 }
 
 var _ adapter.ProviderAdapter = (*Provider)(nil)
@@ -334,4 +335,155 @@ func (p *Provider) InspectAccount(ctx context.Context, account string) (Report, 
 		return Report{}, err
 	}
 	return c.Check(ctx, account)
+}
+
+// SetLoginClientFactory overrides the client constructor used by NewLoginClient (intended for offline tests).
+func (p *Provider) SetLoginClientFactory(fn func(account string, region Region, allowGeneration bool) (*Client, error)) {
+	p.mu.Lock()
+	p.loginClientFn = fn
+	p.mu.Unlock()
+}
+
+// NewLoginClient creates a regional Kling OAuth client for interactive web or CLI login.
+func (p *Provider) NewLoginClient(account string, allowGeneration bool) (*Client, error) {
+	p.mu.RLock()
+	c, ok := p.accounts[account]
+	fn := p.loginClientFn
+	p.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: kling account not configured", adapter.ErrCandidateIneligible)
+	}
+	if fn != nil {
+		return fn(account, c.region, allowGeneration)
+	}
+	var (
+		client *Client
+		err    error
+	)
+	if allowGeneration {
+		client, err = NewGenerationClient(c.region, p.vault, p.bypassProxy)
+	} else {
+		client, err = New(c.region, p.vault, p.bypassProxy)
+	}
+	if err != nil {
+		return nil, err
+	}
+	client.SetExtraMediaDomains(p.extraMediaDomains)
+	client.SetCapabilityCache(p.cache)
+	return client, nil
+}
+
+// AccountScope returns "generation", "read_only", or "unbound" without calling upstream.
+func (p *Provider) AccountScope(account string) string {
+	p.mu.RLock()
+	c, ok := p.accounts[account]
+	p.mu.RUnlock()
+	if !ok {
+		return "unbound"
+	}
+	bundle, err := c.auth.LoadTokenBundle(account)
+	if err != nil {
+		return "unbound"
+	}
+	if c.canGenerate(bundle) {
+		return "generation"
+	}
+	return "read_only"
+}
+
+// CanGenerate reports whether account currently holds a valid generation-scoped grant.
+func (p *Provider) CanGenerate(account string) bool {
+	return p.AccountScope(account) == "generation"
+}
+
+// AccountCapabilities returns the inspected Report, full ModelCatalog, and draft finalization support.
+func (p *Provider) AccountCapabilities(ctx context.Context, account string) (Report, ModelCatalog, bool, error) {
+	c, err := p.account(account)
+	if err != nil {
+		return Report{}, nil, false, err
+	}
+	b, err := c.accessFor(ctx, account, ReadScopes)
+	if err != nil {
+		return Report{}, nil, false, err
+	}
+	whoKey := whoAmICacheKey{
+		account:    account,
+		binding:    c.binding,
+		region:     c.region,
+		resource:   b.Resource,
+		toolFilter: makeToolFilterKey(nil),
+	}
+	id, hit := p.cache.getWhoAmI(whoKey)
+	if !hit {
+		raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i", map[string]any{})
+		if err != nil {
+			return Report{}, nil, false, err
+		}
+		if err := json.Unmarshal(raw, &id); err != nil || id.User.ID <= 0 || id.Models == nil {
+			return Report{}, nil, false, errors.New("kling: invalid who_am_i response")
+		}
+		p.cache.setWhoAmI(whoKey, id)
+	}
+	if b.Subject.Expose() != strconv.FormatInt(id.User.ID, 10) {
+		p.cache.invalidateAccount(account)
+		return Report{}, nil, false, errors.New("kling: signed-in account changed")
+	}
+	toolsKey := capabilityCacheKey{
+		account:  account,
+		binding:  c.binding,
+		region:   c.region,
+		resource: b.Resource,
+	}
+	tools, toolsHit := p.cache.getToolsList(toolsKey)
+	if !toolsHit {
+		var err error
+		tools, err = b.remote.ListTools(ctx, account, b.AccessToken)
+		if err != nil {
+			return Report{}, nil, false, err
+		}
+		p.cache.setToolsList(toolsKey, tools)
+	}
+	report := Report{
+		Resource:        b.remote.Endpoint(),
+		CanGenerate:     c.canGenerate(b.TokenBundle),
+		Region:          c.region,
+		Account:         account,
+		GenerationTools: id.Models.generationTools(tools),
+	}
+	report.AvailableModels, report.ModelCount = id.catalog()
+	return report, id.Models, id.Models.supportsFinal(), nil
+}
+
+// CheckDraftFinalizable checks whether a completed Kling 4.5 Preview draft job is eligible for paid finalization.
+func (p *Provider) CheckDraftFinalizable(ctx context.Context, account, traceID string) (bool, error) {
+	if traceID == "" {
+		return false, nil
+	}
+	c, err := p.account(account)
+	if err != nil {
+		return false, err
+	}
+	b, err := c.accessFor(ctx, account, ReadScopes)
+	if err != nil {
+		return false, err
+	}
+	row := p.journal.db.QueryRowContext(ctx, journalSelect+" WHERE j.trace_id=?", traceID)
+	record, err := readRecord(row, c.region, account)
+	if err != nil {
+		return false, err
+	}
+	if record.BindingID != c.binding || c.binding == "" || record.Model != PreviewModel ||
+		(record.ToolName != "text_to_video" && record.ToolName != "image_to_video") {
+		return false, nil
+	}
+	args, err := record.QueryArgs()
+	if err != nil {
+		return false, err
+	}
+	resp, err := b.queryTask(ctx, account, args)
+	if err != nil {
+		return false, err
+	}
+	_, err = resp.currentDraft()
+	return err == nil, nil
 }

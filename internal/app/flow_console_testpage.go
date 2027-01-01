@@ -280,35 +280,9 @@ func (s *flowTestPageService) runTestJob(
 	if rt != nil {
 		baseURLFn = rt.effectivePublicBaseURL
 	}
-	persister := NewStagingPersisterWithOptions(assetStore, baseURLFn, flowHTTPClient, MediaPersistOptions{})
-	persistedURLs, err := persister(runCtx, spec.Kind, status.MediaURLs)
+	assets, err := persistTestAssets(runCtx, assetStore, baseURLFn, flowHTTPClient, MediaPersistOptions{}, spec.Kind, status.MediaURLs)
 	if err != nil {
-		fail(fmt.Errorf("persist generated media: %w", err))
-		return
-	}
-
-	assets := make([]gateway.FlowTestAsset, 0, len(persistedURLs))
-	for _, rawURL := range persistedURLs {
-		assetID, ok := localStagedAssetID(rawURL)
-		if !ok {
-			continue
-		}
-		statCtx, statCancel := context.WithTimeout(context.WithoutCancel(runCtx), 10*time.Second)
-		meta, statErr := assetStore.Stat(statCtx, assetID)
-		statCancel()
-		if statErr != nil {
-			fail(fmt.Errorf("stat saved asset %s: %w", assetID, statErr))
-			return
-		}
-		assets = append(assets, gateway.FlowTestAsset{
-			AssetID:   assetID,
-			URL:       rawURL,
-			MimeType:  meta.MimeType,
-			SizeBytes: meta.SizeBytes,
-		})
-	}
-	if len(assets) == 0 {
-		fail(fmt.Errorf("failed to persist any generated media asset"))
+		fail(err)
 		return
 	}
 
