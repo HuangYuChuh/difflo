@@ -23,7 +23,7 @@ func TestObservedUploadContract(t *testing.T) {
 	fixture(t, RegionCN, "upload_result", &result)
 	media, err := url.Parse(result.Data["url"])
 	if err != nil || media.Path != "" || media.RawQuery != "" || media.Scheme != "https" ||
-		!slices.Contains(verifiedHosts[RegionCN].reference, media.Host) ||
+		!RegionCN.validReferenceURL(result.Data["url"]+"/probe.png", nil) ||
 		result.Data["fileSize"] != "float64" || result.Data["fileType"] != "string" {
 		t.Fatal("上传响应结构或域名发生变化")
 	}
@@ -48,11 +48,11 @@ func TestObservedPendingTasks(t *testing.T) {
 
 func TestRegionGenerationAndProxyRules(t *testing.T) {
 	t.Parallel()
-	if !RegionCN.GenerationReady() || RegionGlobal.GenerationReady() || Region("").GenerationReady() {
+	if !RegionCN.GenerationReady() || !RegionGlobal.GenerationReady() || Region("").GenerationReady() {
 		t.Fatal("只有已核验三类媒体域名的区域能生成")
 	}
-	if _, err := NewGenerationClient(RegionGlobal, newTestStore(t), nil); err == nil {
-		t.Fatal("核实媒体域名前不能申请海外生成授权")
+	if _, err := NewGenerationClient(RegionGlobal, newTestStore(t), nil); err != nil {
+		t.Fatal("海外区域已解锁生成授权", err)
 	}
 	direct := true
 	proxy := false
@@ -105,7 +105,7 @@ func TestObservedGenerationContracts(t *testing.T) {
 			t.Fatal("成品字段或状态不符", tool)
 		}
 		u, err := url.Parse(task.Works[0].URL)
-		if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.Path != "" || !slices.Contains(verifiedHosts[RegionCN].result, u.Host) {
+		if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.Path != "" || !RegionCN.ValidResultURL(task.Works[0].URL+"/probe.png") {
 			t.Fatal("脱敏域名不在中国站清单内", tool)
 		}
 		if _, err := c.status(task, adapter.UpstreamReceipt{MediaKind: domain.MediaAudio}); err == nil ||

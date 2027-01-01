@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
@@ -24,11 +25,14 @@ type AccountConfig struct {
 }
 
 type Config struct {
-	Accounts    map[string]AccountConfig
-	Vault       vault.Vault
-	Assets      staging.AssetStore
-	JournalPath string
-	BypassProxy *bool
+	Accounts           map[string]AccountConfig
+	Vault              vault.Vault
+	Assets             staging.AssetStore
+	JournalPath        string
+	BypassProxy        *bool
+	ExtraMediaDomains  []string
+	CapabilityCacheTTL time.Duration
+	Clock              func() time.Time
 }
 
 type accountClient struct {
@@ -37,34 +41,30 @@ type accountClient struct {
 }
 
 type Provider struct {
-	accounts map[string]accountClient
-	assets   staging.AssetStore
-	journal  *SubmitJournal
+	mu                sync.RWMutex
+	accounts          map[string]accountClient
+	vault             vault.Vault
+	assets            staging.AssetStore
+	journal           *SubmitJournal
+	bypassProxy       *bool
+	extraMediaDomains []string
+	cache             *capabilityCache
 }
 
 var _ adapter.ProviderAdapter = (*Provider)(nil)
 
 func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
-	p := &Provider{accounts: make(map[string]accountClient), assets: cfg.Assets}
+	p := &Provider{
+		accounts:          make(map[string]accountClient),
+		vault:             cfg.Vault,
+		assets:            cfg.Assets,
+		bypassProxy:       cfg.BypassProxy,
+		extraMediaDomains: NormalizeMediaDomains(cfg.ExtraMediaDomains),
+		cache:             newCapabilityCache(cfg.CapabilityCacheTTL, cfg.Clock),
+	}
 	for account, a := range cfg.Accounts {
-		if err := a.Region.ValidateAccount(account); err != nil {
+		if err := p.UpsertAccount(account, a); err != nil {
 			return nil, err
-		}
-		create := New
-		if a.Region.GenerationReady() {
-			create = NewGenerationClient
-		}
-		client, err := create(a.Region, cfg.Vault, cfg.BypassProxy)
-		if err != nil {
-			return nil, err
-		}
-		client.binding, err = client.accountBinding(account)
-		if err != nil {
-			return nil, err
-		}
-		p.accounts[account] = accountClient{
-			Client:        client,
-			watermarkFree: a.PreferWatermarkFree == nil || *a.PreferWatermarkFree,
 		}
 	}
 	journal, err := OpenSubmitJournal(ctx, cfg.JournalPath)
@@ -75,11 +75,179 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 	return p, nil
 }
 
+func (p *Provider) newAccountClient(account string, a AccountConfig) (accountClient, error) {
+	if err := a.Region.ValidateAccount(account); err != nil {
+		return accountClient{}, err
+	}
+	create := New
+	if a.Region.GenerationReady() {
+		create = NewGenerationClient
+	}
+	client, err := create(a.Region, p.vault, p.bypassProxy)
+	if err != nil {
+		return accountClient{}, err
+	}
+	client.SetExtraMediaDomains(p.extraMediaDomains)
+	client.SetCapabilityCache(p.cache)
+	client.binding, err = client.accountBinding(account)
+	if err != nil {
+		return accountClient{}, err
+	}
+	return accountClient{
+		Client:        client,
+		watermarkFree: a.PreferWatermarkFree == nil || *a.PreferWatermarkFree,
+	}, nil
+}
+
+// UpsertAccount adds or replaces a Kling account client at runtime without restarting.
+// Re-configuring the same account preserves its rate limiter when region and binding match.
+func (p *Provider) UpsertAccount(account string, a AccountConfig) error {
+	next, err := p.newAccountClient(account, a)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	prev, had := p.accounts[account]
+	if had && prev.region == next.region && prev.binding == next.binding {
+		next.Client = &Client{
+			scopes:            prev.scopes,
+			region:            prev.region,
+			origin:            prev.origin,
+			prefix:            prev.prefix,
+			binding:           next.binding,
+			extraMediaDomains: p.extraMediaDomains,
+			cache:             p.cache,
+			store:             prev.store,
+			auth:              prev.auth,
+			mcp:               prev.mcp,
+			legacy:            prev.legacy,
+			uploadHTTP:        prev.uploadHTTP,
+		}
+	} else if had {
+		p.cache.invalidateAccount(account)
+	}
+	p.accounts[account] = next
+	p.mu.Unlock()
+	return nil
+}
+
+// RemoveAccount removes a Kling account from the live provider and clears its capability cache.
+func (p *Provider) RemoveAccount(account string) {
+	p.mu.Lock()
+	delete(p.accounts, account)
+	p.cache.invalidateAccount(account)
+	p.mu.Unlock()
+}
+
+// RefreshAccountBinding reloads the account's OAuth binding from the vault and invalidates its cache
+// when the binding changes.
+func (p *Provider) RefreshAccountBinding(account string) (string, error) {
+	p.mu.RLock()
+	c, ok := p.accounts[account]
+	p.mu.RUnlock()
+	if !ok {
+		return "", fmt.Errorf("%w: kling account not configured", adapter.ErrCandidateIneligible)
+	}
+	binding, err := c.accountBinding(account)
+	if err != nil {
+		return "", err
+	}
+	p.mu.Lock()
+	cur, exists := p.accounts[account]
+	if !exists {
+		p.mu.Unlock()
+		return "", fmt.Errorf("%w: kling account not configured", adapter.ErrCandidateIneligible)
+	}
+	changed := cur.binding != binding
+	updated := *cur.Client
+	updated.binding = binding
+	cur.Client = &updated
+	p.accounts[account] = cur
+	region := cur.region
+	if changed {
+		p.cache.invalidateAccount(account)
+	}
+	p.mu.Unlock()
+	if binding == "" {
+		return string(region) + ":unbound:" + account, nil
+	}
+	return string(region) + ":" + binding, nil
+}
+
+func (p *Provider) refreshBindingIfUnbound(account string, region Region, candidateBinding string) (string, error) {
+	if candidateBinding == "" {
+		return "", nil
+	}
+	p.mu.RLock()
+	c, ok := p.accounts[account]
+	p.mu.RUnlock()
+	if !ok {
+		return "", fmt.Errorf("%w: kling account not configured", adapter.ErrCandidateIneligible)
+	}
+	bound, err := c.store.Get(BindingPrefix + string(region) + "/" + account)
+	if err != nil && !errors.Is(err, vault.ErrSecretNotFound) {
+		return "", err
+	}
+	if !bound.IsEmpty() && bound.Expose() != candidateBinding {
+		return "", ErrJournalAffinity
+	}
+	p.mu.Lock()
+	cur, exists := p.accounts[account]
+	if !exists {
+		p.mu.Unlock()
+		return "", fmt.Errorf("%w: kling account not configured", adapter.ErrCandidateIneligible)
+	}
+	if cur.region != region {
+		p.mu.Unlock()
+		return "", ErrJournalAffinity
+	}
+	if cur.binding != "" && cur.binding != candidateBinding {
+		p.mu.Unlock()
+		return "", ErrJournalAffinity
+	}
+	changed := cur.binding != candidateBinding
+	updated := *cur.Client
+	updated.binding = candidateBinding
+	cur.Client = &updated
+	p.accounts[account] = cur
+	if changed {
+		p.cache.invalidateAccount(account)
+	}
+	p.mu.Unlock()
+	return candidateBinding, nil
+}
+
+// InvalidateCache clears cached who_am_i and tools/list entries for account (or all accounts when empty).
+func (p *Provider) InvalidateCache(account string) {
+	p.cache.invalidateAccount(account)
+}
+
+// SetClock replaces the capability cache clock for deterministic testing.
+func (p *Provider) SetClock(now func() time.Time) {
+	p.cache.setClock(now)
+}
+
+// SetCapabilityCacheTTL overrides the capability cache TTL.
+func (p *Provider) SetCapabilityCacheTTL(ttl time.Duration) {
+	p.cache.setTTL(ttl)
+}
+
+// AccountRegion returns the configured region for account, if present.
+func (p *Provider) AccountRegion(account string) (Region, bool) {
+	p.mu.RLock()
+	c, ok := p.accounts[account]
+	p.mu.RUnlock()
+	if !ok {
+		return "", false
+	}
+	return c.region, true
+}
+
 func (p *Provider) Name() string                { return ProviderName }
 func (p *Provider) Channel() domain.ChannelKind { return domain.ChannelOfficialMCP }
 func (p *Provider) Close() error                { return p.journal.Close() }
 
-// 可灵官方要求视频在提交后和两次查询之间至少等待 15 秒。
+// Kling requires at least 15s between video submission and subsequent polls.
 func (*Provider) MinPollInterval(kind domain.MediaKind) time.Duration {
 	return minPollInterval(kind)
 }
@@ -91,10 +259,13 @@ func minPollInterval(kind domain.MediaKind) time.Duration {
 	return 5 * time.Second
 }
 
-// BindingID 在同一区域内按真实身份合并账号。无授权的名称不参与身份合并。
+// BindingID merges aliases representing the same user identity within a region.
+// Unauthenticated accounts retain an isolated unbound key.
 func (p *Provider) BindingID(account string) string {
+	p.mu.RLock()
 	c := p.accounts[account]
-	if c.binding == "" {
+	p.mu.RUnlock()
+	if c.Client == nil || c.binding == "" {
 		return string(c.region) + ":unbound:" + account
 	}
 	return string(c.region) + ":" + c.binding
@@ -108,7 +279,9 @@ func (p *Provider) Capabilities() domain.CapabilitySet {
 }
 
 func (p *Provider) account(id string) (accountClient, error) {
+	p.mu.RLock()
 	c, ok := p.accounts[id]
+	p.mu.RUnlock()
 	if !ok {
 		return accountClient{}, fmt.Errorf("%w: kling account not configured", adapter.ErrCandidateIneligible)
 	}
@@ -151,4 +324,14 @@ func (c accountClient) balance(ctx context.Context, account string, b authorizat
 		return 0, errors.New("kling: invalid credit balance or changed account")
 	}
 	return *credit.Remaining, nil
+}
+
+// InspectAccount returns the non-secret status summary (region, auth state, membership, credits)
+// for account without exposing upstream user IDs or tokens.
+func (p *Provider) InspectAccount(ctx context.Context, account string) (Report, error) {
+	c, err := p.account(account)
+	if err != nil {
+		return Report{}, err
+	}
+	return c.Check(ctx, account)
 }

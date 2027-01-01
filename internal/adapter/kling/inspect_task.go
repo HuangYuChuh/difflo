@@ -60,7 +60,7 @@ func (c *Client) taskReport(resource string, r queryResponse) (TaskReport, error
 		default:
 			return empty, errors.New("kling: unrecognized task media type")
 		}
-		_, trusted := w.resultURL(c.region, true)
+		_, trusted := w.resultURL(c.region, true, c.extraMediaDomains)
 		item := WorkReport{Kind: w.ContentType, Hosts: []string{}, Trusted: trusted, CanFinalize: draftErr == nil}
 		for _, raw := range []string{w.URL, w.WatermarkFree, w.AudioMP3, w.AudioWAV} {
 			if raw == "" {

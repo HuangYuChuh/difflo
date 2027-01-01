@@ -30,16 +30,34 @@ const (
 )
 
 type Client struct {
-	scopes     string
-	region     Region
-	origin     string
-	prefix     string
-	binding    string
-	store      vault.Vault
-	auth       *mcpclient.OAuthClient
-	mcp        *mcpclient.Client
-	legacy     *mcpclient.Client
-	uploadHTTP *http.Client
+	scopes            string
+	region            Region
+	origin            string
+	prefix            string
+	binding           string
+	extraMediaDomains []string
+	cache             *capabilityCache
+	store             vault.Vault
+	auth              *mcpclient.OAuthClient
+	mcp               *mcpclient.Client
+	legacy            *mcpclient.Client
+	uploadHTTP        *http.Client
+}
+
+func (c *Client) SetExtraMediaDomains(domains []string) *Client {
+	c.extraMediaDomains = NormalizeMediaDomains(domains)
+	return c
+}
+
+func (c *Client) SetCapabilityCache(cache *capabilityCache) *Client {
+	c.cache = cache
+	return c
+}
+
+func (c *Client) invalidateCache(account string) {
+	if c != nil && c.cache != nil {
+		c.cache.invalidateAccount(account)
+	}
 }
 
 func (c *Client) Region() Region { return c.region }

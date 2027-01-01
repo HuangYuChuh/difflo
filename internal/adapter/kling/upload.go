@@ -83,7 +83,7 @@ func (c accountClient) sendAsset(ctx context.Context, ticket uploadTicket, asset
 	if time.Until(ticket.validUntil()) <= 15*time.Second {
 		return "", errors.New("kling: upload ticket expired or expiring")
 	}
-	if !trustedMediaURL(ticket.URL, verifiedHosts[c.region].upload) {
+	if !c.region.validUploadURL(ticket.URL, c.extraMediaDomains) {
 		return "", errors.New("kling: untrusted upload host")
 	}
 	form, err := BuildUploadForm(asset, vault.NewSecretString(ticket.Ticket))
@@ -112,10 +112,14 @@ func (c accountClient) sendAsset(ctx context.Context, ticket uploadTicket, asset
 	if err != nil || len(body) > maxResult {
 		return "", errors.New("kling: invalid upload response")
 	}
-	return c.region.referenceURL(body, asset.Meta)
+	return c.region.referenceURL(body, asset.Meta, c.extraMediaDomains)
 }
 
-func (r Region) referenceURL(body []byte, meta staging.AssetMeta) (string, error) {
+func (r Region) referenceURL(body []byte, meta staging.AssetMeta, extra ...[]string) (string, error) {
+	var extras []string
+	if len(extra) > 0 {
+		extras = extra[0]
+	}
 	var ref struct {
 		Status int `json:"status"`
 		Result int `json:"result"`
@@ -127,7 +131,7 @@ func (r Region) referenceURL(body []byte, meta staging.AssetMeta) (string, error
 	}
 	kind, _, _ := strings.Cut(meta.MimeType, "/")
 	if err := json.Unmarshal(body, &ref); err != nil || ref.Status != http.StatusOK || ref.Result != 1 ||
-		ref.Data.Kind != kind || ref.Data.Size != meta.SizeBytes || !trustedMediaURL(ref.Data.URL, verifiedHosts[r].reference) {
+		ref.Data.Kind != kind || ref.Data.Size != meta.SizeBytes || !r.validReferenceURL(ref.Data.URL, extras) {
 		return "", errors.New("kling: missing or untrusted reference URL")
 	}
 	return ref.Data.URL, nil

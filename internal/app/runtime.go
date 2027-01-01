@@ -53,6 +53,7 @@ type Config struct {
 	PersistOutputs           bool
 	MediaHTTPClient          *http.Client
 	KlingBypassProxy         *bool
+	KlingExtraMediaDomains   []string
 	FlowSessions             *flow.SessionManager
 	FlowCookieRotateInterval *time.Duration
 	FlowConsole              gateway.FlowConsoleService
@@ -95,6 +96,7 @@ type Runtime struct {
 	inspection       []domain.AccountState
 	adaptersByName   map[string]adapter.ProviderAdapter
 	Vault            vault.Vault
+	KlingConsole     KlingConsoleService
 	FlowSessions     *flow.SessionManager
 	AssetStore       staging.AssetStore
 	AssetPrunePolicy staging.PrunePolicy
@@ -275,7 +277,10 @@ func buildRuntime(ctx context.Context, cfg Config, autoRecover bool) (*Runtime, 
 	if cfg.PersistOutputs && engineCfg.MediaPersister == nil {
 		// 任务只保存素材路径。响应时再使用当前网关地址，避免把端口或代理前缀永久写入新任务。
 		engineCfg.MediaPersister = NewStagingPersisterWithOptions(assetStore, nil,
-			cfg.MediaHTTPClient, MediaPersistOptions{KlingBypassProxy: cfg.KlingBypassProxy})
+			cfg.MediaHTTPClient, MediaPersistOptions{
+				KlingBypassProxy:       cfg.KlingBypassProxy,
+				KlingExtraMediaDomains: cfg.KlingExtraMediaDomains,
+			})
 	}
 
 	mcpOpts := slices.Clone(cfg.MCPOptions)

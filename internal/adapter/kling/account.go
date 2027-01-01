@@ -175,7 +175,11 @@ func (c *Client) accessFor(ctx context.Context, account string, required string)
 	}
 	if current.Subject.Expose() != bundle.Subject.Expose() || current.Resource != bundle.Resource ||
 		current.TokenEndpoint != bundle.TokenEndpoint {
+		c.invalidateCache(account)
 		return empty, errors.New("kling: saved identity or region changed")
+	}
+	if current.AccessToken.Expose() != bundle.AccessToken.Expose() {
+		c.invalidateCache(account)
 	}
 	if required == GenerationScopes && (c.scopes != GenerationScopes || !c.canGenerate(current)) {
 		return empty, errors.New("kling: log in with --allow-generation")

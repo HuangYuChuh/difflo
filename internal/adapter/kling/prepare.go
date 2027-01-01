@@ -120,24 +120,59 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	if err != nil {
 		return empty, err
 	}
-	if c.binding == "" || c.binding != c.store.BindingID(c.prefix, b.Subject) {
+	subjectBinding := c.store.BindingID(c.prefix, b.Subject)
+	if c.binding == "" {
+		refreshed, refErr := p.refreshBindingIfUnbound(account, c.region, subjectBinding)
+		if refErr != nil {
+			return empty, refErr
+		}
+		c.binding = refreshed
+	}
+	if c.binding == "" || c.binding != subjectBinding {
 		return empty, fmt.Errorf("%w: reload newly linked account before generation", adapter.ErrCandidateIneligible)
 	}
-	discovery := map[string]any{"taskTraceId": trace.String()}
+	var toolFilter []string
 	if spec.Kind != domain.MediaAudio && spec.Draft == nil {
-		discovery["tools"] = []string{tool}
+		toolFilter = []string{tool}
 	}
-	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i", discovery)
-	if err != nil {
-		return empty, err
+	whoKey := whoAmICacheKey{
+		account:    account,
+		binding:    c.binding,
+		region:     c.region,
+		resource:   b.Resource,
+		toolFilter: makeToolFilterKey(toolFilter),
 	}
-	var id identity
-	if err := json.Unmarshal(raw, &id); err != nil || id.User.ID <= 0 ||
-		strconv.FormatInt(id.User.ID, 10) != b.Subject.Expose() || id.Models == nil {
+	id, cacheHit := p.cache.getWhoAmI(whoKey)
+	if !cacheHit {
+		discovery := map[string]any{"taskTraceId": trace.String()}
+		if len(toolFilter) > 0 {
+			discovery["tools"] = toolFilter
+		}
+		raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "who_am_i", discovery)
+		if err != nil {
+			return empty, err
+		}
+		if err := json.Unmarshal(raw, &id); err != nil || id.User.ID <= 0 ||
+			strconv.FormatInt(id.User.ID, 10) != b.Subject.Expose() || id.Models == nil {
+			p.cache.invalidateAccount(account)
+			return empty, errors.New("kling: invalid model catalog or changed account")
+		}
+		p.cache.setWhoAmI(whoKey, id)
+	} else if id.User.ID <= 0 || strconv.FormatInt(id.User.ID, 10) != b.Subject.Expose() || id.Models == nil {
+		p.cache.invalidateAccount(account)
 		return empty, errors.New("kling: invalid model catalog or changed account")
 	}
+	toolsKey := capabilityCacheKey{
+		account:  account,
+		binding:  c.binding,
+		region:   c.region,
+		resource: b.Resource,
+	}
 	if spec.Kind == domain.MediaAudio || spec.Draft != nil || spec.Model == PreviewModel {
-		if err := b.requireTool(ctx, account, tool, id.Models); err != nil {
+		if err := b.requireTool(ctx, account, tool, id.Models, p.cache, toolsKey); err != nil {
+			if errors.Is(err, adapter.ErrCandidateIneligible) {
+				p.cache.invalidateAccount(account)
+			}
 			return empty, err
 		}
 	}
@@ -148,6 +183,7 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 		plan, err = id.Models.PlanTool(tool, spec, refs)
 	}
 	if err != nil {
+		p.cache.invalidateAccount(account)
 		return empty, fmt.Errorf("%w: %w", adapter.ErrCandidateIneligible, err)
 	}
 	before, err := p.journal.observe(ctx, c.region, account, c.binding)
@@ -192,12 +228,18 @@ func (p *Provider) Prepare(ctx context.Context, account string, spec domain.JobS
 	}, nil
 }
 
-func (b authorization) requireTool(ctx context.Context, account, name string, catalog ModelCatalog) error {
-	tools, err := b.remote.ListTools(ctx, account, b.AccessToken)
-	if err != nil {
-		return errors.New("kling: cannot verify current tool list")
+func (b authorization) requireTool(ctx context.Context, account, name string, catalog ModelCatalog, cache *capabilityCache, key capabilityCacheKey) error {
+	tools, ok := cache.getToolsList(key)
+	if !ok {
+		var err error
+		tools, err = b.remote.ListTools(ctx, account, b.AccessToken)
+		if err != nil {
+			return errors.New("kling: cannot verify current tool list")
+		}
+		cache.setToolsList(key, tools)
 	}
 	if !slices.Contains(catalog.generationTools(tools), name) {
+		cache.invalidateAccount(account)
 		return fmt.Errorf("%w: kling account does not have %s", adapter.ErrCandidateIneligible, name)
 	}
 	return nil

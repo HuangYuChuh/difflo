@@ -231,7 +231,7 @@ func (c accountClient) status(r queryResponse, receipt adapter.UpstreamReceipt) 
 			if (receipt.MediaKind != "" || kind == domain.MediaAudio) && kind != receipt.MediaKind {
 				return adapter.UpstreamStatus{}, errors.New("kling: work type does not match submitted task")
 			}
-			raw, valid := item.resultURL(c.region, c.watermarkFree)
+			raw, valid := item.resultURL(c.region, c.watermarkFree, c.extraMediaDomains)
 			if !valid {
 				return adapter.UpstreamStatus{}, errors.New("kling: missing or untrusted work URL")
 			}
