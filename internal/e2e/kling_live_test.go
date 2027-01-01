@@ -13,6 +13,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/app"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -82,7 +83,12 @@ func TestLiveKlingReconcile(t *testing.T) {
 	if status.Phase != domain.PhaseSucceeded || len(status.MediaURLs) == 0 {
 		t.Fatalf("原任务尚无可用作品，状态为 %s", status.Phase)
 	}
-	saved, err := app.NewStagingPersister(assets, nil, nil)(ctx, receipt.MediaKind, status.MediaURLs)
+	persistCtx := engine.WithPersistJobMeta(ctx, engine.PersistJobMeta{
+		Provider:      kling.ProviderName,
+		AccountID:     receipt.AccountID,
+		UpstreamJobID: receipt.UpstreamJobID,
+	})
+	saved, err := app.NewStagingPersister(assets, nil, nil)(persistCtx, receipt.MediaKind, status.MediaURLs)
 	if err != nil || len(saved) != len(status.MediaURLs) {
 		t.Fatal("作品未完整保存", err)
 	}

@@ -33,6 +33,7 @@ type Config struct {
 	ExtraMediaDomains  []string
 	CapabilityCacheTTL time.Duration
 	Clock              func() time.Time
+	Transport          http.RoundTripper
 }
 
 type accountClient struct {
@@ -49,6 +50,7 @@ type Provider struct {
 	bypassProxy       *bool
 	extraMediaDomains []string
 	cache             *capabilityCache
+	transport         http.RoundTripper
 	loginClientFn     func(account string, region Region, allowGeneration bool) (*Client, error)
 }
 
@@ -62,6 +64,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 		bypassProxy:       cfg.BypassProxy,
 		extraMediaDomains: NormalizeMediaDomains(cfg.ExtraMediaDomains),
 		cache:             newCapabilityCache(cfg.CapabilityCacheTTL, cfg.Clock),
+		transport:         cfg.Transport,
 	}
 	for account, a := range cfg.Accounts {
 		if err := p.UpsertAccount(account, a); err != nil {
@@ -80,11 +83,11 @@ func (p *Provider) newAccountClient(account string, a AccountConfig) (accountCli
 	if err := a.Region.ValidateAccount(account); err != nil {
 		return accountClient{}, err
 	}
-	create := New
+	scopes := ReadScopes
 	if a.Region.GenerationReady() {
-		create = NewGenerationClient
+		scopes = GenerationScopes
 	}
-	client, err := create(a.Region, p.vault, p.bypassProxy)
+	client, err := newClientWithBaseTransport(a.Region, p.vault, p.bypassProxy, scopes, p.transport)
 	if err != nil {
 		return accountClient{}, err
 	}

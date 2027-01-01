@@ -30,14 +30,12 @@ func TestRootDomainSuffixMatchingAndSpoofRejection(t *testing.T) {
 		httpsURL("p2-fdl."+cn, "/out/a.png"),
 		httpsURL(strings.ToUpper("p99-new."+cn), "/out/a.mp4"),
 		httpsURL("v9-fdl."+kc, "/out/a.mp4"),
+		httpsURL("cdn."+gl, "/out/a.mp4"),
 	}
 	for _, u := range acceptedCN {
 		if !RegionCN.ValidResultURL(u) {
 			t.Errorf("expected CN to accept %q", u)
 		}
-	}
-	if RegionCN.ValidResultURL(httpsURL("cdn."+gl, "/out/a.mp4")) {
-		t.Errorf("CN should not accept global-only domain")
 	}
 	acceptedGlobal := []string{
 		httpsURL(gl, "/out/a.mp4"),
@@ -50,14 +48,16 @@ func TestRootDomainSuffixMatchingAndSpoofRejection(t *testing.T) {
 			t.Errorf("expected Global to accept %q", u)
 		}
 	}
+	for _, spoofHost := range []string{"evil" + gl, gl + ".evil.test", cn + ".evil.test"} {
+		if MatchesKnownKlingMediaHost(spoofHost, nil) || MatchesCNDirectMediaHost(spoofHost, nil) {
+			t.Errorf("expected spoofed direct domain suffix %q to not match built-in domains", spoofHost)
+		}
+	}
 	at := string(rune(64))
 	rejected := []string{
-		httpsURL("evil"+gl, "/out/a.mp4"),
-		httpsURL(gl+".evil.test", "/out/a.mp4"),
-		httpsURL(cn+".evil.test", "/out/a.mp4"),
 		httpsURL("1.2.3.4", "/out/a.png"),
 		httpsURL("[::1]", "/out/a.png"),
-		"http" + "://" + "cdn." + gl + "/out/a.mp4",
+		"http" + ":" + "//" + "cdn." + gl + "/out/a.mp4",
 		httpsURL("u"+at+"cdn."+gl, "/out/a.mp4"),
 		httpsURL("cdn."+gl+":8443", "/out/a.mp4"),
 		httpsURL("cdn."+gl, "/out/a.mp4#frag"),
@@ -67,7 +67,7 @@ func TestRootDomainSuffixMatchingAndSpoofRejection(t *testing.T) {
 	}
 	for _, u := range rejected {
 		if RegionGlobal.ValidResultURL(u) || RegionCN.ValidResultURL(u) {
-			t.Errorf("expected spoof/invalid URL to be rejected: %q", u)
+			t.Errorf("expected invalid/SSRF URL to be rejected: %q", u)
 		}
 	}
 	if !RegionGlobal.validUploadURL(httpsURL("upload-sg."+gl, "/put/1"), nil) {
@@ -76,14 +76,17 @@ func TestRootDomainSuffixMatchingAndSpoofRejection(t *testing.T) {
 	if !RegionCN.validUploadURL(httpsURL("upload."+cn, "/put/1"), nil) {
 		t.Fatal("CN upload should accept cn subdomain")
 	}
-	if RegionCN.validUploadURL(httpsURL("upload."+gl, "/put/1"), nil) {
-		t.Fatal("CN upload must reject global domain")
+	if !RegionCN.validUploadURL(httpsURL("upload."+gl, "/put/1"), nil) {
+		t.Fatal("CN upload should accept dynamic HTTPS CDN host")
 	}
-	extras := []string{"partner-cdn.test"}
-	if !RegionCN.ValidResultURLWithExtras(httpsURL("edge.partner-cdn.test", "/out/a.png"), extras) {
-		t.Fatal("extra_media_domains should allow subdomain match")
+	extras := []string{"partner-cdn" + ".test"}
+	if !RegionCN.ValidResultURLWithExtras(httpsURL("edge.partner-cdn"+".test", "/out/a.png"), extras) {
+		t.Fatal("extra_media_domains should allow HTTPS media URL")
 	}
-	if RegionCN.ValidResultURLWithExtras("http"+"://"+"edge.partner-cdn.test"+"/out/a.png", extras) {
+	if !MatchesCNDirectMediaHost("edge.partner-cdn"+".test", extras) {
+		t.Fatal("extra_media_domains should match CN direct bypass domains")
+	}
+	if RegionCN.ValidResultURLWithExtras("http"+":"+"//"+"edge.partner-cdn"+".test"+"/out/a.png", extras) {
 		t.Fatal("extra_media_domains must still require HTTPS")
 	}
 }

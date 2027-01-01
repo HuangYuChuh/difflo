@@ -50,13 +50,14 @@ type JournalRecord struct {
 
 // 仅首次写入者持有修改权。按幂等键跨账号去重，重启后通过原账号查询。
 type Submission struct {
-	journal *SubmitJournal
-	tool    string
-	region  Region
-	account string
-	binding string
-	hash    [sha256.Size]byte
-	trace   uuid.UUID
+	journal      *SubmitJournal
+	tool         string
+	region       Region
+	account      string
+	binding      string
+	hash         [sha256.Size]byte
+	trace        uuid.UUID
+	onInvalidate func()
 }
 
 func (s *Submission) TaskTraceID() uuid.UUID { return s.trace }

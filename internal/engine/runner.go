@@ -141,7 +141,7 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 		} else if isExternalInfraError(rejectErr) {
 			lastCode = errorCodeFrom(rejectErr, "external_infra_failed")
 		} else if isTransientThrottleError(rejectErr) {
-			lastCode = "flow_rate_limited"
+			lastCode = errorCodeFrom(rejectErr, "flow_rate_limited")
 		} else if isUnusualActivityError(rejectErr) {
 			lastCode = errorCodeFrom(rejectErr, "flow_captcha_failed")
 		} else {
@@ -170,7 +170,7 @@ func (e *Engine) executeWithPreCommitFailover(jobCtx context.Context, entry *job
 		}
 	}
 
-	if invalidSpecErr != nil && failedStage == "preparation" {
+	if invalidSpecErr != nil && (failedStage == "preparation" || lastCode == "candidate_ineligible") {
 		lastCode = "invalid_parameter"
 		lastErr = invalidSpecErr
 	}
@@ -655,6 +655,15 @@ func (e *Engine) settleIfTerminal(
 		mediaURLs := status.MediaURLs
 		if e.cfg.MediaPersister != nil && len(mediaURLs) > 0 {
 			persistCtx, cancel := context.WithTimeout(e.bgCtx, e.cfg.PersistTimeout)
+			var upstreamJobID string
+			if job.Receipt != nil {
+				upstreamJobID = job.Receipt.UpstreamJobID
+			}
+			persistCtx = WithPersistJobMeta(persistCtx, PersistJobMeta{
+				Provider:      job.Provider,
+				AccountID:     job.AccountID,
+				UpstreamJobID: upstreamJobID,
+			})
 			persisted, pErr := e.cfg.MediaPersister(persistCtx, job.Spec.Kind, mediaURLs)
 			cancel()
 			if pErr != nil {

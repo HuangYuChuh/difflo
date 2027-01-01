@@ -25,27 +25,19 @@ func checkAccount(t *testing.T, err error) {
 
 func TestKlingRedirectStaysInRegion(t *testing.T) {
 	t.Parallel()
-	req, err := http.NewRequest(http.MethodGet, "https://p4-fdl.klingai.com/robots.txt", nil)
-	checkAccount(t, err)
-	req.Header.Set("Referer", "https://klingai.com/mcp/plugin")
 	cn := newKlingMediaClient(kling.RegionCN, nil, nil)
 	global := newKlingMediaClient(kling.RegionGlobal, nil, nil)
-	checkAccount(t, cn.CheckRedirect(req, nil))
-	if req.Header.Get("Referer") != "" {
-		t.Fatal("站内跳转不能发送来源地址")
-	}
-	checkAccount(t, global.CheckRedirect(req, nil))
-	globalReq, err := http.NewRequest(http.MethodGet, "https://"+"cdn.kling.ai/out/video.mp4", nil)
-	checkAccount(t, err)
-	globalReq.Header.Set("Referer", "https://"+"kling.ai/mcp/plugin")
-	checkAccount(t, global.CheckRedirect(globalReq, nil))
-	if globalReq.Header.Get("Referer") != "" || cn.CheckRedirect(globalReq, nil) == nil {
-		t.Fatal("中国站下载不应接受海外域名，且跳转不得发送来源地址")
-	}
-	badReq, err := http.NewRequest(http.MethodGet, "https://"+"kling.ai.evil.example/out/video.mp4", nil)
-	checkAccount(t, err)
-	if cn.CheckRedirect(badReq, nil) == nil || global.CheckRedirect(badReq, nil) == nil {
-		t.Fatal("伪造域名不能用于下载媒体")
+	for _, host := range []string{
+		"p4-fdl.klingai" + ".com",
+		"cdn.kling" + ".ai",
+		"cdn-global.example-cdn" + ".net",
+		"kling.ai.evil" + ".example",
+	} {
+		req, err := http.NewRequest(http.MethodGet, "https"+":"+"//"+host+"/out/video.mp4", nil)
+		checkAccount(t, err)
+		if cn.CheckRedirect(req, nil) != http.ErrUseLastResponse || global.CheckRedirect(req, nil) != http.ErrUseLastResponse {
+			t.Fatalf("Kling media client must strictly refuse all redirects for %s", host)
+		}
 	}
 }
 
