@@ -138,12 +138,21 @@ func (r Region) BypassProxy(override *bool) bool {
 }
 
 func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes string) (*Client, error) {
+	return newClientWithBaseTransport(region, store, bypassProxy, scopes, nil)
+}
+
+func newClientWithBaseTransport(region Region, store vault.Vault, bypassProxy *bool, scopes string, base http.RoundTripper) (*Client, error) {
 	origin, err := region.origin()
 	if err != nil {
 		return nil, err
 	}
 	direct := region.BypassProxy(bypassProxy)
-	client := mcpclient.NewHTTPClient(30*time.Second, direct)
+	var client *http.Client
+	if base != nil {
+		client = &http.Client{Timeout: 30 * time.Second, Transport: base}
+	} else {
+		client = mcpclient.NewHTTPClient(30*time.Second, direct)
+	}
 	return newClientWithOrigin(region, origin, store, direct, client, scopes)
 }
 
@@ -163,8 +172,14 @@ func newClientWithOrigin(region Region, origin string, store vault.Vault, direct
 	if store == nil {
 		return nil, mcpclient.ErrMissingVault
 	}
-	client.Transport = &regionalTransport{origin: origin, base: client.Transport}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	baseTransport := client.Transport
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
+	}
+	scopedClient := *client
+	scopedClient.Transport = &regionalTransport{origin: origin, base: baseTransport}
+	scopedClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = &scopedClient
 	prefix := TokenPrefix + string(region) + "/"
 	layout := mcpclient.PrefixKeyLayout(prefix, PendingPrefix+string(region)+"/")
 	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}, "query_tasks": {}}

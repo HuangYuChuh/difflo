@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -34,6 +36,10 @@ type MediaPersistOptions struct {
 	KlingExtraMediaDomains []string
 	MaxAttempts            int
 	Backoff                func(attempt int) time.Duration
+
+	klingLookup   mcpclient.LookupNetIPFunc
+	klingBaseDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	klingRootCAs  *x509.CertPool
 }
 
 func defaultMediaPersistOptions() MediaPersistOptions {
@@ -79,8 +85,9 @@ func NewStagingPersisterWithOptions(
 		client = newMediaDownloadHTTPClient()
 	}
 	klingExtras := kling.NormalizeMediaDomains(opts.KlingExtraMediaDomains)
-	klingCN := newKlingMediaClient(kling.RegionCN, opts.KlingBypassProxy, klingExtras)
-	klingGlobal := newKlingMediaClient(kling.RegionGlobal, opts.KlingBypassProxy, klingExtras)
+	klingCN := newKlingMediaClientWithDialer(kling.RegionCN, opts.KlingBypassProxy, klingExtras, opts.klingLookup, opts.klingBaseDial, opts.klingRootCAs)
+	klingGlobal := newKlingMediaClientWithDialer(kling.RegionGlobal, opts.KlingBypassProxy, klingExtras, opts.klingLookup, opts.klingBaseDial, opts.klingRootCAs)
+	klingSmart := newKlingSmartMediaClient(opts.KlingBypassProxy, klingExtras, opts.klingLookup, opts.klingBaseDial, opts.klingRootCAs)
 
 	return func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error) {
 		if ctx == nil {
@@ -89,6 +96,8 @@ func NewStagingPersisterWithOptions(
 		if len(mediaURLs) == 0 {
 			return nil, nil
 		}
+		jobMeta, _ := engine.PersistJobMetaFromContext(ctx)
+		metaProvider := strings.ToLower(strings.TrimSpace(jobMeta.Provider))
 		persisted := make([]string, 0, len(mediaURLs))
 		for idx, rawURL := range mediaURLs {
 			trimmed := strings.TrimSpace(rawURL)
@@ -107,15 +116,23 @@ func NewStagingPersisterWithOptions(
 				continue
 			}
 
-			download := client
-			if kling.RegionCN.ValidResultURLWithExtras(trimmed, klingExtras) {
-				download = klingCN
-			} else if kling.RegionGlobal.ValidResultURLWithExtras(trimmed, klingExtras) {
-				download = klingGlobal
+			download, isKling := selectMediaDownloadClient(
+				trimmed,
+				metaProvider,
+				jobMeta.UpstreamJobID,
+				httpClient != nil,
+				client,
+				klingCN,
+				klingGlobal,
+				klingSmart,
+				klingExtras,
+			)
+			if isKling && !kling.ValidMediaURL(trimmed) {
+				return nil, fmt.Errorf("media[%d]: failed to download Kling work", idx)
 			}
 			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, download, trimmed, idx, opts)
 			if err != nil {
-				if download == klingCN || download == klingGlobal {
+				if isKling {
 					return nil, fmt.Errorf("media[%d]: failed to download Kling work", idx)
 				}
 				return nil, fmt.Errorf("media[%d]: %s", idx, vault.Redact(err.Error()))
@@ -274,7 +291,7 @@ func fetchMediaOnce(
 		if ctx.Err() != nil {
 			return "", "", nil, ctx.Err()
 		}
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, mcpclient.ErrBlockedDestinationIP) {
 			return "", "", nil, err
 		}
 		return "", "", nil, &retryableMediaError{err: err}
@@ -348,17 +365,99 @@ func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
 	return fmt.Sprintf("output_%d", idx), mimeType, decoded, nil
 }
 
+func selectMediaDownloadClient(
+	rawURL string,
+	metaProvider string,
+	upstreamJobID string,
+	hasCustomClient bool,
+	fallback *http.Client,
+	klingCN *http.Client,
+	klingGlobal *http.Client,
+	klingSmart *http.Client,
+	klingExtras []string,
+) (*http.Client, bool) {
+	if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+		return fallback, false
+	}
+	if metaProvider == kling.ProviderName {
+		if hasCustomClient {
+			return fallback, true
+		}
+		switch {
+		case strings.HasPrefix(upstreamJobID, string(kling.RegionCN)+":"):
+			return klingCN, true
+		case strings.HasPrefix(upstreamJobID, string(kling.RegionGlobal)+":"):
+			return klingGlobal, true
+		default:
+			return klingSmart, true
+		}
+	}
+	if metaProvider != "" || hasCustomClient {
+		return fallback, false
+	}
+	if parsed, err := url.Parse(rawURL); err == nil {
+		host := parsed.Hostname()
+		if kling.MatchesCNDirectMediaHost(host, klingExtras) {
+			return klingCN, true
+		}
+		if kling.MatchesKnownKlingMediaHost(host, klingExtras) {
+			return klingGlobal, true
+		}
+	}
+	return fallback, false
+}
+
+func refuseMediaRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 func newKlingMediaClient(region kling.Region, bypass *bool, extra []string) *http.Client {
+	return newKlingMediaClientWithDialer(region, bypass, extra, nil, nil, nil)
+}
+
+func newKlingMediaClientWithDialer(
+	region kling.Region,
+	bypass *bool,
+	_ []string,
+	lookup mcpclient.LookupNetIPFunc,
+	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	rootCAs *x509.CertPool,
+) *http.Client {
 	direct := region.BypassProxy(bypass)
-	return mcpclient.NewSafeMediaHTTPClient(defaultMediaDownloadTimeout,
+	return mcpclient.NewSafeMediaHTTPClientWithDialer(
+		defaultMediaDownloadTimeout,
 		func(*url.URL) bool { return direct },
-		func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !region.ValidResultURLWithExtras(req.URL.String(), extra) {
-				return errors.New("kling: refused media redirect")
-			}
-			req.Header.Del("Referer")
-			return nil
-		})
+		refuseMediaRedirect,
+		lookup,
+		baseDial,
+		rootCAs,
+	)
+}
+
+func shouldBypassKlingSmartProxy(bypass *bool, extra []string, u *url.URL) bool {
+	if bypass != nil {
+		return *bypass
+	}
+	return u != nil && kling.MatchesCNDirectMediaHost(u.Hostname(), extra)
+}
+
+func newKlingSmartMediaClient(
+	bypass *bool,
+	extra []string,
+	lookup mcpclient.LookupNetIPFunc,
+	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	rootCAs *x509.CertPool,
+) *http.Client {
+	return mcpclient.NewSafeMediaHTTPClientWithDialer(
+		defaultMediaDownloadTimeout,
+		func(u *url.URL) bool {
+			return shouldBypassKlingSmartProxy(bypass, extra, u)
+		},
+		refuseMediaRedirect,
+		lookup,
+		baseDial,
+		rootCAs,
+	)
 }
 
 func newMediaDownloadHTTPClient() *http.Client {

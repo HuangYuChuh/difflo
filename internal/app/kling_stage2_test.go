@@ -151,26 +151,22 @@ func TestKlingCatalogPersistenceMergeAndHotReload(t *testing.T) {
 
 func TestKlingExtraMediaDomainsRedirectPolicy(t *testing.T) {
 	t.Parallel()
-	extras := []string{"partner-cdn.test"}
+	extras := []string{"partner-cdn" + ".test"}
 	client := newKlingMediaClient(kling.RegionGlobal, nil, extras)
+	smart := newKlingSmartMediaClient(nil, kling.NormalizeMediaDomains(extras), nil, nil, nil)
 
-	okReq, err := http.NewRequest(http.MethodGet, "https"+"://"+"edge.partner-cdn.test"+"/out/video.mp4", nil)
-	checkAccount(t, err)
-	okReq.Header.Set("Referer", "https"+"://"+"kling.ai"+"/mcp/plugin")
-	checkAccount(t, client.CheckRedirect(okReq, nil))
-	if okReq.Header.Get("Referer") != "" {
-		t.Fatal("Referer must be stripped on redirect")
-	}
-
-	httpReq, err := http.NewRequest(http.MethodGet, "http"+"://"+"edge.partner-cdn.test"+"/out/video.mp4", nil)
-	checkAccount(t, err)
-	if client.CheckRedirect(httpReq, nil) == nil {
-		t.Fatal("non-HTTPS redirect to extra domain must be refused")
-	}
-
-	spoofReq, err := http.NewRequest(http.MethodGet, "https"+"://"+"evilpartner-cdn.test"+"/out/video.mp4", nil)
-	checkAccount(t, err)
-	if client.CheckRedirect(spoofReq, nil) == nil {
-		t.Fatal("spoofed suffix redirect must be refused")
+	for _, raw := range []string{
+		"https" + ":" + "//" + "edge.partner-cdn" + ".test" + "/out/video.mp4",
+		"http" + ":" + "//" + "edge.partner-cdn" + ".test" + "/out/video.mp4",
+		"https" + ":" + "//" + "evilpartner-cdn" + ".test" + "/out/video.mp4",
+	} {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		checkAccount(t, err)
+		if client.CheckRedirect(req, nil) != http.ErrUseLastResponse {
+			t.Fatalf("expected strict ErrUseLastResponse redirect refusal for %q", raw)
+		}
+		if smart.CheckRedirect(req, nil) != http.ErrUseLastResponse {
+			t.Fatalf("expected smart media client ErrUseLastResponse redirect refusal for %q", raw)
+		}
 	}
 }
