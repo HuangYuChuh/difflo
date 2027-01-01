@@ -162,10 +162,10 @@
     let disabled = 0;
     let attention = 0;
     for (const acc of accounts) {
-      if (acc.status === "active") {
-        active += 1;
-      } else if (acc.status === "disabled" || !acc.enabled) {
+      if (acc.status === "disabled" || !acc.enabled) {
         disabled += 1;
+      } else if (acc.status === "active" && acc.rotation_status !== "backing_off") {
+        active += 1;
       } else {
         attention += 1;
       }
@@ -180,7 +180,7 @@
     els.accountsTbody.replaceChildren();
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 7;
+    td.colSpan = 8;
     td.className = "empty-cell";
     td.textContent = text;
     tr.appendChild(td);
@@ -192,6 +192,17 @@
     span.className = `pill ${variant}`;
     span.textContent = text;
     return span;
+  }
+
+  function formatTimestamp(raw) {
+    if (!raw) {
+      return "";
+    }
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) {
+      return "";
+    }
+    return d.toISOString().replace("T", " ").slice(0, 19) + " UTC";
   }
 
   function renderAccountsTable(accounts) {
@@ -230,13 +241,16 @@
 
       const tdStatus = document.createElement("td");
       const statusVal = acc.status || (acc.enabled ? "active" : "disabled");
-      const pillClass = {
-        active: "pill-active",
-        disabled: "pill-disabled",
-        expired: "pill-expired",
-        cooldown: "pill-cooldown",
-      }[statusVal] || "pill-disabled";
-      tdStatus.appendChild(makePill(statusVal, pillClass));
+      const degradedRotation = statusVal === "active" && acc.rotation_status === "backing_off";
+      const pillClass = degradedRotation
+        ? "pill-cooldown"
+        : ({
+            active: "pill-active",
+            disabled: "pill-disabled",
+            expired: "pill-expired",
+            cooldown: "pill-cooldown",
+          }[statusVal] || "pill-disabled");
+      tdStatus.appendChild(makePill(degradedRotation ? "active · retry" : statusVal, pillClass));
       const reason = acc.disabled_reason || acc.status_reason || "";
       if (reason) {
         const reasonEl = document.createElement("div");
@@ -245,6 +259,40 @@
         tdStatus.appendChild(reasonEl);
       }
       tr.appendChild(tdStatus);
+
+      const tdRotation = document.createElement("td");
+      const rotStatus = acc.rotation_status || "";
+      if (rotStatus) {
+        const rotClass = {
+          healthy: "pill-active",
+          backing_off: "pill-cooldown",
+          expired: "pill-expired",
+        }[rotStatus] || "pill-disabled";
+        tdRotation.appendChild(makePill(rotStatus, rotClass));
+      } else {
+        tdRotation.appendChild(makePill("not rotated", "pill-disabled"));
+      }
+      const lastRotatedText = formatTimestamp(acc.last_rotated_at);
+      if (lastRotatedText) {
+        const lastEl = document.createElement("div");
+        lastEl.className = "cell-sub mono";
+        lastEl.textContent = `Last: ${lastRotatedText}`;
+        tdRotation.appendChild(lastEl);
+      }
+      const nextRotText = formatTimestamp(acc.next_rotation_at);
+      if (nextRotText && rotStatus === "backing_off") {
+        const nextEl = document.createElement("div");
+        nextEl.className = "cell-sub mono";
+        nextEl.textContent = `Retry: ${nextRotText}`;
+        tdRotation.appendChild(nextEl);
+      }
+      if (acc.last_rotation_error) {
+        const rotErrEl = document.createElement("div");
+        rotErrEl.className = "cell-sub rotation-err";
+        rotErrEl.textContent = acc.last_rotation_error;
+        tdRotation.appendChild(rotErrEl);
+      }
+      tr.appendChild(tdRotation);
 
       const tdProxy = document.createElement("td");
       tdProxy.className = "mono";

@@ -74,28 +74,12 @@ func (s *flowConsoleService) listViewsLocked(ctx context.Context) ([]gateway.Flo
 		}
 	}
 
-	rotByKey := make(map[string]flow.AccountRotationState)
-	mergeStates := func(mgr *flow.SessionManager) {
-		if mgr == nil {
-			return
-		}
-		for _, rs := range mgr.States() {
-			if prev, exists := rotByKey[rs.VaultKey]; !exists || rs.LastAttemptAt.After(prev.LastAttemptAt) {
-				rotByKey[rs.VaultKey] = rs
-			}
-		}
-	}
-	if s.rt != nil {
-		mergeStates(s.rt.FlowSessions)
-	}
-	if s.sessions != nil && (s.rt == nil || s.sessions != s.rt.FlowSessions) {
-		mergeStates(s.sessions)
-	}
+	rotIdx := buildRotationIndex(s.rt, s.sessions)
 
 	now := time.Now().UTC()
 	out := make([]gateway.FlowAccountView, 0, len(s.order))
 	for _, id := range s.order {
-		out = append(out, s.buildViewLocked(ctx, s.records[id], ledgerByID, rotByKey, now))
+		out = append(out, s.buildViewLocked(ctx, s.records[id], ledgerByID, rotIdx, now))
 	}
 	return out, nil
 }
@@ -104,7 +88,7 @@ func (s *flowConsoleService) buildViewLocked(
 	ctx context.Context,
 	rec flowConsoleRecord,
 	ledgerByID map[string]domain.AccountState,
-	rotByKey map[string]flow.AccountRotationState,
+	rotIdx rotationIndex,
 	now time.Time,
 ) gateway.FlowAccountView {
 	var (
@@ -133,12 +117,8 @@ func (s *flowConsoleService) buildViewLocked(
 			sessErrMsg = "session cookies not imported"
 		}
 	}
-	if rot, ok := rotByKey[vaultKey]; ok && rot.Status == flow.RotationStatusExpired {
-		if rot.ExpiredRevision.IsZero() || sessUpdatedUTC.IsZero() || !sessUpdatedUTC.After(rot.ExpiredRevision.UTC()) {
-			hasSession = false
-			sessErrMsg = firstNonEmptyStr(gateway.SanitizeMessage(rot.LastError), "session cookie expired")
-		}
-	}
+	rot, hasRot := rotIdx.lookup(vaultKey, rec.ID, email)
+	rotFields := applyRotationView(rot, hasRot, sessUpdatedUTC, &hasSession, &sessErrMsg)
 
 	var (
 		credits             *float64
@@ -224,6 +204,9 @@ func (s *flowConsoleService) buildViewLocked(
 		statusReason = cooldownReason
 	default:
 		status = gateway.FlowStatusActive
+		if rotFields.backoffReason != "" {
+			statusReason = rotFields.backoffReason
+		}
 	}
 
 	redactedProxy := gateway.RedactProxyURL(rec.ProxyURL)
@@ -251,6 +234,10 @@ func (s *flowConsoleService) buildViewLocked(
 		ActiveImageSlots:    activeImageSlots,
 		ActiveVideoSlots:    activeVideoSlots,
 		HasSession:          hasSession,
+		RotationStatus:      rotFields.rotationStatus,
+		LastRotatedAt:       rotFields.lastRotatedAt,
+		NextRotationAt:      rotFields.nextRotationAt,
+		LastRotationError:   rotFields.lastRotationError,
 		UpdatedAt:           rec.UpdatedAt,
 	}
 }
@@ -279,6 +266,7 @@ func (s *flowConsoleService) ImportAccount(ctx context.Context, input gateway.Fl
 	if err != nil {
 		return gateway.FlowAccountView{}, false, fmt.Errorf("save flow session: %s", gateway.SanitizeMessage(err.Error()))
 	}
+	clearExpiredInSessions(s.rt, s.sessions, vaultKey, now)
 
 	var prev flowConsoleRecord
 	if updated {
@@ -403,6 +391,7 @@ func (s *flowConsoleService) UpdateAccount(ctx context.Context, accountID string
 		if saveErr != nil {
 			return gateway.FlowAccountView{}, fmt.Errorf("save updated flow session: %s", gateway.SanitizeMessage(saveErr.Error()))
 		}
+		clearExpiredInSessions(s.rt, s.sessions, vk, now)
 		rec.Email = email
 		rec.VaultKey = vk
 	}

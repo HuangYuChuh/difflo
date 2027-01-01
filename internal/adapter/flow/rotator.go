@@ -250,7 +250,7 @@ func (m *SessionManager) rotateOne(
 			Cookies:   validated.Cookies,
 		}, attemptAt)
 		if saveErr != nil {
-			return m.recordTransientFailure(vaultKey, accountID, email, attemptAt, saveErr, rec.Cookies, initialBackoff, maxBackoff)
+			return m.recordTransientFailure(vaultKey, accountID, email, attemptAt, saveErr, rec.Cookies, job.target.target.ProxyURL, initialBackoff, maxBackoff)
 		}
 
 		nextAt := attemptAt.Add(interval)
@@ -268,6 +268,7 @@ func (m *SessionManager) rotateOne(
 			ExpiredRevision:     time.Time{},
 		}
 		m.mu.Unlock()
+		m.logRotation(RotationStatusHealthy, accountID, email, vaultKey, saved, "", nextAt, 0)
 
 		return RotationResult{
 			AccountID:     accountID,
@@ -280,15 +281,16 @@ func (m *SessionManager) rotateOne(
 	}
 
 	if errors.Is(err, ErrSessionExpired) {
-		cleanErr := redactFlowError(err, rec.Cookies)
+		cleanErr := redactFlowErrorWithProxy(err, rec.Cookies, job.target.target.ProxyURL)
 		m.mu.Lock()
 		prev := m.states[vaultKey]
+		failures := prev.ConsecutiveFailures
 		m.states[vaultKey] = AccountRotationState{
 			AccountID:           accountID,
 			Email:               email,
 			VaultKey:            vaultKey,
 			Status:              RotationStatusExpired,
-			ConsecutiveFailures: prev.ConsecutiveFailures,
+			ConsecutiveFailures: failures,
 			NextAttemptAt:       time.Time{},
 			LastAttemptAt:       attemptAt,
 			LastSuccessAt:       prev.LastSuccessAt,
@@ -296,6 +298,7 @@ func (m *SessionManager) rotateOne(
 			ExpiredRevision:     rec.UpdatedAt.UTC(),
 		}
 		m.mu.Unlock()
+		m.logRotation(RotationStatusExpired, accountID, email, vaultKey, false, cleanErr, time.Time{}, failures)
 
 		return RotationResult{
 			AccountID: accountID,
@@ -303,11 +306,11 @@ func (m *SessionManager) rotateOne(
 			VaultKey:  vaultKey,
 			Status:    RotationStatusExpired,
 			Updated:   false,
-			Err:       err,
+			Err:       sanitizedRotationError(err, cleanErr),
 		}
 	}
 
-	return m.recordTransientFailure(vaultKey, accountID, email, attemptAt, err, rec.Cookies, initialBackoff, maxBackoff)
+	return m.recordTransientFailure(vaultKey, accountID, email, attemptAt, err, rec.Cookies, job.target.target.ProxyURL, initialBackoff, maxBackoff)
 }
 
 func (m *SessionManager) recordTransientFailure(
@@ -317,10 +320,11 @@ func (m *SessionManager) recordTransientFailure(
 	attemptAt time.Time,
 	err error,
 	cookies []StoredCookie,
+	proxyURL string,
 	initialBackoff time.Duration,
 	maxBackoff time.Duration,
 ) RotationResult {
-	cleanErr := redactFlowError(err, cookies)
+	cleanErr := redactFlowErrorWithProxy(err, cookies, proxyURL)
 	m.mu.Lock()
 	prev := m.states[vaultKey]
 	failures := prev.ConsecutiveFailures + 1
@@ -339,6 +343,7 @@ func (m *SessionManager) recordTransientFailure(
 		ExpiredRevision:     time.Time{},
 	}
 	m.mu.Unlock()
+	m.logRotation(RotationStatusBackingOff, accountID, email, vaultKey, false, cleanErr, nextAt, failures)
 
 	return RotationResult{
 		AccountID:     accountID,
@@ -347,7 +352,7 @@ func (m *SessionManager) recordTransientFailure(
 		Status:        RotationStatusBackingOff,
 		Updated:       false,
 		NextAttemptAt: nextAt,
-		Err:           err,
+		Err:           sanitizedRotationError(err, cleanErr),
 	}
 }
 

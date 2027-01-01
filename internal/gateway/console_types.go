@@ -60,6 +60,10 @@ type FlowAccountView struct {
 	ActiveImageSlots    int               `json:"active_image_slots"`
 	ActiveVideoSlots    int               `json:"active_video_slots"`
 	HasSession          bool              `json:"has_session"`
+	RotationStatus      string            `json:"rotation_status,omitempty"`
+	LastRotatedAt       *time.Time        `json:"last_rotated_at,omitempty"`
+	NextRotationAt      *time.Time        `json:"next_rotation_at,omitempty"`
+	LastRotationError   string            `json:"last_rotation_error,omitempty"`
 	UpdatedAt           time.Time         `json:"updated_at,omitempty"`
 }
 
@@ -309,6 +313,8 @@ func sanitizeFlowAccountView(v FlowAccountView) FlowAccountView {
 	}
 	out.DisabledReason = SanitizeMessage(strings.TrimSpace(out.DisabledReason))
 	out.StatusReason = SanitizeMessage(strings.TrimSpace(out.StatusReason))
+	out.RotationStatus = strings.TrimSpace(out.RotationStatus)
+	out.LastRotationError = SanitizeMessage(strings.TrimSpace(out.LastRotationError))
 	out.Proxy = RedactProxyURL(out.Proxy)
 	out.HasProxy = out.Proxy != ""
 	return out
