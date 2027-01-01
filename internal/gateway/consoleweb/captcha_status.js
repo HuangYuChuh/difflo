@@ -1,4 +1,9 @@
 (() => {
+  const api = window.DiffloConsole;
+  if (!api || typeof api.apiFetch !== "function") {
+    return;
+  }
+
   const bar = document.getElementById("captchaStatusBar");
   const modeEl = document.getElementById("captchaStrategyBadge");
   const listEl = document.getElementById("captchaProviderList");
@@ -6,6 +11,8 @@
   if (!bar || !modeEl || !listEl || !metaEl) {
     return;
   }
+
+  let reqSeq = 0;
 
   function formatRemaining(seconds) {
     const s = Number(seconds || 0);
@@ -16,22 +23,50 @@
     return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
   }
 
+  function renderMessage(message, metaText, hideBadge = false) {
+    modeEl.hidden = hideBadge;
+    listEl.replaceChildren();
+    const empty = document.createElement("span");
+    empty.className = "captcha-empty";
+    empty.textContent = message;
+    listEl.appendChild(empty);
+    metaEl.textContent = metaText;
+  }
+
+  function renderUnauthorized() {
+    const hasToken = typeof api.getStoredToken === "function" && Boolean(api.getStoredToken());
+    if (!hasToken) {
+      renderMessage(
+        "Enter your API Bearer token above and click Apply Token to view captcha pool status.",
+        "auth required · read-only",
+        true
+      );
+      return;
+    }
+    renderMessage(
+      "Invalid API Bearer token. Enter a valid Bearer token above to view captcha pool status.",
+      "unauthorized · read-only",
+      true
+    );
+  }
+
   function renderStatus(payload) {
     const strategy = payload && payload.strategy === "failover" ? "failover" : "balanced";
     const providers = Array.isArray(payload?.providers) ? payload.providers : [];
 
+    modeEl.hidden = false;
     modeEl.textContent = strategy === "failover" ? "Failover" : "Balanced";
     modeEl.dataset.strategy = strategy;
-    listEl.textContent = "";
 
     if (providers.length === 0) {
-      const empty = document.createElement("span");
-      empty.className = "captcha-empty";
-      empty.textContent = "No captcha providers configured (read-only · managed via config.json + Vault)";
-      listEl.appendChild(empty);
-      metaEl.textContent = "0 providers";
+      renderMessage(
+        "No captcha providers configured (read-only · managed via config.json + Vault)",
+        "0 providers"
+      );
       return;
     }
+
+    listEl.replaceChildren();
 
     let activeCount = 0;
     let cooldownCount = 0;
@@ -80,19 +115,35 @@
   }
 
   async function loadCaptchaStatus() {
-    if (!window.diffloConsole || typeof window.diffloConsole.apiFetch !== "function") {
-      return;
-    }
+    const seq = ++reqSeq;
     try {
-      const resp = await window.diffloConsole.apiFetch("/console/api/flow/captcha-status");
+      const resp = await api.apiFetch("/console/api/flow/captcha-status");
+      if (seq !== reqSeq) {
+        return;
+      }
+      if (resp.status === 401) {
+        renderUnauthorized();
+        return;
+      }
       if (!resp.ok) {
-        metaEl.textContent = `status HTTP ${resp.status}`;
+        renderMessage("Captcha pool status unavailable.", `status HTTP ${resp.status}`, true);
         return;
       }
       const data = await resp.json();
+      if (seq !== reqSeq) {
+        return;
+      }
       renderStatus(data);
-    } catch (_) {
-      metaEl.textContent = "status unavailable";
+    } catch (err) {
+      if (seq !== reqSeq) {
+        return;
+      }
+      const msg = String(err?.message || err || "");
+      if (/\b401\b|unauthorized/i.test(msg)) {
+        renderUnauthorized();
+        return;
+      }
+      renderMessage("Captcha pool status unavailable.", "status unavailable", true);
     }
   }
 
@@ -102,10 +153,19 @@
   }
   const tokenForm = document.getElementById("tokenForm");
   if (tokenForm) {
-    tokenForm.addEventListener("submit", () => {
-      setTimeout(() => loadCaptchaStatus(), 50);
+    tokenForm.addEventListener("submit", () => loadCaptchaStatus());
+  }
+  const clearTokenBtn = document.getElementById("clearTokenBtn");
+  if (clearTokenBtn) {
+    clearTokenBtn.addEventListener("click", () => loadCaptchaStatus());
+  }
+  if (typeof api.onSectionChange === "function") {
+    api.onSectionChange((section) => {
+      if (section === "accounts") {
+        loadCaptchaStatus();
+      }
     });
   }
-  window.addEventListener("load", () => loadCaptchaStatus());
+
   loadCaptchaStatus();
 })();

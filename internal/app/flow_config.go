@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"net/http"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/gateway"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
 )
@@ -206,15 +206,29 @@ func newFlowCaptchaStatusService(pool *flow.CaptchaPool, dynFlow *dynamicFlowAda
 }
 
 func (s *flowCaptchaStatusService) CaptchaPoolStatus(_ context.Context) gateway.FlowCaptchaPoolStatusView {
-	snap := flow.CaptchaPoolStatus{Strategy: s.strategy}
-	if s.pool != nil {
-		snap = s.pool.Status()
-	} else if s.dynFlow != nil {
-		cur, release := s.dynFlow.acquire()
-		if cur != nil {
-			snap = cur.CaptchaStatus()
+	if s == nil {
+		return gateway.FlowCaptchaPoolStatusView{
+			Strategy:  flow.CaptchaStrategyBalanced,
+			Providers: []gateway.FlowCaptchaProviderStatusView{},
 		}
-		release()
+	}
+	snap := flow.CaptchaPoolStatus{Strategy: s.strategy}
+	var fromActive bool
+	if s.dynFlow != nil {
+		func() {
+			cur, release := s.dynFlow.acquire()
+			defer release()
+			if cur != nil {
+				snap = cur.CaptchaStatus()
+				if len(snap.Providers) == 0 && s.strategy != "" {
+					snap.Strategy = s.strategy
+				}
+				fromActive = true
+			}
+		}()
+	}
+	if !fromActive && s.pool != nil {
+		snap = s.pool.Status()
 	}
 	strategy := snap.Strategy
 	if strategy == "" {

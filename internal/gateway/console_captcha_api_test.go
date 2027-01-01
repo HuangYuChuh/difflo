@@ -116,4 +116,29 @@ func TestConsoleCaptchaStatusAPIAndReadOnlyUI(t *testing.T) {
 			t.Fatalf("/console HTML must be read-only for captcha pool, found %q", forbid)
 		}
 	}
+	flowSecIdx := strings.Index(html, `id="section-accounts"`)
+	barIdx := strings.Index(html, `id="captchaStatusBar"`)
+	klingSecIdx := strings.Index(html, `id="section-kling"`)
+	if flowSecIdx < 0 || barIdx <= flowSecIdx || (klingSecIdx >= 0 && barIdx >= klingSecIdx) {
+		t.Fatalf("captchaStatusBar must reside inside Flow Accounts view before Kling view (flow=%d bar=%d kling=%d)", flowSecIdx, barIdx, klingSecIdx)
+	}
+
+	// 5. Embedded captcha_status.js uses window.DiffloConsole and never lowercase window.diffloConsole.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/console/assets/captcha_status.js", nil)
+	req.Header.Set("Authorization", "Bearer gw-secret-token")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /console/assets/captcha_status.js, got %d", rec.Code)
+	}
+	js := rec.Body.String()
+	if !strings.Contains(js, "window.DiffloConsole") {
+		t.Fatalf("captcha_status.js must reference window.DiffloConsole:\n%s", js)
+	}
+	if strings.Contains(js, "window.diffloConsole") {
+		t.Fatalf("captcha_status.js must not reference lowercase window.diffloConsole:\n%s", js)
+	}
+	if !strings.Contains(js, "/console/api/flow/captcha-status") {
+		t.Fatalf("captcha_status.js missing status endpoint path:\n%s", js)
+	}
 }
