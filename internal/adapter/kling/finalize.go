@@ -11,8 +11,9 @@ import (
 )
 
 type sampleInfo struct {
-	IsSample  bool  `json:"isSample"`
-	IsExpired *bool `json:"isExpired"`
+	IsSample  *bool  `json:"isSample,omitempty"`
+	IsExpired *bool  `json:"isExpired"`
+	ExpireTip string `json:"expireTip,omitempty"`
 }
 
 func (r queryResponse) currentDraft() (string, error) {
@@ -22,7 +23,8 @@ func (r queryResponse) currentDraft() (string, error) {
 	w := r.Works[0]
 	info := w.SampleInfo
 	if w.ContentType != "video" || (w.Status != "" && !completed(w.Status)) ||
-		!w.CanUpscaleFinal || info == nil || !info.IsSample || info.IsExpired == nil || *info.IsExpired ||
+		!w.CanUpscaleFinal || info == nil || (info.IsSample != nil && !*info.IsSample) ||
+		info.IsExpired == nil || *info.IsExpired ||
 		strings.TrimSpace(w.WorkRef) == "" {
 		return "", errors.New("kling: draft expired or not eligible for finalization")
 	}

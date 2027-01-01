@@ -189,7 +189,7 @@ SQLite 的 `kling_credit_observations` 表保存前后余额与重叠记录。`e
 
 成片接口返回新的本地任务编号。重复确认返回同一成片任务，两个接口共用去重记录。请通过成片编号查询其进度和单笔费用。程序仅在准备时使用最新 `workRef` 生成 `source_work`，不接受外部传入的作品引用、提示词或素材。
 
-若原账号当时不可用、准备失败或可灵已明确拒绝建单，解决问题后可再次确认。Difflo 会保留原成片任务编号和尝试记录。已经提交、提交结果不明或已取消时，再次确认只返回原任务。已核验真实账号的草稿模型和成片参数，尚未实测付费成片。
+若原账号当时不可用、准备失败或可灵已明确拒绝建单，解决问题后可再次确认。Difflo 会保留原成片任务编号和尝试记录。已经提交、提交结果不明或已取消时，再次确认只返回原任务。生产回包中 480p 草稿的 `sampleInfo` 返回 `isExpired: false` 与 `expireTip`（不强制包含 `isSample`），配合 `canUpscaleFinal: true` 与有效 `workRef` 判定可精修；已在海外站实测跑通 480p 草稿到 1080p 成片全链路。
 
 ## 文生音频
 
@@ -227,16 +227,21 @@ MCP 使用 `submit_audio_job`，参数为 `model`、`prompt` 和可选的 `mode`
   - 音频编辑（按账号开放）：REST `POST /v1/providers/kling/audio-edit`；MCP `audio_edit`。通过 `SubmitJournal` 防重复扣费并套用提交前错误分级；若上游返回 `generationId` / `taskId`，持久化回执并返回标准化任务标识以便后续通过 `query_tasks` 跟踪，超时或 `5xx` 锁定 `submit_uncertain` 阻止盲目重提。
 - **请求追踪标识**：未显式传入 `taskTraceId` 时自动补充符合 RFC 4122 的 UUIDv7。
 
-## 中国站实测
+## 双区实测
 
-本次图生图使用一张 1280 × 800 的 PNG。图生视频直接引用可灵返回的图片网址。两次请求均设置 `imageCount=1`。表中积分来自提交回执，并与每次提交前后的可用余额差额一致。价格和可用模型以当前账号为准。
+中国站与海外站均已通过官方 `/mcp/plugin` 网页 OAuth 热生效授权并完成实机生成、下载与核算验证。中国站文生图回执未返回 `creditsConsumed` 时，余额差额核算自动记录单笔消耗；海外站各项生成均返回官方 `creditsConsumed` 回执，与余额实扣一致。价格与可用模型以当前账号实时查询为准。
 
-| 工具 | 模型 | 请求规格 | 下载结果 | 消耗积分 |
-| --- | --- | --- | --- | ---: |
-| 图生图 | `kling-image-v3_0_omni` | `1k` | PNG，880 × 1168 | 1 |
-| 图生视频 | `kling-video-v3_0_turbo` | `720p`，3 秒 | H.264，832 × 1104，24 帧/秒，共 73 帧 | 24 |
+| 区域 | 工具 | 模型 | 请求规格 | 成品主机 | 下载结果 | 消耗积分（来源） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 中国站 (`cn`) | 文生图 (`text_to_image`) | `kling-image-v3_0_omni` | `1:1`，`1k` | `p4-fdl.klingai.com` | PNG，1.49 MB | `1`（余额差额估算） |
+| 中国站 (`cn`) | 图生图 (`image_to_image`) | `kling-image-v3_0_omni` | `1k` | `p2/p4-fdl.klingai.com` | PNG，880 × 1168 | `1`（官方回执） |
+| 中国站 (`cn`) | 图生视频 (`image_to_video`) | `kling-video-v3_0_turbo` | `720p`，3 秒 | `v2/v4-fdl.kechuangai.com` | MP4，832 × 1104 | `24`（官方回执） |
+| 海外站 (`global`) | 图生图 (`image_to_image` + `file_upload`) | `kling-image-v3_0_omni` | `1:1`，`1k` | `s15-kling.klingai.com` | PNG，1.18 MB | `1`（官方回执） |
+| 海外站 (`global`) | 文生视频 (`text_to_video`) | `kling-video-v4_5_preview` | `16:9`，5 秒（默认 `1080p`） | `v15-kling.klingai.com` | MP4，4.57 MB | `50`（官方回执） |
+| 海外站 (`global`) | 草稿视频 (`text_to_video`) | `kling-video-v4_5_preview` | `16:9`，5 秒，`480p` | `v15-kling.klingai.com` | MP4，2.17 MB | `20`（官方回执） |
+| 海外站 (`global`) | 草稿转成片 (`draft_to_final_video`) | `kling-video-v4_5_preview` | `source_work` 升 `1080p` | `v15-kling.klingai.com` | MP4，7.50 MB | `40`（官方回执） |
 
-两件作品都只返回普通地址。没有验证该账号的无水印下载。未设置画幅时，生成图片的宽高比可能改变。需要固定画幅时，请选择支持 `aspect_ratio` 的模型并传入该参数。
+海外站 OAuth 授权完成页若停在「Kling connected」，点击页面中的 **「Open」** 按钮即可跳回本机回调地址。双区扩展只读工具（`element_list`、`motion_library_list`）与未开通音频权限时的 `403 tool_unavailable` 前置门控均已实机验证通过。海外站脱敏工具目录、模型清单与 480p 草稿回执样本见 `docs/fixtures/kling/global/`。
 
 ## 验证
 
