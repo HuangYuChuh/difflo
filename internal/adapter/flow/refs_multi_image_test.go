@@ -215,12 +215,20 @@ func TestImageReferenceUploadSingleAndMultiRefs1KAnd2K(t *testing.T) {
 	if len(uploadedBytes) != 3 {
 		t.Fatalf("expected 3 maseQ uploads (cross-job SHA256 cache reuses png), got %d", len(uploadedBytes))
 	}
-	if !bytes.Equal(uploadedBytes[0], pngRaw) || !bytes.Equal(uploadedBytes[1], jpgRaw) || !bytes.Equal(uploadedBytes[2], webpRaw) {
-		t.Fatalf("uploaded reference bytes did not match staged assets")
+	if !bytes.Equal(uploadedBytes[0], pngRaw) || uploadedMimes[0] != staging.MimePNG {
+		t.Fatalf("expected first single-ref upload to be png, got mime=%q", uploadedMimes[0])
 	}
-	wantMimes := []string{staging.MimePNG, staging.MimeJPEG, staging.MimeWebP}
-	if !slices.Equal(uploadedMimes, wantMimes) {
-		t.Fatalf("uploaded mimes = %v, want %v", uploadedMimes, wantMimes)
+	// prep2 uploads jpg and webp concurrently, so arrival order on the server may be either order.
+	gotPair := []string{uploadedMimes[1], uploadedMimes[2]}
+	slices.Sort(gotPair)
+	wantPair := []string{staging.MimeJPEG, staging.MimeWebP}
+	if !slices.Equal(gotPair, wantPair) {
+		t.Fatalf("concurrent multi-ref uploaded mimes = %v, want set %v", uploadedMimes[1:], wantPair)
+	}
+	matchedJPG := bytes.Equal(uploadedBytes[1], jpgRaw) || bytes.Equal(uploadedBytes[2], jpgRaw)
+	matchedWebP := bytes.Equal(uploadedBytes[1], webpRaw) || bytes.Equal(uploadedBytes[2], webpRaw)
+	if !matchedJPG || !matchedWebP {
+		t.Fatalf("concurrent multi-ref uploaded bytes did not match jpg and webp staged assets")
 	}
 
 	item1 := capturedItems[0]
