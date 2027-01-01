@@ -552,7 +552,8 @@ func TestQuoteNoEligibleAccountsReturns422AndValidationErrors(t *testing.T) {
 	}
 
 	badQuotePayloads := []string{
-		`{"kind":"audio","model":"m","prompt":"p"}`,
+		`{"kind":"unknown","model":"m","prompt":"p"}`,
+		`{"kind":"audio","model":"kling-audio-v1_0","prompt":"rain","extra":{"mode":"invalid"}}`,
 		`{"kind":"image","model":"","prompt":"p"}`,
 		`{"kind":"image","model":"m","prompt":"  "}`,
 		`{"kind":"video","model":"m","prompt":"p","duration_sec":-1}`,

@@ -34,6 +34,9 @@ const (
 	defaultSubscriberBufferSize = 64
 )
 
+// MediaPersister 保存符合任务类型的媒体，并返回可长期访问的地址。
+type MediaPersister func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error)
+
 // Config 定义状态机超时、轮询间隔、租约与时钟等运行参数。
 type Config struct {
 	// JournalProviders 即使配置暂时缺失也须保留原任务，等待恢复提交日志。
@@ -61,7 +64,7 @@ type Config struct {
 	// OnAccountDisabled 在账号因连续失败或 429 自动停用时触发同步回调（原因已脱敏）。
 	OnAccountDisabled func(accountID string, reason string)
 	// MediaPersister 在任务进入 Succeeded 前将上游临时媒体落盘并替换为稳定访问地址。
-	MediaPersister func(ctx context.Context, mediaURLs []string) ([]string, error)
+	MediaPersister MediaPersister
 }
 
 // DefaultConfig 返回带安全超时与回退阈值的默认配置。
@@ -252,10 +255,23 @@ func isFiniteNonNegative(v float64) bool {
 func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	switch spec.Kind {
 	case domain.MediaImage, domain.MediaVideo:
+	case domain.MediaAudio:
+		if err := spec.ValidateAudio(); err != nil {
+			return domain.JobSpec{}, fmt.Errorf("%w: %w", ErrInvalidJobSpec, err)
+		}
 	default:
 		return domain.JobSpec{}, fmt.Errorf("%w: unsupported media kind %q", ErrInvalidJobSpec, spec.Kind)
 	}
-	if strings.TrimSpace(spec.Prompt) == "" {
+	if d := spec.Draft; d != nil {
+		if d.JobID == "" || d.TraceID == "" || d.AccountID == "" || spec.IdempotencyKey != d.FinalKey() ||
+			spec.Kind != domain.MediaVideo || spec.Model != domain.KlingPreviewModel || spec.Prompt != "" ||
+			len(spec.Extra) != 0 || len(spec.ReferenceIDs) != 0 || spec.Resolution != "" ||
+			spec.DurationSec != 0 || spec.AspectRatio != "" || spec.AllowRelax {
+			return domain.JobSpec{}, fmt.Errorf("%w: invalid draft finalization", ErrInvalidJobSpec)
+		}
+	} else if strings.HasPrefix(strings.TrimSpace(spec.IdempotencyKey), domain.FinalKeyPrefix) {
+		return domain.JobSpec{}, fmt.Errorf("%w: reserved finalization key", ErrInvalidJobSpec)
+	} else if strings.TrimSpace(spec.Prompt) == "" {
 		return domain.JobSpec{}, fmt.Errorf("%w: prompt must not be empty", ErrInvalidJobSpec)
 	}
 	if spec.DurationSec < 0 {
@@ -266,6 +282,7 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 	}
 
 	cloned := spec
+	cloned.Draft = spec.Draft.Clone()
 	cloned.ReferenceIDs = slices.Clone(spec.ReferenceIDs)
 	cloned.Extra = maps.Clone(spec.Extra)
 	return cloned, nil
@@ -273,6 +290,7 @@ func validateAndCloneSpec(spec domain.JobSpec) (domain.JobSpec, error) {
 
 func cloneJob(src Job) Job {
 	dst := src
+	dst.Spec.Draft = src.Spec.Draft.Clone()
 	dst.Spec.ReferenceIDs = slices.Clone(src.Spec.ReferenceIDs)
 	dst.Spec.Extra = maps.Clone(src.Spec.Extra)
 	if src.Receipt != nil {

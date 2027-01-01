@@ -68,9 +68,20 @@ func TestOfficialDiscovery(t *testing.T) {
 				t.Fatalf("%s 授权元数据错误 %v", region, err)
 			}
 		}
-		doc.Meta.Resource = doc.Endpoints[0].Resource.Resource
+		doc.Meta.Resource = doc.Endpoints[1].Resource.Resource
 		if err := c.checkMetadata(doc.Meta); err != nil {
 			t.Fatal(err)
+		}
+		for i, expected := range []*mcpclient.Client{c.legacy, c.mcp} {
+			got, err := c.remote(doc.Endpoints[i].Resource.Resource)
+			if err != nil || got != expected {
+				t.Fatal("授权资源没有绑定到原端点", err)
+			}
+		}
+		legacy := doc.Meta
+		legacy.Resource = doc.Endpoints[0].Resource.Resource
+		if err := c.checkMetadata(legacy); err == nil {
+			t.Fatal("插件登录不能接受其他资源的发现结果")
 		}
 		doc.Meta.TokenEndpoint = doc.Meta.RegistrationEndpoint
 		if err := c.checkMetadata(doc.Meta); err == nil {
@@ -91,7 +102,7 @@ func TestKlingReadOnlyTools(t *testing.T) {
 		t.Fatalf("工具数量 %d", len(tools))
 	}
 	for _, tool := range tools {
-		read := tool.Name == "who_am_i" || tool.Name == "query_membership_and_credits"
+		read := tool.Name == "who_am_i" || tool.Name == "query_membership_and_credits" || tool.Name == "query_tasks"
 		if client.mcp.IsAllowedTool(tool.Name) != read {
 			t.Fatalf("工具权限错误 %s", tool.Name)
 		}
@@ -263,12 +274,12 @@ func TestGenerationRequiresExplicitChinaScope(t *testing.T) {
 	if hasScopes(ReadScopes, c.scopes) || !hasScopes("generation.create account.credit.read generation.read", c.scopes) {
 		t.Fatal("生成权限与只读授权混淆")
 	}
-	for _, name := range []string{"file_upload", "query_tasks", "image_to_image", "image_to_video"} {
+	for _, name := range []string{"file_upload", "query_tasks", "image_to_image", "image_to_video", finalTool, "text_to_audio"} {
 		if !c.mcp.IsAllowedTool(name) {
 			t.Fatal("缺少工具", name)
 		}
 	}
-	for _, name := range []string{"logout", "feedback", "element_delete", "draft_to_final_video"} {
+	for _, name := range []string{"logout", "feedback", "element_delete", "audio_edit", "voice_create"} {
 		if c.mcp.IsAllowedTool(name) {
 			t.Fatal("不应允许调用", name)
 		}

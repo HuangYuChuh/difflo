@@ -281,7 +281,7 @@ func (s *flowTestPageService) runTestJob(
 		baseURLFn = rt.effectivePublicBaseURL
 	}
 	persister := NewStagingPersisterWithOptions(assetStore, baseURLFn, flowHTTPClient, MediaPersistOptions{})
-	persistedURLs, err := persister(runCtx, status.MediaURLs)
+	persistedURLs, err := persister(runCtx, spec.Kind, status.MediaURLs)
 	if err != nil {
 		fail(fmt.Errorf("persist generated media: %w", err))
 		return

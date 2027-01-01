@@ -215,7 +215,7 @@ func TestStagingPersisterDataURIAndPublicBaseURL(t *testing.T) {
 	store := staging.NewMemoryAssetStore()
 	persister := NewStagingPersister(store, func() string { return "https://media.difflo.example/" }, nil)
 
-	urls, err := persister(context.Background(), []string{dataURI})
+	urls, err := persister(context.Background(), domain.MediaImage, []string{dataURI})
 	if err != nil {
 		t.Fatalf("persister data URI: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestStagingPersisterDataURIAndPublicBaseURL(t *testing.T) {
 	}
 
 	// Idempotent passthrough for already-staged asset URLs.
-	again, err := persister(context.Background(), urls)
+	again, err := persister(context.Background(), domain.MediaImage, urls)
 	if err != nil || len(again) != 1 || again[0] != urls[0] {
 		t.Fatalf("expected idempotent passthrough, got %v (err=%v)", again, err)
 	}
@@ -338,7 +338,7 @@ func TestStagingPersisterTransientRetrySucceedsOnThirdAttempt(t *testing.T) {
 		Backoff:     func(int) time.Duration { return time.Millisecond },
 	})
 
-	urls, err := persister(context.Background(), []string{"https://" + "media.difflo.example/out/image.png"})
+	urls, err := persister(context.Background(), domain.MediaImage, []string{"https://" + "media.difflo.example/out/image.png"})
 	if err != nil {
 		t.Fatalf("expected retry to succeed on 3rd attempt, got err=%v", err)
 	}
@@ -372,7 +372,7 @@ func TestStagingPersisterDeterministicFailuresDoNotRetry(t *testing.T) {
 				MaxAttempts: 3,
 				Backoff:     func(int) time.Duration { return time.Millisecond },
 			})
-			_, err := persister(context.Background(), []string{"https://" + "media.difflo.example/denied.png"})
+			_, err := persister(context.Background(), domain.MediaImage, []string{"https://" + "media.difflo.example/denied.png"})
 			if err == nil {
 				t.Fatalf("HTTP %d: expected error", code)
 			}
@@ -400,14 +400,14 @@ func TestStagingPersisterDeterministicFailuresDoNotRetry(t *testing.T) {
 			Backoff:     func(int) time.Duration { return time.Millisecond },
 		})
 
-		if _, err := persister(context.Background(), []string{"ftp://" + "media.difflo.example/a.png"}); err == nil {
+		if _, err := persister(context.Background(), domain.MediaImage, []string{"ftp://" + "media.difflo.example/a.png"}); err == nil {
 			t.Fatal("expected error for unsupported scheme")
 		}
 		if attempts.Load() != 0 {
 			t.Fatalf("expected 0 HTTP attempts for invalid scheme, got %d", attempts.Load())
 		}
 
-		if _, err := persister(context.Background(), []string{"https://" + "media.difflo.example/huge.mp4"}); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		if _, err := persister(context.Background(), domain.MediaVideo, []string{"https://" + "media.difflo.example/huge.mp4"}); err == nil || !strings.Contains(err.Error(), "exceeds") {
 			t.Fatalf("expected size limit error, got %v", err)
 		}
 		if attempts.Load() != 1 {
@@ -416,7 +416,7 @@ func TestStagingPersisterDeterministicFailuresDoNotRetry(t *testing.T) {
 
 		cctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if _, err := persister(cctx, []string{"https://" + "media.difflo.example/cancel.png"}); err == nil {
+		if _, err := persister(cctx, domain.MediaImage, []string{"https://" + "media.difflo.example/cancel.png"}); err == nil {
 			t.Fatal("expected error for canceled context")
 		}
 		if attempts.Load() != 1 {

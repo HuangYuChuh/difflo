@@ -3,9 +3,12 @@ package kling
 import (
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 )
 
 func TestObservedUploadContract(t *testing.T) {
@@ -36,9 +39,52 @@ func TestObservedPendingTasks(t *testing.T) {
 	} {
 		var task queryResponse
 		fixture(t, RegionCN, sample, &task)
-		state, err := c.status(task, nil)
+		state, err := c.status(task, adapter.UpstreamReceipt{})
 		if err != nil || state.Phase != phase || len(state.MediaURLs) != 0 || state.CreditCostKnown {
 			t.Fatal("进行中的任务不应返回成品或猜测费用", sample, err)
+		}
+	}
+}
+
+func TestRegionGenerationAndProxyRules(t *testing.T) {
+	t.Parallel()
+	if !RegionCN.GenerationReady() || RegionGlobal.GenerationReady() || Region("").GenerationReady() {
+		t.Fatal("只有已核验三类媒体域名的区域能生成")
+	}
+	if _, err := NewGenerationClient(RegionGlobal, newTestStore(t), nil); err == nil {
+		t.Fatal("核实媒体域名前不能申请海外生成授权")
+	}
+	direct := true
+	proxy := false
+	if !RegionCN.BypassProxy(nil) || RegionGlobal.BypassProxy(nil) ||
+		!RegionGlobal.BypassProxy(&direct) || RegionCN.BypassProxy(&proxy) {
+		t.Fatal("区域默认和显式代理设置不符")
+	}
+}
+
+func TestReadOnlyTaskReport(t *testing.T) {
+	t.Parallel()
+	for _, region := range []Region{RegionCN, RegionGlobal} {
+		c, err := New(region, newTestStore(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, remote := range []*mcpclient.Client{c.legacy, c.mcp} {
+			if !remote.IsAllowedTool("query_tasks") || remote.IsAllowedTool("text_to_audio") ||
+				remote.IsAllowedTool(finalTool) || remote.IsAllowedTool("file_upload") {
+				t.Fatal("只读权限范围不符", region)
+			}
+			var task queryResponse
+			fixture(t, RegionCN, "query_image_to_image_completed", &task)
+			report, err := c.taskReport(remote.Endpoint(), task)
+			if err != nil || report.Resource != remote.Endpoint() || report.Region != region ||
+				report.Status != "completed" || len(report.Works) != 1 {
+				t.Fatal("已有任务摘要不符", err)
+			}
+			w := report.Works[0]
+			if w.Kind != "image" || w.Trusted || w.CanFinalize || !slices.Equal(w.Hosts, []string{"p4-fdl.klingai.com"}) {
+				t.Fatal("脱敏样本只含域名，不能获得下载或成片许可")
+			}
 		}
 	}
 }
@@ -62,7 +108,11 @@ func TestObservedGenerationContracts(t *testing.T) {
 		if err != nil || u.Scheme != "https" || u.RawQuery != "" || u.Path != "" || !slices.Contains(verifiedHosts[RegionCN].result, u.Host) {
 			t.Fatal("脱敏域名不在中国站清单内", tool)
 		}
-		if _, err := c.status(task, nil); err == nil {
+		if _, err := c.status(task, adapter.UpstreamReceipt{MediaKind: domain.MediaAudio}); err == nil ||
+			!strings.Contains(err.Error(), "work type") {
+			t.Fatal("音频任务不能接收图像或视频", err)
+		}
+		if _, err := c.status(task, adapter.UpstreamReceipt{MediaKind: outputKind(tool)}); err == nil {
 			t.Fatal("脱敏样本没有作品路径，不可直接下载")
 		}
 	}

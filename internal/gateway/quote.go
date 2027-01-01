@@ -128,7 +128,7 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		return domain.JobSpec{}, false
 	}
 	if !IsValidMediaKind(req.Kind) {
-		writeAPIError(w, http.StatusBadRequest, "invalid_request", "kind must be 'image' or 'video'")
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "kind must be 'image', 'video' or 'audio'")
 		return domain.JobSpec{}, false
 	}
 	if strings.TrimSpace(req.Prompt) == "" {
@@ -136,6 +136,10 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		return domain.JobSpec{}, false
 	}
 	model := strings.TrimSpace(req.Model)
+	if _, direct := req.Extra["source_work"]; direct || req.Extra["kling_tool"] == "draft_to_final_video" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", "confirm a local draft via /v1/media/jobs/{job_id}/finalize")
+		return domain.JobSpec{}, false
+	}
 	if model == "" {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request", "model is required")
 		return domain.JobSpec{}, false
@@ -166,7 +170,7 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		idempKey = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	}
 
-	return domain.JobSpec{
+	spec := domain.JobSpec{
 		IdempotencyKey: idempKey,
 		Kind:           req.Kind,
 		Model:          model,
@@ -179,7 +183,12 @@ func parseAndValidateJobSpec(w http.ResponseWriter, r *http.Request, maxBodyByte
 		RouteMode:      routeMode,
 		AllowRelax:     req.AllowRelax,
 		Extra:          req.Extra,
-	}, true
+	}
+	if err := spec.ValidateAudio(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return domain.JobSpec{}, false
+	}
+	return spec, true
 }
 
 func (s *Server) handleQuoteMedia(w http.ResponseWriter, r *http.Request) {
@@ -270,6 +279,9 @@ func explainAccountExclusion(now time.Time, spec domain.JobSpec, acc domain.Acco
 			return "account_disabled", fmt.Sprintf("account is disabled: %s", acc.DisabledReason)
 		}
 		return "account_disabled", "account is disabled"
+	}
+	if acc.Capabilities.QueryOnly || !router.MatchesTarget(spec, acc) {
+		return "unsupported_operation", "this account cannot submit the requested operation"
 	}
 	if acc.MaxConcurrency > 0 && acc.ActiveSlots >= acc.MaxConcurrency {
 		return "concurrency_exhausted", fmt.Sprintf("active_slots %d reached max_concurrency %d", acc.ActiveSlots, acc.MaxConcurrency)

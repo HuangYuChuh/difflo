@@ -81,6 +81,7 @@ func (e *jobEntry) specSnapshot() domain.JobSpec {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	spec := e.job.Spec
+	spec.Draft = e.job.Spec.Draft.Clone()
 	spec.ReferenceIDs = slices.Clone(e.job.Spec.ReferenceIDs)
 	spec.Extra = maps.Clone(e.job.Spec.Extra)
 	return spec

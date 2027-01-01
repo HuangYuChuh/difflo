@@ -961,7 +961,7 @@ func TestValidationNotFoundExhaustedCandidatesAndEngineShutdown(t *testing.T) {
 	if _, err := eng.Submit(context.Background(), domain.JobSpec{Kind: domain.MediaImage, Prompt: "   "}); !errors.Is(err, engine.ErrInvalidJobSpec) {
 		t.Fatalf("empty prompt want ErrInvalidJobSpec, got %v", err)
 	}
-	if _, err := eng.Submit(context.Background(), domain.JobSpec{Kind: "audio", Prompt: "hello"}); !errors.Is(err, engine.ErrInvalidJobSpec) {
+	if _, err := eng.Submit(context.Background(), domain.JobSpec{Kind: "unknown", Prompt: "hello"}); !errors.Is(err, engine.ErrInvalidJobSpec) {
 		t.Fatalf("invalid kind want ErrInvalidJobSpec, got %v", err)
 	}
 	if _, err := eng.Submit(context.Background(), domain.JobSpec{Kind: domain.MediaVideo, Prompt: "clip", DurationSec: -3}); !errors.Is(err, engine.ErrInvalidJobSpec) {

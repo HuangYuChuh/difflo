@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
@@ -36,8 +37,10 @@ type UpstreamReceipt struct {
 	Provider      string
 	AccountID     string
 	UpstreamJobID string
-	BindingID     string `json:"binding_id,omitempty"`
-	TaskTraceID   string `json:"task_trace_id,omitempty"`
+	SubmittedAt   time.Time        `json:"submitted_at,omitzero"`
+	MediaKind     domain.MediaKind `json:"media_kind,omitempty"`
+	BindingID     string           `json:"binding_id,omitempty"`
+	TaskTraceID   string           `json:"task_trace_id,omitempty"`
 	// 提交时已知的上游扣费，零积分也必须明确标记。
 	CreditCost      float64 `json:"credit_cost,omitempty"`
 	CreditCostKnown bool    `json:"credit_cost_known,omitempty"`
@@ -52,6 +55,11 @@ type AccountingTracker interface {
 // ReceiptRestorer 从本地提交日志核对或补齐回执。恢复过程中禁止重新提交。
 type ReceiptRestorer interface {
 	RestoreReceipt(ctx context.Context, accountID, key string, saved *UpstreamReceipt) (UpstreamReceipt, error)
+}
+
+// PollPolicy 限定连续两次自动查询的最小间隔。
+type PollPolicy interface {
+	MinPollInterval(domain.MediaKind) time.Duration
 }
 
 // UpstreamStatus 描述上游任务状态与产出的媒体地址。

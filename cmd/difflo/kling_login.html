@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{.Title}} · Difflo</title>
+{{$site := "中国站"}}{{if eq .Region "global"}}{{$site = "海外站"}}{{end}}
+<title>{{.Title}} · {{$site}} · Difflo</title>
 <style>
 *{box-sizing:border-box}
 body{background:#f3f4ed;color:#182e2a;margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}
@@ -11,6 +12,9 @@ main{width:min(92%,480px);background:#fffefa;border:1px solid #d6dcd4;border-rad
 header{display:flex;align-items:center;gap:10px;margin-bottom:32px;font-size:21px;font-weight:750;letter-spacing:-.7px}
 header::before{content:"";width:17px;height:22px;background:#067365;border-radius:4px 16px 16px 4px;box-shadow:5px 0 #f5b74c}
 h1{font-size:25px;margin:0 0 12px;line-height:1.4}
+header small{margin-left:auto;font-size:14px;font-weight:500;letter-spacing:0}
+#status{font-weight:650;color:#8a4b12;margin-bottom:6px}
+#status[data-verified]{color:#065a50}
 p,small{color:#53655e;overflow-wrap:anywhere}
 ol{padding:14px 16px 14px 36px;background:#edf5f0;border-radius:12px}
 li+li{margin-top:8px}
@@ -27,7 +31,7 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
 </head>
 <body>
 <main>
-<header>Difflo</header>
+<header>Difflo<small>{{$site}} · {{if eq .Region "global"}}kling.ai{{else}}klingai.com{{end}}</small></header>
 <h1>{{.Title}}</h1>
 {{if .Start}}
 {{if eq .Application "Difflo Read Only"}}
@@ -40,7 +44,7 @@ dd{margin:0;text-align:right;overflow-wrap:anywhere;font-weight:600}
 <li>若官网停在「可灵已连接」，请点 <strong>「打开 {{.Application}}」</strong>。等 Difflo 显示积分和模型数量后再关闭页面。</li>
 </ol>
 <form action="/begin" method="post" target="_blank" rel="noopener"><button>前往可灵官网授权</button></form>
-<div role="status" aria-live="polite" id="status">请保留本页，在新标签页完成授权。</div>
+<div role="status" aria-live="polite" id="status">等待授权。请保留本页，在新标签页完成登录。</div>
 <small id="hint">授权请求有效期为 15 分钟。关闭了官网标签页时，可用上方按钮继续同一次请求。</small>
 <details id="manual" hidden>
 <summary>已跳回本机，但页面无法连接</summary>
@@ -81,7 +85,15 @@ events.addEventListener('checking', e => {
   message.textContent = e.data
   hideActions()
 })
-events.addEventListener('finished', e => finish(e.data))
+events.addEventListener('verified', e => {
+  document.querySelector('h1').textContent = '可灵账号已连接'
+  message.setAttribute('data-verified', '')
+  finish(e.data)
+})
+events.addEventListener('finished', e => {
+  document.querySelector('h1').textContent = '授权未完成'
+  finish(e.data)
+})
 events.onerror = () => finish('本机进度连接已中断。请查看 Difflo 终端，若程序退出，请重新运行同一登录命令。')
 </script>
 {{else if .Report}}

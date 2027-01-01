@@ -40,8 +40,27 @@ func Plan(now time.Time, spec domain.JobSpec, accounts []domain.AccountState, pr
 	return candidates
 }
 
+// MatchesTarget 限定只有明确支持该操作的渠道才能接手，准备失败也不能切换到其他类型的生成。
+func MatchesTarget(spec domain.JobSpec, acc domain.AccountState) bool {
+	if spec.Draft != nil {
+		return acc.Provider == "kling" && acc.ID == spec.Draft.AccountID &&
+			spec.Kind == domain.MediaVideo && spec.Model == domain.KlingPreviewModel
+	}
+	if spec.Model == domain.KlingPreviewModel {
+		return acc.Provider == "kling" && spec.Kind == domain.MediaVideo
+	}
+	_, klingTool := spec.Extra["kling_tool"]
+	if spec.Kind == domain.MediaAudio && !slices.Contains(acc.Capabilities.MediaKinds, domain.MediaAudio) {
+		return false
+	}
+	if klingTool || spec.Kind == domain.MediaAudio {
+		return acc.Provider == "kling"
+	}
+	return true
+}
+
 func isAccountUsable(now time.Time, spec domain.JobSpec, acc domain.AccountState, probe bool) bool {
-	if !acc.Enabled || acc.Capabilities.QueryOnly {
+	if !acc.Enabled || acc.Capabilities.QueryOnly || !MatchesTarget(spec, acc) {
 		return false
 	}
 	if hasExhaustedConcurrency(spec.Kind, acc) {

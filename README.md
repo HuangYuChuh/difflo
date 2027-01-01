@@ -18,7 +18,7 @@
 
 </div>
 
-**Difflo** is an open-source, self-hosted AI image and video generation gateway that pools official creative subscriptions and pay-as-you-go APIs behind a unified asynchronous REST, OpenAI-compatible, and Model Context Protocol (MCP) interface for AI agents, creative studios, and internal media platforms. Built with Go as a zero-CGO single binary, it eliminates double credit deductions via a two-phase job state machine and maximizes subscription ROI with deterministic, credit-aware smart routing.
+**Difflo** is an open-source, self-hosted AI image, video and audio generation gateway that pools official creative subscriptions and pay-as-you-go APIs behind a unified asynchronous REST, OpenAI-compatible, and Model Context Protocol (MCP) interface for AI agents, creative studios, and internal media platforms. Built with Go as a zero-CGO single binary, it eliminates double credit deductions via a two-phase job state machine and maximizes subscription ROI with deterministic, credit-aware smart routing.
 
 ## Quick Start
 
@@ -67,7 +67,7 @@ Or run Difflo directly as a local `stdio` MCP server for coding and design agent
 
 ## Core Features
 
-- Difflo uses **official channels only**. It supports **Dreamina** through its CLI, **LibTV** and [**Kling**](https://github.com/HuangYuChuh/difflo/blob/main/docs/fixtures/kling/README.md) through Remote MCP, and **OpenAI-compatible paid APIs**. Kling supports generation in China. Global accounts support sign-in and balance checks only. **Vidu** is planned.
+- Difflo uses **official channels only**. It supports **Dreamina** through its CLI, **LibTV** and [**Kling**](docs/fixtures/kling/README.md) through Remote MCP, and **OpenAI-compatible paid APIs**. Kling generation requires explicit authorization in China. Global accounts support sign-in, balance checks and inspection of existing tasks. Global generation remains off pending regional media verification.
 - **Two-Phase Anti-Double-Deduction State Machine & SQLite Crash Recovery**: Separates retryable pre-flight validation and reference staging (`preparing`, zero upstream billing impact) from upstream task confirmation (`committed`, strictly pinned to `(provider, account_id)`). Job snapshots, `SubmitAttempted` flags, and `UpstreamReceipt` handles are persisted to SQLite (`engine_jobs`); on restart, `Engine.Recover` automatically reconciles in-flight jobs on their original account without double billing.
 - **Credit-Aware Deterministic Smart Routing**: Pure, zero-I/O route planner (`internal/router`) ranks accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) with four built-in strategies:
   - `smart_burn` *(default)*: Drains expiring `daily_free` credits first, then `monthly_sub` ordered by burn-rate urgency (`remaining / hours_until_reset`), then zero-credit `relax_free` queues, and finally `payg_cash`.
@@ -180,7 +180,8 @@ Implemented in [`internal/gateway/server.go`](internal/gateway/server.go) and [`
 | `POST /v1/media/assets` | Upload or register reference images/videos with magic-byte and size validation; returns `asset_id`. |
 | `GET /v1/media/assets/{asset_id}` | Serve staged reference media or persisted generated outputs. |
 | `POST /v1/media/quote` | Dry-run capability check and ranked candidate quote across eligible accounts without deducting credits. |
-| `POST /v1/media/jobs` | Submit an async `image` or `video` job (`202 Accepted`). Supports `route_mode`, `allow_relax`, `reference_ids`, and `Idempotency-Key`. |
+| `POST /v1/media/jobs` | Submit an async `image`, `video` or `audio` job with an optional `Idempotency-Key`. Returns `202 Accepted`. |
+| `POST /v1/media/jobs/{job_id}/finalize` | Approve a separate paid Kling finalization with the local draft ID and `{"confirm":true}`. |
 | `GET /v1/media/jobs/{job_id}` | Fetch normalized job phase, `0–100` progress, provider/account attribution, and `media_urls` (persisted across restarts). |
 | `GET /v1/media/jobs/{job_id}/events` | Stream live `job.update` Server-Sent Events (`text/event-stream`) with `: keepalive` heartbeats. |
 | `POST /v1/media/jobs/{job_id}/cancel` | Cancel an active job and release its account concurrency slot. |
@@ -222,15 +223,19 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 
 ### MCP Tools (Anti-Timeout Design)
 
-Implemented in [`internal/mcp/tools.go`](internal/mcp/tools.go):
+The [MCP tools](internal/mcp/) share the same jobs and idempotency keys as REST.
 
 | MCP Tool | Execution Model | Required Arguments | Purpose |
 | :--- | :--- | :--- | :--- |
 | `generate_image` | Blocking + `notifications/progress` | `prompt` | Generates images synchronously while streaming progress (`0–100`) to keep MCP client sessions alive. |
-| `submit_video_job` | Async immediate return | `prompt`, `model` | Enqueues 1–5 minute video jobs and returns `job_id` immediately so 60-second MCP tool timeouts never fire. |
+| `submit_video_job` | Async | `prompt`, `model` | Returns a video job ID. Use `kling-video-v4_5_preview` and `resolution=480p` to request a draft. |
+| `finalize_video_job` | Async | `job_id`, `confirm=true` | After reviewing one eligible draft, approve the separate charge on its original account. |
+| `submit_audio_job` | Async | `prompt`, `model` | Request one mix from `kling-audio-v1_0` in `fast` (default) or `pro` mode. |
 | `get_media_job` | Instant status lookup | `job_id` | Polls normalized phase, progress percentage, `media_urls`, and structured retryable/non-retryable error details. |
 
-Kling jobs report [per-job credit usage](https://github.com/HuangYuChuh/difflo/blob/main/docs/fixtures/kling/README.md#逐笔积分核算状态) as `official`, `estimated` or `pending_review` in `accounting.status`. Pending entries omit `amount`. After a gateway address change, query the original job again to get the current local media link.
+New Kling logins use the regional `/mcp/plugin` endpoint. Existing `/mcp` grants remain valid on their original endpoint. Difflo verifies the audio tool and model on the selected account before submission. Paid finalization and audio delivery still need live verification. See the [Kling guide](docs/fixtures/kling/README.md).
+
+Kling jobs report [per-job credit usage](docs/fixtures/kling/README.md#逐笔积分核算状态) as `official`, `estimated` or `pending_review` in `accounting.status`. Pending entries omit `amount`. After a gateway address change, query the original job again to get the current local media link.
 
 ## Documentation
 

@@ -1,14 +1,36 @@
 package kling
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
 )
+
+func TestFirstQueryHonorsSubmissionTimeAndCancellation(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []domain.MediaKind{domain.MediaImage, domain.MediaVideo, domain.MediaAudio} {
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		r := adapter.UpstreamReceipt{MediaKind: kind, SubmittedAt: time.Now()}
+		err := waitFirstPoll(ctx, r)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("新任务要等待，取消请求应立即退出", kind, err)
+		}
+		r.SubmittedAt = r.SubmittedAt.Add(-minPollInterval(kind))
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		err = waitFirstPoll(ctx, r)
+		cancel()
+		if err != nil {
+			t.Fatal("查询历史任务不应重复等待", kind, err)
+		}
+	}
+}
 
 func TestKlingMediaOriginIsExact(t *testing.T) {
 	t.Parallel()
@@ -44,6 +66,14 @@ func TestChooseToolForMedia(t *testing.T) {
 	for _, kind := range p.Capabilities().MediaKinds {
 		spec := domain.JobSpec{Kind: kind}
 		textTool, _ := selectTool(spec, nil)
+		if kind == domain.MediaAudio {
+			spec.ReferenceIDs = []string{image}
+			spec.Prompt, spec.Model = "小雨", "kling-audio-v1_0"
+			if textTool != "text_to_audio" || spec.ValidateAudio() == nil {
+				t.Fatal("文生音频不能接受图片")
+			}
+			continue
+		}
 		withRef, _ := selectTool(spec, refs)
 		if textTool != "text_to_"+string(kind) || withRef != "image_to_"+string(kind) {
 			t.Fatal("素材类型选择错误", textTool, withRef)

@@ -26,7 +26,7 @@
 
 </div>
 
-**Difflo** 是一款开源、自托管的 AI 图像与视频生成网关，面向 AI Agent、创意工作室与内部内容平台，将多账号官方创作订阅与按量付费 API 池化收敛到统一的异步 REST、OpenAI 兼容接口及 Model Context Protocol (MCP) 服务之后。项目基于 Go 构建为零 CGO 依赖的单二进制可执行文件，通过两阶段异步任务状态机从根源杜绝超时重试导致的重复扣费，并借助确定性的额度感知智能路由最大化订阅积分利用率。
+**Difflo** 是开源、自托管的 AI 图片、视频和音频生成网关。它将官方订阅账号和按量付费 API 接入统一的异步 REST 和 MCP 接口，并提供 OpenAI 兼容的生图接口。Difflo 用 Go 编写，编译成单个可执行文件。网关按账号额度分配任务，提交后只在原账号查询，避免超时重试造成重复扣费。
 
 ## 快速开始
 
@@ -75,7 +75,7 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 核心特性
 
-- Difflo **只使用官方渠道**。即梦通过官方 CLI 接入，LibTV 和[可灵](docs/fixtures/kling/README.md)通过官方 Remote MCP 接入，另支持按量付费的 OpenAI 兼容 API。可灵中国站支持生成，海外站仅支持登录和查账。Vidu 仍在规划中。
+- Difflo **只使用官方渠道**。即梦通过官方 CLI 接入，LibTV 和[可灵](docs/fixtures/kling/README.md)通过官方 Remote MCP 接入，另支持按量付费的 OpenAI 兼容 API。可灵中国站生成需要单独授权。海外站支持只读登录、查账和核验已有任务，生成尚未开放。
 - **两阶段防双扣异步状态机与 SQLite 崩溃恢复**：严格隔离可跨号重试的预检与素材暂存阶段（`preparing`，零上游扣费风险）与上游任务确认阶段（`committed`，强绑定 `(provider, account_id)`）。任务快照、`SubmitAttempted` 标记与上游回执 `UpstreamReceipt` 同步落盘到 SQLite（`engine_jobs` 表）；网关重启后 `Engine.Recover` 自动对未终态任务发起原号对账恢复，绝不丢单或重复扣费。
 - **额度感知的确定性智能路由**：纯函数、零 I/O 的路由规划器（`internal/router`）在四类衰减周期积分桶（`daily_free`、`monthly_sub`、`relax_free`、`payg_cash`）上内置四种调度策略：
   - `smart_burn` *（默认）*：优先消耗 24 小时过期的 `daily_free` 每日免费额度，其次按烧卡紧迫度（`remaining / hours_until_reset`）消耗 `monthly_sub` 月度订阅积分，随后使用零积分闲时队列 `relax_free`，最后兜底至按量付费 `payg_cash`。
@@ -188,7 +188,8 @@ go build -o difflo ./cmd/difflo
 | `POST /v1/media/assets` | 上传或登记参考图片/视频，执行魔数与体积校验并返回 `asset_id`。 |
 | `GET /v1/media/assets/{asset_id}` | 读取已暂存的参考素材或本地持久化的生成结果媒体。 |
 | `POST /v1/media/quote` | 无扣费干跑路由评估，返回可用候选账号与预估成本排序。 |
-| `POST /v1/media/jobs` | 提交异步 `image` 或 `video` 生成任务（返回 `202 Accepted`），支持 `route_mode`、`allow_relax`、`reference_ids` 与 `Idempotency-Key`。 |
+| `POST /v1/media/jobs` | 提交异步 `image`、`video` 或 `audio` 任务。返回 `202 Accepted`，支持 `Idempotency-Key`。 |
+| `POST /v1/media/jobs/{job_id}/finalize` | 用本地草稿任务编号和 `{"confirm":true}` 确认可灵成片，单独计费。 |
 | `GET /v1/media/jobs/{job_id}` | 查询标准化任务阶段、`0–100` 进度、渠道/账号归属与生成产物 `media_urls`（支持重启后持久化查询）。 |
 | `GET /v1/media/jobs/{job_id}/events` | 订阅实时 `job.update` Server-Sent Events（`text/event-stream`）进度流，内置 `: keepalive` 心跳保活。 |
 | `POST /v1/media/jobs/{job_id}/cancel` | 取消运行中的任务并释放对应账号并发槽位。 |
@@ -230,13 +231,17 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 
 ### MCP Tools（抗超时拆分设计）
 
-实现位于 [`internal/mcp/tools.go`](internal/mcp/tools.go)：
+[MCP 工具定义](internal/mcp/)与 REST 共用任务记录。
 
 | MCP 工具名 | 执行模型 | 必填参数 | 用途说明 |
 | :--- | :--- | :--- | :--- |
 | `generate_image` | 同步等待 + `notifications/progress` | `prompt` | 同步生成图像，并在等待期间持续推送 `0–100` MCP 进度通知以保持客户端连接活跃。 |
-| `submit_video_job` | 异步立即返回 | `prompt`, `model` | 提交耗时 1–5 分钟的视频生成任务并立即返回 `job_id`，避免触发 MCP 客户端常见的 60 秒工具调用超时。 |
+| `submit_video_job` | 异步返回 | `prompt`, `model` | 提交视频任务并取得 `job_id`。可灵 4.5 Preview 需指定 `resolution=480p` 才能明确申请草稿。 |
+| `finalize_video_job` | 异步返回 | `job_id`, `confirm=true` | 预览后明确同意单独付费，才用原账号将单件草稿转为成片。 |
+| `submit_audio_job` | 异步返回 | `prompt`, `model` | 用 `kling-audio-v1_0` 生成一条混音，`mode` 可选 `fast` 或 `pro`。 |
 | `get_media_job` | 即时状态查询 | `job_id` | 轮询指定任务的标准化阶段、进度百分比、`media_urls` 及结构化错误信息。 |
+
+新登录使用两站各自的 `/mcp/plugin`。已有 `/mcp` 授权可继续使用。文生音频会在提交前核对账号的工具和模型权限。草稿转成片和音频生成尚未实测扣费。参见[可灵登录、只读核验和生成说明](docs/fixtures/kling/README.md)。
 
 [可灵逐笔积分核算](docs/fixtures/kling/README.md#逐笔积分核算状态)通过 `accounting.status` 区分官方金额、估算和待核对。待核对时省略 `amount`。网关地址变化后，重新查询原任务即可取得新的本地作品链接。
 

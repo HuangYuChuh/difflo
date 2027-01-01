@@ -197,7 +197,7 @@ func TestEngineRecover_CommittedAndRunningJobsReconcileAndPollWithoutDoubleSubmi
 	cfg2.Store = store2
 	cfg2.PollInterval = 2 * time.Millisecond
 	cfg2.DefaultEstimatedCost = 5.0
-	cfg2.MediaPersister = func(_ context.Context, urls []string) ([]string, error) {
+	cfg2.MediaPersister = func(_ context.Context, _ domain.MediaKind, urls []string) ([]string, error) {
 		out := make([]string, len(urls))
 		for i, u := range urls {
 			out[i] = "/v1/media/assets/persisted-" + filepath.Base(u)

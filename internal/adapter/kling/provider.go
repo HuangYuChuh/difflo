@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -50,7 +51,7 @@ func NewProvider(ctx context.Context, cfg Config) (*Provider, error) {
 			return nil, err
 		}
 		create := New
-		if a.Region == RegionCN {
+		if a.Region.GenerationReady() {
 			create = NewGenerationClient
 		}
 		client, err := create(a.Region, cfg.Vault, cfg.BypassProxy)
@@ -78,6 +79,18 @@ func (p *Provider) Name() string                { return ProviderName }
 func (p *Provider) Channel() domain.ChannelKind { return domain.ChannelOfficialMCP }
 func (p *Provider) Close() error                { return p.journal.Close() }
 
+// 可灵官方要求视频在提交后和两次查询之间至少等待 15 秒。
+func (*Provider) MinPollInterval(kind domain.MediaKind) time.Duration {
+	return minPollInterval(kind)
+}
+
+func minPollInterval(kind domain.MediaKind) time.Duration {
+	if kind == domain.MediaVideo {
+		return 15 * time.Second
+	}
+	return 5 * time.Second
+}
+
 // BindingID 在同一区域内按真实身份合并账号。无授权的名称不参与身份合并。
 func (p *Provider) BindingID(account string) string {
 	c := p.accounts[account]
@@ -89,7 +102,7 @@ func (p *Provider) BindingID(account string) string {
 
 func (p *Provider) Capabilities() domain.CapabilitySet {
 	return domain.CapabilitySet{
-		MediaKinds:    []domain.MediaKind{domain.MediaImage, domain.MediaVideo},
+		MediaKinds:    []domain.MediaKind{domain.MediaImage, domain.MediaVideo, domain.MediaAudio},
 		MaxReferences: 15,
 	}
 }
@@ -123,8 +136,8 @@ func (p *Provider) Quota(ctx context.Context, account string) (adapter.QuotaSnap
 	}, nil
 }
 
-func (c accountClient) balance(ctx context.Context, account string, b mcpclient.TokenBundle) (float64, error) {
-	raw, err := c.mcp.CallTool(ctx, account, b.AccessToken, "query_membership_and_credits", nil)
+func (c accountClient) balance(ctx context.Context, account string, b authorization) (float64, error) {
+	raw, err := b.remote.CallTool(ctx, account, b.AccessToken, "query_membership_and_credits", nil)
 	if err != nil {
 		var h *mcpclient.HTTPError
 		if errors.As(err, &h) && h.StatusCode == http.StatusForbidden {

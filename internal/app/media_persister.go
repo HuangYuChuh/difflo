@@ -14,6 +14,8 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/domain"
+	"github.com/HuangYuChuh/difflo/internal/engine"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
 	"github.com/HuangYuChuh/difflo/internal/staging"
 	"github.com/HuangYuChuh/difflo/internal/vault"
@@ -57,7 +59,7 @@ func NewStagingPersister(
 	store staging.AssetStore,
 	baseURLFn func() string,
 	httpClient *http.Client,
-) func(ctx context.Context, mediaURLs []string) ([]string, error) {
+) engine.MediaPersister {
 	return NewStagingPersisterWithOptions(store, baseURLFn, httpClient, MediaPersistOptions{})
 }
 
@@ -67,7 +69,7 @@ func NewStagingPersisterWithOptions(
 	baseURLFn func() string,
 	httpClient *http.Client,
 	opts MediaPersistOptions,
-) func(ctx context.Context, mediaURLs []string) ([]string, error) {
+) engine.MediaPersister {
 	if store == nil {
 		return nil
 	}
@@ -75,9 +77,10 @@ func NewStagingPersisterWithOptions(
 	if client == nil {
 		client = newMediaDownloadHTTPClient()
 	}
-	klingClient := newKlingMediaClient(opts.KlingBypassProxy)
+	klingCN := newKlingMediaClient(kling.RegionCN, opts.KlingBypassProxy)
+	klingGlobal := newKlingMediaClient(kling.RegionGlobal, opts.KlingBypassProxy)
 
-	return func(ctx context.Context, mediaURLs []string) ([]string, error) {
+	return func(ctx context.Context, kind domain.MediaKind, mediaURLs []string) ([]string, error) {
 		if ctx == nil {
 			ctx = context.Background()
 		}
@@ -90,21 +93,37 @@ func NewStagingPersisterWithOptions(
 			if trimmed == "" {
 				continue
 			}
-			if isAlreadyStagedAssetURL(trimmed) {
+			if id, ok := stagedAssetID(trimmed); ok {
+				meta, err := store.Stat(ctx, id)
+				if err != nil {
+					return nil, fmt.Errorf("media[%d] read staged asset: %w", idx, err)
+				}
+				if !strings.HasPrefix(meta.MimeType, string(kind)+"/") {
+					return nil, fmt.Errorf("media[%d]: expected %s asset, got %s", idx, kind, meta.MimeType)
+				}
 				persisted = append(persisted, trimmed)
 				continue
 			}
 
 			download := client
 			if kling.RegionCN.ValidResultURL(trimmed) {
-				download = klingClient
+				download = klingCN
+			} else if kling.RegionGlobal.ValidResultURL(trimmed) {
+				download = klingGlobal
 			}
 			filename, declaredCT, data, err := fetchOrDecodeMediaWithRetry(ctx, download, trimmed, idx, opts)
 			if err != nil {
-				if download == klingClient {
+				if download == klingCN || download == klingGlobal {
 					return nil, fmt.Errorf("media[%d]: failed to download Kling work", idx)
 				}
 				return nil, fmt.Errorf("media[%d]: %s", idx, vault.Redact(err.Error()))
+			}
+			mime, err := staging.DetectMimeType(data)
+			if err != nil {
+				return nil, fmt.Errorf("media[%d] detect type: %w", idx, err)
+			}
+			if !strings.HasPrefix(mime, string(kind)+"/") {
+				return nil, fmt.Errorf("media[%d]: expected %s asset, got %s", idx, kind, mime)
 			}
 			meta, err := store.Save(ctx, filename, declaredCT, data)
 			if err != nil {
@@ -121,20 +140,13 @@ func NewStagingPersisterWithOptions(
 	}
 }
 
-func isAlreadyStagedAssetURL(raw string) bool {
-	if strings.HasPrefix(raw, assetURLPathPrefix) {
-		id := strings.TrimPrefix(raw, assetURLPathPrefix)
-		return staging.IsValidAssetID(id)
-	}
+func stagedAssetID(raw string) (string, bool) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return false
+		return "", false
 	}
-	if strings.HasPrefix(parsed.Path, assetURLPathPrefix) {
-		id := strings.TrimPrefix(parsed.Path, assetURLPathPrefix)
-		return staging.IsValidAssetID(id)
-	}
-	return false
+	id, ok := strings.CutPrefix(parsed.Path, assetURLPathPrefix)
+	return id, ok && staging.IsValidAssetID(id)
 }
 
 // 引擎为每次查询和订阅返回独立快照。先更新快照，再从同一组链接构造两个响应字段。
@@ -334,12 +346,12 @@ func decodeDataURI(raw string, idx int) (string, string, []byte, error) {
 	return fmt.Sprintf("output_%d", idx), mimeType, decoded, nil
 }
 
-func newKlingMediaClient(bypass *bool) *http.Client {
-	direct := bypass == nil || *bypass
+func newKlingMediaClient(region kling.Region, bypass *bool) *http.Client {
+	direct := region.BypassProxy(bypass)
 	return mcpclient.NewSafeMediaHTTPClient(defaultMediaDownloadTimeout,
 		func(*url.URL) bool { return direct },
 		func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || !kling.RegionCN.ValidResultURL(req.URL.String()) {
+			if len(via) >= 5 || !region.ValidResultURL(req.URL.String()) {
 				return errors.New("kling: refused media redirect")
 			}
 			req.Header.Del("Referer")

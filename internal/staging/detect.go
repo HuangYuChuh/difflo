@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gabriel-vasile/mimetype"
 )
 
 type formatSpec struct {
@@ -25,10 +27,12 @@ var (
 		MimePNG:  {maxBytes: MaxImageBytes, ext: ".png"},
 		MimeWebP: {maxBytes: MaxImageBytes, ext: ".webp"},
 		MimeMP4:  {maxBytes: MaxVideoBytes, ext: ".mp4"},
+		MimeMP3:  {maxBytes: MaxAudioBytes, ext: ".mp3"},
+		MimeWAV:  {maxBytes: MaxAudioBytes, ext: ".wav"},
 	}
 )
 
-// DetectMimeType validates raw magic bytes and returns one of MimeJPEG, MimePNG, MimeWebP, or MimeMP4.
+// DetectMimeType 根据文件签名识别图片、视频和音频，不信任文件名或请求头。
 // Go's http.DetectContentType requires a 14-byte "RIFF....WEBPVP" prefix for WebP and full-box alignment
 // for MP4 ftyp brands such as "isom", so explicit RIFF/WEBP and ISO BMFF ftyp brand checks refine it.
 func DetectMimeType(data []byte) (string, error) {
@@ -50,9 +54,14 @@ func DetectMimeType(data []byte) (string, error) {
 		return MimeWebP, nil
 	case hasMP4Header(data):
 		return MimeMP4, nil
-	default:
-		return "", ErrUnsupportedFormat
 	}
+	if len(data) > 44 {
+		switch typ := mimetype.Detect(data).String(); typ {
+		case MimeMP3, MimeWAV:
+			return typ, nil
+		}
+	}
+	return "", ErrUnsupportedFormat
 }
 
 // MaxBytesForMime returns the configured byte ceiling for a validated media MIME type.

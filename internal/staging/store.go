@@ -20,8 +20,11 @@ const (
 	MimePNG  = "image/png"
 	MimeWebP = "image/webp"
 	MimeMP4  = "video/mp4"
+	MimeMP3  = "audio/mpeg"
+	MimeWAV  = "audio/wav"
 
 	MaxImageBytes int64 = 20 << 20
+	MaxAudioBytes int64 = 100 << 20
 	MaxVideoBytes int64 = 100 << 20
 
 	AssetIDPrefix    = "ast_"

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter"
 	"github.com/HuangYuChuh/difflo/internal/mcpclient"
@@ -29,14 +30,14 @@ func (p *Provider) Submit(ctx context.Context, prepared adapter.PreparedPayload)
 	if err != nil {
 		return empty, err
 	}
-	if task.binding == "" || task.binding != c.binding || task.binding != c.store.BindingID(c.prefix, b.Subject) {
+	if task.resource != b.Resource || task.binding == "" || task.binding != c.binding || task.binding != c.store.BindingID(c.prefix, b.Subject) {
 		return empty, ErrJournalAffinity
 	}
 	s, err := p.journal.claimWithBalance(ctx, c.region, task.account, task.key, task.tool, task.model, task.trace, task.binding, task.before)
 	if err != nil {
 		return empty, err
 	}
-	raw, text, callErr := c.mcp.CallSubmission(ctx, task.account, b.AccessToken, task.tool, task.payload)
+	raw, text, callErr := b.remote.CallSubmission(ctx, task.account, b.AccessToken, task.tool, task.payload)
 	if len(text) != 0 {
 		response, err := combineSubmit(text, raw)
 		return s.finish(ctx, response, err)
@@ -180,6 +181,7 @@ func (s *Submission) finish(ctx context.Context, r submitResponse, parseErr erro
 	cost, costErr := r.cost()
 	conflict := costErr != nil || (cost == nil && parseErr != nil)
 	receipt := adapter.UpstreamReceipt{
+		MediaKind: outputKind(s.tool), SubmittedAt: time.Now().UTC().Truncate(time.Millisecond),
 		Provider: ProviderName, AccountID: s.account, TaskTraceID: s.trace.String(),
 		UpstreamJobID: string(s.region) + ":" + id, BindingID: s.binding,
 	}
@@ -187,5 +189,5 @@ func (s *Submission) finish(ctx context.Context, r submitResponse, parseErr erro
 		receipt.CreditCost = *cost
 		receipt.CreditCostKnown = true
 	}
-	return receipt, errors.Join(s.markSubmitted(ctx, id, cost, conflict), costErr, parseErr)
+	return receipt, errors.Join(s.markSubmitted(ctx, id, cost, conflict, receipt.SubmittedAt), costErr, parseErr)
 }

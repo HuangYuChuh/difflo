@@ -82,28 +82,21 @@ func (e *Engine) Submit(ctx context.Context, spec domain.JobSpec) (Job, error) {
 	}
 
 	e.submitMu.Lock()
+	defer e.submitMu.Unlock()
 	if err := e.claimLocked(ctx); err != nil {
-		e.submitMu.Unlock()
 		return Job{}, err
 	}
 
+	var previous Job
 	idemKey := strings.TrimSpace(cleanSpec.IdempotencyKey)
 	if idemKey != "" {
 		cleanSpec.IdempotencyKey = idemKey
-		if existing, ok := e.lookupByIdem(idemKey); ok {
-			e.submitMu.Unlock()
-			return existing.snapshot(), nil
+		previous, err = e.previousSubmission(ctx, idemKey)
+		if err != nil {
+			return Job{}, err
 		}
-		if e.cfg.Store != nil {
-			persisted, sErr := e.cfg.Store.GetByIdempotencyKey(ctx, idemKey)
-			if sErr == nil {
-				e.submitMu.Unlock()
-				return cloneJob(persisted), nil
-			}
-			if !errors.Is(sErr, ErrJobNotFound) {
-				e.submitMu.Unlock()
-				return Job{}, sErr
-			}
+		if previous.ID != "" && !previous.canRetryFinal(cleanSpec) {
+			return previous, nil
 		}
 	} else {
 		idemKey = generateUniqueID("idem")
@@ -111,18 +104,30 @@ func (e *Engine) Submit(ctx context.Context, spec domain.JobSpec) (Job, error) {
 	}
 
 	now := e.now()
-	jobID := generateUniqueID("job")
 	initialJob := Job{
-		ID:        jobID,
 		Spec:      cleanSpec,
 		Phase:     domain.PhaseQueued,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+	if previous.ID == "" {
+		initialJob.ID = generateUniqueID("job")
+	} else {
+		// 确认前一次失败已经写入，不能让旧协程覆盖本次准备状态。
+		if entry, ok := e.lookupByIdem(idemKey); ok {
+			select {
+			case <-entry.done:
+			case <-ctx.Done():
+				return Job{}, ctx.Err()
+			}
+		}
+		initialJob.ID = previous.ID
+		initialJob.CreatedAt = previous.CreatedAt
+		initialJob.Attempts = previous.Attempts
+	}
 
 	if e.cfg.Store != nil {
 		if err := e.cfg.Store.Save(ctx, initialJob); err != nil {
-			e.submitMu.Unlock()
 			return Job{}, err
 		}
 	}
@@ -130,15 +135,41 @@ func (e *Engine) Submit(ctx context.Context, spec domain.JobSpec) (Job, error) {
 	e.mu.Lock()
 	jobCtx, jobCancel := context.WithCancel(e.bgCtx)
 	entry := newJobEntry(initialJob, now, e.cfg.SubscriberBufferSize, jobCancel)
-	e.jobsByID[jobID] = entry
+	e.jobsByID[initialJob.ID] = entry
 	e.jobsByIdem[idemKey] = entry
 	e.wg.Add(1)
 	snap := entry.snapshot()
 	e.mu.Unlock()
-	e.submitMu.Unlock()
 
 	go e.runJob(jobCtx, entry)
 	return snap, nil
+}
+
+func (e *Engine) previousSubmission(ctx context.Context, key string) (Job, error) {
+	if entry, ok := e.lookupByIdem(key); ok {
+		return entry.snapshot(), nil
+	}
+	if e.cfg.Store == nil {
+		return Job{}, nil
+	}
+	job, err := e.cfg.Store.GetByIdempotencyKey(ctx, key)
+	if errors.Is(err, ErrJobNotFound) {
+		return Job{}, nil
+	}
+	return cloneJob(job), err
+}
+
+// 仅接受对同一草稿的再次确认。结果不明或已扣费的任务始终只读。
+func (j Job) canRetryFinal(spec domain.JobSpec) bool {
+	if spec.Draft == nil || j.Spec.Draft == nil || *j.Spec.Draft != *spec.Draft || j.Spec.Model != spec.Model ||
+		j.Phase != domain.PhaseFailed || isSubmitCommittedOrUncertain(j) || j.Accounting != nil || j.CreditCost != 0 {
+		return false
+	}
+	switch j.ErrorCode {
+	case "no_eligible_account", "slot_acquire_failed", "prepare_failed", "candidate_ineligible", "submit_rejected":
+		return true
+	}
+	return false
 }
 
 // Get 返回指定任务的完整状态快照副本（内存未命中时回查持久化 Store）。

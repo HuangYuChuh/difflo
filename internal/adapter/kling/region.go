@@ -25,6 +25,8 @@ const (
 	PendingPrefix           = "kling/oauth_pending/"
 	ReadScopes              = "generation.read account.credit.read"
 	GenerationScopes        = ReadScopes + " generation.create"
+	pluginPath              = "/mcp/plugin"
+	legacyPath              = "/mcp"
 )
 
 type Client struct {
@@ -36,8 +38,11 @@ type Client struct {
 	store      vault.Vault
 	auth       *mcpclient.OAuthClient
 	mcp        *mcpclient.Client
+	legacy     *mcpclient.Client
 	uploadHTTP *http.Client
 }
+
+func (c *Client) Region() Region { return c.region }
 
 // 元数据发现会请求返回的 issuer，在发出请求前也要校验区域。
 type regionalTransport struct {
@@ -51,7 +56,7 @@ func (t *regionalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if req.URL.User != nil || req.URL.Scheme+"://"+req.URL.Host != t.origin {
 		return nil, errors.New("kling: refused a request outside the selected region")
 	}
-	if req.URL.Path == "/mcp" {
+	if req.URL.Path == pluginPath || req.URL.Path == legacyPath {
 		if err := t.wait(req.Context()); err != nil {
 			return nil, err
 		}
@@ -100,10 +105,18 @@ func New(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
 }
 
 func NewGenerationClient(region Region, store vault.Vault, bypassProxy *bool) (*Client, error) {
-	if region != RegionCN {
-		return nil, errors.New("kling: generation is only enabled for cn")
+	if !region.GenerationReady() {
+		return nil, errors.New("kling: regional media hosts are not verified, only read access is available")
 	}
 	return newClient(region, store, bypassProxy, GenerationScopes)
+}
+
+// BypassProxy 使同一区域的授权、上传和成品下载使用一致的代理策略。
+func (r Region) BypassProxy(override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	return r == RegionCN
 }
 
 func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes string) (*Client, error) {
@@ -114,24 +127,28 @@ func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes strin
 	if store == nil {
 		return nil, mcpclient.ErrMissingVault
 	}
-	direct := region == RegionCN
-	if bypassProxy != nil {
-		direct = *bypassProxy
-	}
+	direct := region.BypassProxy(bypassProxy)
 	client := mcpclient.NewHTTPClient(30*time.Second, direct)
 	client.Transport = &regionalTransport{origin: origin, base: client.Transport}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	prefix := TokenPrefix + string(region) + "/"
 	layout := mcpclient.PrefixKeyLayout(prefix, PendingPrefix+string(region)+"/")
-	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}}
+	read := map[string]struct{}{"who_am_i": {}, "query_membership_and_credits": {}, "query_tasks": {}}
 	allowed := read
-	if scopes == GenerationScopes && region == RegionCN {
-		read["query_tasks"] = struct{}{}
+	if scopes == GenerationScopes && region.GenerationReady() {
 		allowed = maps.Clone(read)
 		allowed["file_upload"] = struct{}{}
+		allowed[finalTool] = struct{}{}
 		for tool := range generationKinds {
 			allowed[tool] = struct{}{}
 		}
+	}
+	// 两个资源共享限流和工具权限，MCP 会话分别维护。
+	remote := func(path string) *mcpclient.Client {
+		return mcpclient.NewClient(mcpclient.ClientConfig{
+			Endpoint: origin + path, HTTPClient: client, HandshakeMode: mcpclient.HandshakeLazyInitialize,
+			AllowedTools: allowed, IdempotentTools: read,
+		})
 	}
 	return &Client{
 		uploadHTTP: mcpclient.NewSafeMediaHTTPClient(2*time.Minute,
@@ -145,11 +162,21 @@ func newClient(region Region, store vault.Vault, bypassProxy *bool, scopes strin
 		auth: mcpclient.NewOAuthClient(mcpclient.OAuthConfig{
 			HTTPClient: client, Vault: store, KeyLayout: layout, DefaultScopes: scopes,
 		}),
-		mcp: mcpclient.NewClient(mcpclient.ClientConfig{
-			Endpoint: origin + "/mcp", HTTPClient: client, HandshakeMode: mcpclient.HandshakeLazyInitialize,
-			AllowedTools: allowed, IdempotentTools: read,
-		}),
+		mcp:    remote(pluginPath),
+		legacy: remote(legacyPath),
 	}, nil
+}
+
+// 仅接受本区域的原始授权资源。请求失败时不能换地址重发。
+func (c *Client) remote(resource string) (*mcpclient.Client, error) {
+	switch resource {
+	case c.mcp.Endpoint():
+		return c.mcp, nil
+	case c.legacy.Endpoint():
+		return c.legacy, nil
+	default:
+		return nil, errors.New("kling: unexpected OAuth resource for this region")
+	}
 }
 
 func (r Region) ValidateAccount(account string) error {

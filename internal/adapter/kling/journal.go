@@ -51,6 +51,7 @@ type JournalRecord struct {
 // 仅首次写入者持有修改权。按幂等键跨账号去重，重启后通过原账号查询。
 type Submission struct {
 	journal *SubmitJournal
+	tool    string
 	region  Region
 	account string
 	binding string
@@ -194,7 +195,7 @@ func (j *SubmitJournal) claimWithBalance(ctx context.Context, region Region, acc
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account, binding: binding}, nil
+	return &Submission{journal: j, hash: hash, trace: trace, region: region, account: account, binding: binding, tool: tool}, nil
 }
 
 func (s *Submission) transition(ctx context.Context, conflict bool, query string, args ...any) error {
@@ -233,10 +234,10 @@ func (s *Submission) MarkUncertain(ctx context.Context) error {
 
 // 允许同一次提交迟到的回执解除不确定态。nil 表示费用未知，零表示确认免费。
 func (s *Submission) MarkSubmitted(ctx context.Context, generationID string, credits *float64) error {
-	return s.markSubmitted(ctx, generationID, credits, false)
+	return s.markSubmitted(ctx, generationID, credits, false, time.Now())
 }
 
-func (s *Submission) markSubmitted(ctx context.Context, generationID string, credits *float64, conflict bool) error {
+func (s *Submission) markSubmitted(ctx context.Context, generationID string, credits *float64, conflict bool, submittedAt time.Time) error {
 	if strings.TrimSpace(generationID) == "" || strings.TrimSpace(generationID) != generationID {
 		return errors.New("kling: invalid generation ID")
 	}
@@ -246,7 +247,7 @@ func (s *Submission) markSubmitted(ctx context.Context, generationID string, cre
 	return s.transition(ctx, conflict, `
 		UPDATE kling_submit_journal SET state='submitted', generation_id=?, credits=?, updated_ms=?
 		WHERE idem_hash=? AND trace_id=? AND state IN ('in_flight','uncertain_locked')`,
-		generationID, credits, time.Now().UnixMilli())
+		generationID, credits, submittedAt.UnixMilli())
 }
 
 // 上游明确拒绝建单时才允许释放，过期写入者无法删除后续尝试。

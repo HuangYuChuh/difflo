@@ -30,14 +30,14 @@ type klingLoopback struct {
 
 func newKlingLoopback(t *testing.T) *klingLoopback {
 	t.Helper()
-	return newKlingLoopbackWith(t, kling.New)
+	return newKlingLoopbackWith(t, kling.RegionCN, kling.New)
 }
 
-func newKlingLoopbackWith(t *testing.T, newClient func(kling.Region, vault.Vault, *bool) (*kling.Client, error)) *klingLoopback {
+func newKlingLoopbackWith(t *testing.T, region kling.Region, newClient func(kling.Region, vault.Vault, *bool) (*kling.Client, error)) *klingLoopback {
 	t.Helper()
 	t.Setenv("DIFFLO_MASTER_KEY", "")
 	store := openDataDirVault(t, t.TempDir())
-	client, err := newClient(kling.RegionCN, store, nil)
+	client, err := newClient(region, store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,10 +151,28 @@ func TestKlingBrowserBeforeConsent(t *testing.T) {
 	}
 }
 
-func TestKlingMediaReturnButton(t *testing.T) {
-	s := newKlingLoopbackWith(t, kling.NewGenerationClient)
+func TestKlingGlobalPageShowsRegionAndWaitsForReadback(t *testing.T) {
+	s := newKlingLoopbackWith(t, kling.RegionGlobal, kling.New)
 	body, _ := s.visit(t, "GET", "/", "", 200)
-	if !strings.Contains(body, "打开 Difflo Media") || strings.Contains(body, "Difflo Read Only") {
+	if !strings.Contains(body, "海外站 · kling.ai") || strings.Contains(body, "klingai.com") ||
+		!strings.Contains(body, "打开 Difflo Read Only") {
+		t.Fatal("海外站入口需要明确站点和授权应用")
+	}
+	stream := s.progressReader(t)
+	s.cancel()
+	s.wait(t)
+	events, err := io.ReadAll(stream)
+	if err != nil || !strings.Contains(string(events), "本机正在等待授权") ||
+		strings.Contains(string(events), "event: verified") || strings.Contains(string(events), "已连接") {
+		t.Fatal("仅打开本机页面不能显示授权成功", err)
+	}
+}
+
+func TestKlingMediaReturnButton(t *testing.T) {
+	s := newKlingLoopbackWith(t, kling.RegionCN, kling.NewGenerationClient)
+	body, _ := s.visit(t, "GET", "/", "", 200)
+	if !strings.Contains(body, "中国站 · klingai.com") ||
+		!strings.Contains(body, "打开 Difflo Media") || strings.Contains(body, "Difflo Read Only") {
 		t.Fatal("返回按钮应与当前注册的应用名称一致")
 	}
 }
