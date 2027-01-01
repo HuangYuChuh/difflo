@@ -80,6 +80,8 @@ func errorCodeFor(err error) string {
 			return "flow_rate_limited"
 		case errors.Is(apiErr.Kind, ErrBadRequest):
 			return "flow_bad_request"
+		case errors.Is(apiErr.Kind, ErrCaptchaFailed):
+			return captchaFailedErrorCode
 		case errors.Is(apiErr.Kind, ErrUpstreamTransient):
 			return "flow_upstream_transient"
 		}
@@ -94,7 +96,7 @@ func errorCodeFor(err error) string {
 	case errors.Is(err, ErrBadRequest), errors.Is(err, ErrInvalidParameter):
 		return "flow_bad_request"
 	case errors.Is(err, ErrCaptchaFailed):
-		return "flow_captcha_failed"
+		return captchaFailedErrorCode
 	default:
 		return "flow_upstream_transient"
 	}
@@ -105,7 +107,8 @@ func isExplicitUpstreamRejection(err error) bool {
 		errors.Is(err, ErrSessionExpired) ||
 		errors.Is(err, ErrInsufficientQuota) ||
 		errors.Is(err, ErrRateLimited) ||
-		errors.Is(err, ErrBadRequest)
+		errors.Is(err, ErrBadRequest) ||
+		errors.Is(err, ErrCaptchaFailed)
 }
 
 func parseBootstrapHTML(html string) (bootstrapMeta, error) {
@@ -287,6 +290,10 @@ func classifyHTTPError(statusCode int, body []byte, sent bool, secrets ...string
 	}
 	lower := strings.ToLower(snippet)
 
+	if isUnusualActivitySignal(snippet) {
+		return newUnusualActivityAPIError(statusCode, snippet, sent)
+	}
+
 	var kind error
 	var code string
 	switch {
@@ -350,6 +357,14 @@ func classifyRPCError(detail any, secrets ...string) error {
 		case 400, 410, 3:
 			hasBadCode = true
 		}
+	}
+
+	if isUnusualActivitySignal(upper) {
+		msg := redacted
+		if msg == "" {
+			msg = unusualActivityErrorCode
+		}
+		return newUnusualActivityAPIError(primaryCode, msg, true)
 	}
 
 	var kind error

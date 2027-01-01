@@ -148,6 +148,9 @@ func startFakeFlowServer(t *testing.T, pngBytes []byte) (*httptest.Server, *atom
 			n := imageCalls.Add(1)
 			imgURL := fmt.Sprintf("%s/image/out-%d.png", srv.URL, n)
 			_, _ = w.Write([]byte(flowBatchExecuteBody(flowWRBFrame("ogiZ0b", []any{[]any{[]any{uuid.NewString(), imgURL}}}))))
+		case "SPrCad":
+			imgURL := fmt.Sprintf("%s/image/upsampled-%s.png", srv.URL, uuid.NewString())
+			_, _ = w.Write([]byte(flowBatchExecuteBody(flowWRBFrame("SPrCad", []any{imgURL}))))
 		default:
 			http.Error(w, "unknown rpc", http.StatusBadRequest)
 		}

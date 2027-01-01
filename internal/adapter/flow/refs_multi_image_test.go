@@ -138,6 +138,11 @@ func TestImageReferenceUploadSingleAndMultiRefs1KAnd2K(t *testing.T) {
 			payload := []any{[]any{[]any{outUUID, []any{echoedRefID, echoedRefURL}, outURL}}}
 			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcGenerateImage, payload))))
 
+		case rpcUpsampleImage2K4K:
+			mediaID, _ := arg[0].(string)
+			upURL := fmt.Sprintf("%s/image/%s-2k.png", srv.URL, mediaID)
+			_, _ = w.Write([]byte(batchExecuteBody(wrbFrame(rpcUpsampleImage2K4K, []any{mediaID, upURL}))))
+
 		default:
 			http.Error(w, "unexpected rpc "+rpcID, http.StatusBadRequest)
 		}
@@ -207,13 +212,13 @@ func TestImageReferenceUploadSingleAndMultiRefs1KAnd2K(t *testing.T) {
 		t.Fatalf("Poll multi ref unexpected: status=%+v err=%v", st2, err)
 	}
 
-	if len(uploadedBytes) != 4 {
-		t.Fatalf("expected 4 maseQ uploads (with duplicate asset deduplicated in job 2), got %d", len(uploadedBytes))
+	if len(uploadedBytes) != 3 {
+		t.Fatalf("expected 3 maseQ uploads (cross-job SHA256 cache reuses png), got %d", len(uploadedBytes))
 	}
-	if !bytes.Equal(uploadedBytes[0], pngRaw) || !bytes.Equal(uploadedBytes[2], jpgRaw) || !bytes.Equal(uploadedBytes[3], webpRaw) {
+	if !bytes.Equal(uploadedBytes[0], pngRaw) || !bytes.Equal(uploadedBytes[1], jpgRaw) || !bytes.Equal(uploadedBytes[2], webpRaw) {
 		t.Fatalf("uploaded reference bytes did not match staged assets")
 	}
-	wantMimes := []string{staging.MimePNG, staging.MimePNG, staging.MimeJPEG, staging.MimeWebP}
+	wantMimes := []string{staging.MimePNG, staging.MimeJPEG, staging.MimeWebP}
 	if !slices.Equal(uploadedMimes, wantMimes) {
 		t.Fatalf("uploaded mimes = %v, want %v", uploadedMimes, wantMimes)
 	}
@@ -256,7 +261,7 @@ func TestImageReferenceUploadSingleAndMultiRefs1KAnd2K(t *testing.T) {
 
 	wantCaptchaActions := []string{
 		UploadImageAction, ImageGenerationAction,
-		UploadImageAction, UploadImageAction, UploadImageAction, ImageGenerationAction,
+		UploadImageAction, UploadImageAction, ImageGenerationAction, ImageGenerationAction,
 	}
 	if !slices.Equal(captchaActions, wantCaptchaActions) {
 		t.Fatalf("captcha actions = %v, want %v", captchaActions, wantCaptchaActions)

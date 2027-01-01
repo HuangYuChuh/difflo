@@ -47,6 +47,7 @@ type fakeFlowCombinedBackend struct {
 
 func startFakeFlowCombinedServer(t *testing.T, mp4Bytes []byte) *fakeFlowCombinedBackend {
 	t.Helper()
+	var upsampleSeq atomic.Int32
 	fb := &fakeFlowCombinedBackend{
 		projectUUID:       uuid.NewString(),
 		uploadedVideoUUID: uuid.NewString(),
@@ -148,6 +149,21 @@ func startFakeFlowCombinedServer(t *testing.T, mp4Bytes []byte) *fakeFlowCombine
 				items = append(items, []any{outUUID, fb.srv.URL + relPath})
 			}
 			_, _ = w.Write([]byte(flowBatchExecuteBody(flowWRBFrame("ogiZ0b", []any{items}))))
+
+		case "SPrCad":
+			upSeq := int(upsampleSeq.Add(1))
+			outUUID := uuid.NewString()
+			relPath := fmt.Sprintf("/image/upsampled-%d-%s.png", upSeq, outUUID)
+			pngData := makeFlowTestPNG(t, color.RGBA{
+				R: uint8((upSeq * 41) % 251),
+				G: uint8((upSeq * 73) % 251),
+				B: uint8((upSeq * 97) % 251),
+				A: 255,
+			})
+			fb.mu.Lock()
+			fb.pngByPath[relPath] = pngData
+			fb.mu.Unlock()
+			_, _ = w.Write([]byte(flowBatchExecuteBody(flowWRBFrame("SPrCad", []any{fb.srv.URL + relPath}))))
 
 		case "eb1hJf", "nprQif", "MZZa6b", "fZytfe":
 			vidSeq := fb.videoGenCalls.Add(1)

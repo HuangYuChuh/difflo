@@ -142,6 +142,9 @@ func TestFlowMultiAccountPoolEndToEnd(t *testing.T) {
 			}
 			imgURL := fmt.Sprintf("%s/image/%s-%s.png", flowSrv.URL, accID, uuid.NewString())
 			_, _ = w.Write([]byte(flowBatchExecuteBody(flowWRBFrame("ogiZ0b", []any{[]any{[]any{uuid.NewString(), imgURL}}}))))
+		case "SPrCad", "LcEY2c":
+			imgURL := fmt.Sprintf("%s/image/upsampled-%s-%s.png", flowSrv.URL, accID, uuid.NewString())
+			_, _ = w.Write([]byte(flowBatchExecuteBody(flowWRBFrame(rpcID, []any{imgURL}))))
 		default:
 			http.Error(w, "unknown rpc", http.StatusBadRequest)
 		}

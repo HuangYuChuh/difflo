@@ -59,6 +59,17 @@ CREATE TABLE IF NOT EXISTS flow_submit_journal (
 	updated_ms INTEGER NOT NULL
 ) WITHOUT ROWID`
 
+const flowRefMediaCacheSchema = `
+CREATE TABLE IF NOT EXISTS flow_ref_media_cache (
+	account_id TEXT NOT NULL,
+	project_id TEXT NOT NULL,
+	asset_sha256 TEXT NOT NULL,
+	media_id TEXT NOT NULL,
+	created_ms INTEGER NOT NULL,
+	updated_ms INTEGER NOT NULL,
+	PRIMARY KEY (account_id, project_id, asset_sha256)
+) WITHOUT ROWID`
+
 // JournalRecord 保存单条 Flow 提交日志记录。
 type JournalRecord struct {
 	AccountID      string
@@ -122,6 +133,9 @@ func migrateFlowJournal(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, flowRequestLogsIndexSchema); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, flowRefMediaCacheSchema); err != nil {
 		return err
 	}
 	return tx.Commit()
