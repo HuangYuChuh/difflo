@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -210,15 +209,26 @@ func newClientWithOrigin(region Region, origin string, store vault.Vault, direct
 			AllowedTools: allowed, IdempotentTools: read,
 		})
 	}
+	var uploadClient *http.Client
+	if direct {
+		uploadClient = mcpclient.NewDirectSafeMediaHTTPClient(
+			2*time.Minute,
+			func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		)
+	} else {
+		uploadClient = mcpclient.NewSafeMediaHTTPClient(
+			2*time.Minute,
+			nil,
+			func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		)
+	}
 	return &Client{
-		uploadHTTP: mcpclient.NewSafeMediaHTTPClient(2*time.Minute,
-			func(*url.URL) bool { return direct },
-			func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }),
-		scopes: scopes,
-		region: region,
-		origin: origin,
-		prefix: prefix,
-		store:  store,
+		uploadHTTP: uploadClient,
+		scopes:     scopes,
+		region:     region,
+		origin:     origin,
+		prefix:     prefix,
+		store:      store,
 		auth: mcpclient.NewOAuthClient(mcpclient.OAuthConfig{
 			HTTPClient: client, Vault: store, KeyLayout: layout, DefaultScopes: scopes,
 		}),
