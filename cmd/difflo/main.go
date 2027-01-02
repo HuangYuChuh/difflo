@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -24,10 +25,13 @@ import (
 var version = app.DefaultVersion
 
 type serveHooks struct {
-	listen          func(network, address string) (net.Listener, error)
-	onListening     func(addr string)
-	oauthHTTPClient *http.Client
-	flowHTTPClient  *http.Client
+	listen           func(network, address string) (net.Listener, error)
+	onListening      func(addr string)
+	oauthHTTPClient  *http.Client
+	flowHTTPClient   *http.Client
+	statusHTTPClient *http.Client
+	logMaxBytes      int64
+	logMaxBackups    int
 }
 
 func main() {
@@ -65,6 +69,8 @@ func run(
 		return runServe(ctx, args[1:], stdout, stderr, hooks)
 	case "mcp":
 		return runMCP(ctx, args[1:], stdin, stdout, stderr)
+	case "status":
+		return runStatusWithHooks(ctx, args[1:], stdout, stderr, hooks)
 	case "doctor":
 		return runDoctorWithHooks(ctx, args[1:], stdout, stderr, hooks)
 	case "quota":
@@ -94,6 +100,7 @@ func runServe(
 	cfgPath := fs.String("config", "", "Optional JSON configuration file path")
 	dataDir := fs.String("data-dir", "", "Optional Difflo data directory")
 	dbPath := fs.String("db", "", "Optional SQLite ledger database path")
+	logFile := fs.String("log-file", "", "Optional size-bounded redacted server log file path")
 	reclaimInterval := fs.Duration("reclaim-interval", app.DefaultReclaimInterval, "Background expired slot lease reclaim interval (<=0 to disable)")
 	quotaSyncInterval := fs.Duration("quota-sync-interval", app.DefaultQuotaSyncInterval, "Background live account quota sync interval (<=0 to disable)")
 	flowRotateInterval := fs.Duration("flow-cookie-rotate-interval", app.DefaultFlowCookieRotateInterval, "Background Flow session cookie rotation interval (<=0 to disable)")
@@ -115,14 +122,23 @@ func runServe(
 		}
 	})
 
-	rt, err := buildRuntimeFromFlags(ctx, *cfgPath, *addr, *dataDir, *dbPath, false, hooks.flowHTTPClient)
+	logSess, logErr := setupServeLogging(*cfgPath, *dataDir, *logFile, stderr, hooks)
+	if logErr != nil {
+		_, _ = fmt.Fprintf(stderr, "difflo serve log file error: %s\n", gateway.SanitizeMessage(logErr.Error()))
+		return 1
+	}
+	defer func() { _ = logSess.Close() }()
+	stderr = logSess.stderr
+
+	rt, secrets, err := buildRuntimeWithSecretsWithLogger(ctx, *cfgPath, *addr, *dataDir, *dbPath, false, hooks.flowHTTPClient, logSess.logger)
+	logSess.UpdateSecrets(secrets...)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", gateway.SanitizeMessage(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo init error: %s\n", scrubSecrets(err.Error(), secrets...))
 		return 1
 	}
 
 	if err := rt.ValidateServeAddr(rt.Addr); err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo serve security error: %s\n", gateway.SanitizeMessage(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo serve security error: %s\n", scrubSecrets(err.Error(), secrets...))
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = rt.Close(closeCtx)
 		cancel()
@@ -136,7 +152,7 @@ func runServe(
 
 	ln, err := listenFn("tcp", rt.Addr)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "difflo listen error: %s\n", gateway.SanitizeMessage(err.Error()))
+		_, _ = fmt.Fprintf(stderr, "difflo listen error: %s\n", scrubSecrets(err.Error(), secrets...))
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = rt.Close(closeCtx)
 		cancel()
@@ -145,7 +161,7 @@ func runServe(
 	if ln.Addr() != nil {
 		if err := rt.ValidateServeAddr(ln.Addr().String()); err != nil {
 			_ = ln.Close()
-			_, _ = fmt.Fprintf(stderr, "difflo serve security error: %s\n", gateway.SanitizeMessage(err.Error()))
+			_, _ = fmt.Fprintf(stderr, "difflo serve security error: %s\n", scrubSecrets(err.Error(), secrets...))
 			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = rt.Close(closeCtx)
 			cancel()
@@ -167,6 +183,7 @@ func runServe(
 		errCh <- rt.Serve(ln)
 	}()
 
+	logSess.logger.Info("difflo server listening", "version", version, "addr", actualAddr)
 	_, _ = fmt.Fprintf(stdout, "difflo %s listening on %s (REST + SSE + OpenAI + /mcp)\n", version, actualAddr)
 	if hooks.onListening != nil {
 		hooks.onListening(actualAddr)
@@ -178,11 +195,14 @@ func runServe(
 		closeErr := rt.Close(closeCtx)
 		cancel()
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			_, _ = fmt.Fprintf(stderr, "difflo serve error: %s\n", gateway.SanitizeMessage(serveErr.Error()))
+			_, _ = fmt.Fprintf(stderr, "difflo serve error: %s\n", scrubSecrets(serveErr.Error(), secrets...))
 			return 1
 		}
 		if closeErr != nil {
-			_, _ = fmt.Fprintf(stderr, "difflo shutdown error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+			_, _ = fmt.Fprintf(stderr, "difflo shutdown error: %s\n", scrubSecrets(closeErr.Error(), secrets...))
+			return 1
+		}
+		if logCloseErr := logSess.Close(); logCloseErr != nil {
 			return 1
 		}
 		return 0
@@ -194,11 +214,14 @@ func runServe(
 
 		serveErr := <-errCh
 		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			_, _ = fmt.Fprintf(stderr, "difflo serve error: %s\n", gateway.SanitizeMessage(serveErr.Error()))
+			_, _ = fmt.Fprintf(stderr, "difflo serve error: %s\n", scrubSecrets(serveErr.Error(), secrets...))
 			return 1
 		}
 		if closeErr != nil {
-			_, _ = fmt.Fprintf(stderr, "difflo shutdown error: %s\n", gateway.SanitizeMessage(closeErr.Error()))
+			_, _ = fmt.Fprintf(stderr, "difflo shutdown error: %s\n", scrubSecrets(closeErr.Error(), secrets...))
+			return 1
+		}
+		if logCloseErr := logSess.Close(); logCloseErr != nil {
 			return 1
 		}
 		return 0
@@ -399,6 +422,10 @@ func buildRuntimeFromFlags(ctx context.Context, cfgPath, addr, dataDir, dbPath s
 }
 
 func buildRuntimeWithSecrets(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool, flowHTTPClient *http.Client) (*app.Runtime, []string, error) {
+	return buildRuntimeWithSecretsWithLogger(ctx, cfgPath, addr, dataDir, dbPath, inspectOnly, flowHTTPClient, nil)
+}
+
+func buildRuntimeWithSecretsWithLogger(ctx context.Context, cfgPath, addr, dataDir, dbPath string, inspectOnly bool, flowHTTPClient *http.Client, logger *slog.Logger) (*app.Runtime, []string, error) {
 	resolvedCfg, autoDiscovered := discoverConfigPath(cfgPath, dataDir)
 	trimmedDataDir := strings.TrimSpace(dataDir)
 	if resolvedCfg == "" && trimmedDataDir == "" {
@@ -437,11 +464,14 @@ func buildRuntimeWithSecrets(ctx context.Context, cfgPath, addr, dataDir, dbPath
 		DataDir:        effectiveDataDir,
 		DBPath:         dbPath,
 		FlowHTTPClient: flowHTTPClient,
+		Logger:         logger,
 	})
 	if err != nil {
 		return nil, secrets, err
 	}
-	return rt, collectRuntimeSecrets(rt, cfg, secrets), nil
+	secrets = collectRuntimeSecrets(rt, cfg, secrets)
+	secrets = collectReadOnlyDataDirSecrets(effectiveDataDir, cfg, secrets)
+	return rt, secrets, nil
 }
 
 func printUsage(w io.Writer) {
@@ -449,7 +479,8 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "Usage:")
 	_, _ = fmt.Fprintln(w, "  difflo init [--data-dir dir] [--force]                                      Initialize difflo.json and master.key")
-	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--reclaim-interval 30s] [--quota-sync-interval 5m] [--flow-cookie-rotate-interval 30m]\n", app.DefaultAddr)
+	_, _ = fmt.Fprintf(w, "  difflo serve [--addr %s] [--config path] [--data-dir dir] [--db path] [--log-file path] [--reclaim-interval 30s] [--quota-sync-interval 5m] [--flow-cookie-rotate-interval 30m]\n", app.DefaultAddr)
+	_, _ = fmt.Fprintln(w, "  difflo status [--addr url] [--config path] [--data-dir dir] [--json|--text]  Inspect live gateway status")
 	_, _ = fmt.Fprintln(w, "  difflo mcp [--config path] [--data-dir dir] [--db path]                     Start MCP server over stdio")
 	_, _ = fmt.Fprintln(w, "  difflo doctor [--config path] [--data-dir dir] [--db path] [--json|--text]  Inspect runtime readiness")
 	_, _ = fmt.Fprintln(w, "  difflo quota [--config path] [--data-dir dir] [--db path] [--sync=true] [--json|--text]  Show account quota snapshot")

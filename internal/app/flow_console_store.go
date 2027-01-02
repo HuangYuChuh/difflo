@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -76,6 +77,7 @@ type flowConsoleService struct {
 	assetStore     staging.AssetStore
 	catalogVault   vault.Vault
 	flowHTTPClient *http.Client
+	logger         *slog.Logger
 	dynAdapter     *dynamicFlowAdapter
 	sessions       *flow.SessionManager
 	rt             *Runtime
@@ -93,6 +95,7 @@ func initFlowConsole(
 	v vault.Vault,
 	assetStore staging.AssetStore,
 	flowHTTPClient *http.Client,
+	logger *slog.Logger,
 ) (*flowConsoleService, []config.AccountConfig, error) {
 	if assetStore == nil {
 		assetStore = staging.NewMemoryAssetStore()
@@ -107,6 +110,7 @@ func initFlowConsole(
 		vault:          v,
 		assetStore:     assetStore,
 		flowHTTPClient: flowHTTPClient,
+		logger:         logger,
 		records:        make(map[string]flowConsoleRecord),
 		deleted:        make(map[string]bool),
 	}
@@ -739,7 +743,7 @@ func (s *flowConsoleService) refreshDynamicAdapterLocked(ctx context.Context) er
 		}
 	} else {
 		var err error
-		sessions, _, err = configuredFlowSessions(s.cfg, accounts, s.vault, s.flowHTTPClient)
+		sessions, _, err = configuredFlowSessions(s.cfg, accounts, s.vault, s.flowHTTPClient, s.logger)
 		if err != nil {
 			return err
 		}

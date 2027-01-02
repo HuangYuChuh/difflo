@@ -51,6 +51,9 @@ type Config struct {
 	ListenAddr          string                    `json:"listen_addr,omitempty"`
 	APIToken            string                    `json:"api_token,omitempty"`
 	PublicBaseURL       string                    `json:"public_base_url,omitempty"`
+	LogFile             string                    `json:"log_file,omitempty"`
+	LogMaxSizeMB        int                       `json:"log_max_size_mb,omitempty"`
+	LogMaxBackups       int                       `json:"log_max_backups,omitempty"`
 	AssetRetentionHours int                       `json:"asset_retention_hours,omitempty"`
 	AssetMaxTotalMB     int64                     `json:"asset_max_total_mb,omitempty"`
 	Providers           map[string]ProviderConfig `json:"providers,omitempty"`
@@ -333,6 +336,7 @@ func (c *Config) normalize() {
 	}
 	c.APIToken = strings.TrimSpace(c.APIToken)
 	c.PublicBaseURL = strings.TrimRight(strings.TrimSpace(c.PublicBaseURL), "/")
+	c.normalizeLogging()
 	if c.Providers == nil {
 		c.Providers = make(map[string]ProviderConfig)
 	}
@@ -374,6 +378,9 @@ func (c *Config) normalize() {
 }
 
 func (c Config) validate() error {
+	if err := c.validateLogging(); err != nil {
+		return err
+	}
 	if c.AssetRetentionHours < 0 {
 		return fmt.Errorf("%w: asset_retention_hours must be >= 0", ErrInvalidConfig)
 	}
