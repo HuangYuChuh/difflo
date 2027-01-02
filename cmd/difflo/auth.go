@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -263,17 +262,7 @@ func sanitizeFlagError(err error) string {
 }
 
 func scrubSecrets(msg string, secrets ...string) string {
-	out := msg
-	for _, s := range secrets {
-		if s == "" {
-			continue
-		}
-		out = strings.ReplaceAll(out, s, vault.RedactedPlaceholder)
-		if esc := url.QueryEscape(s); esc != s && esc != "" {
-			out = strings.ReplaceAll(out, esc, vault.RedactedPlaceholder)
-		}
-	}
-	return gateway.SanitizeMessage(out)
+	return gateway.SanitizeMessage(vault.ScrubSecrets(msg, secrets...))
 }
 
 func writeAuthJSON(stdout, stderr io.Writer, payload any, secrets ...string) int {

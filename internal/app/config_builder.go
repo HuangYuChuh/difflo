@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,7 @@ type BuildOptions struct {
 	DBPath          string
 	MediaHTTPClient *http.Client
 	FlowHTTPClient  *http.Client
+	Logger          *slog.Logger
 }
 
 // BuildFromConfig 基于 JSON 配置装配完整运行时，注册已配置的官方适配器，
@@ -98,7 +100,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 		assetStore = staging.NewMemoryAssetStore()
 	}
 
-	flowConsole, resolvedAccounts, err := initFlowConsole(cfg, cfg.ResolvedAccounts(), dataDir, dbPath, v, assetStore, opts.FlowHTTPClient)
+	flowConsole, resolvedAccounts, err := initFlowConsole(cfg, cfg.ResolvedAccounts(), dataDir, dbPath, v, assetStore, opts.FlowHTTPClient, opts.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("init flow console: %w", err)
 	}
@@ -114,7 +116,7 @@ func BuildFromConfig(ctx context.Context, cfg config.Config, opts BuildOptions) 
 	if klingAdapter != nil {
 		adapters[kling.ProviderName] = klingAdapter
 	}
-	flowSessions, flowRotateInterval, err := configuredFlowSessions(cfg, resolvedAccounts, v, opts.FlowHTTPClient)
+	flowSessions, flowRotateInterval, err := configuredFlowSessions(cfg, resolvedAccounts, v, opts.FlowHTTPClient, opts.Logger)
 	if err != nil {
 		if klingAdapter != nil {
 			return nil, errors.Join(fmt.Errorf("configure flow sessions: %w", err), klingAdapter.Close())

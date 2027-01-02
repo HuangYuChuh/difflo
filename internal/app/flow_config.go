@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ func configuredFlowSessions(
 	accounts []config.AccountConfig,
 	v vault.Vault,
 	httpClient *http.Client,
+	logger *slog.Logger,
 ) (*flow.SessionManager, *time.Duration, error) {
 	if !cfg.ProviderEnabled(flow.ProviderName) {
 		return nil, nil, nil
@@ -71,6 +73,7 @@ func configuredFlowSessions(
 		BypassProxy:    bypassProxy,
 		HTTPClient:     httpClient,
 		Interval:       smInterval,
+		Logger:         logger,
 	})
 	if err != nil {
 		return nil, nil, err

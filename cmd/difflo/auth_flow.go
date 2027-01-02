@@ -13,6 +13,7 @@ import (
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
 	"github.com/HuangYuChuh/difflo/internal/config"
+	"github.com/HuangYuChuh/difflo/internal/vault"
 )
 
 const (
@@ -221,7 +222,11 @@ func appendURLSecrets(secrets []string, rawURLs ...string) []string {
 		if trimmed == "" {
 			continue
 		}
-		if parsed, err := url.Parse(trimmed); err == nil && parsed.User != nil {
+		parsed, err := url.Parse(trimmed)
+		if err != nil {
+			continue
+		}
+		if parsed.User != nil {
 			user := parsed.User.Username()
 			if len(user) >= 3 {
 				secrets = append(secrets, user)
@@ -239,6 +244,17 @@ func appendURLSecrets(secrets []string, rawURLs ...string) []string {
 				}
 			}
 		}
+		for k, vals := range parsed.Query() {
+			if !vault.IsSensitiveKey(k) && !strings.EqualFold(strings.TrimSpace(k), "key") {
+				continue
+			}
+			for _, v := range vals {
+				if clean := strings.TrimSpace(v); len(clean) >= 3 {
+					secrets = append(secrets, clean)
+				}
+			}
+		}
 	}
 	return secrets
 }
+

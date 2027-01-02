@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/HuangYuChuh/difflo/internal/adapter/flow"
+	"github.com/HuangYuChuh/difflo/internal/adapter/kling"
 	"github.com/HuangYuChuh/difflo/internal/app"
 	"github.com/HuangYuChuh/difflo/internal/config"
 	"github.com/HuangYuChuh/difflo/internal/domain"
@@ -104,26 +105,33 @@ func (f inspectFormatFlags) resolve(fs *flag.FlagSet, subcmd string, stderr io.W
 
 func collectConfigSecrets(cfg config.Config) []string {
 	var secrets []string
-	if tok := strings.TrimSpace(cfg.APIToken); len(tok) >= minCLICookieScrub {
+	if tok := strings.TrimSpace(cfg.APIToken); len(tok) >= 4 {
 		secrets = append(secrets, tok)
 	}
-	if envTok := strings.TrimSpace(os.Getenv(config.APITokenEnvVar)); len(envTok) >= minCLICookieScrub {
+	if envTok := strings.TrimSpace(os.Getenv(config.APITokenEnvVar)); len(envTok) >= 4 {
 		secrets = append(secrets, envTok)
 	}
+	secrets = appendURLSecrets(secrets, cfg.PublicBaseURL)
 	for _, prov := range cfg.Providers {
 		secrets = appendURLSecrets(secrets, prov.Endpoint)
 		if prov.Captcha != nil {
-			if key := strings.TrimSpace(prov.Captcha.APIKey); len(key) >= minCLICookieScrub {
+			if key := strings.TrimSpace(prov.Captcha.APIKey); len(key) >= 4 {
 				secrets = append(secrets, key)
 			}
 			secrets = appendURLSecrets(secrets, prov.Captcha.BaseURL)
+		}
+		for _, entry := range prov.CaptchaPool {
+			if key := strings.TrimSpace(entry.APIKey); len(key) >= 4 {
+				secrets = append(secrets, key)
+			}
+			secrets = appendURLSecrets(secrets, entry.BaseURL)
 		}
 	}
 	for _, acc := range cfg.ResolvedAccounts() {
 		secrets = appendURLSecrets(secrets, acc.ProxyURL, acc.BaseURL, acc.QuotaURL)
 		for k, v := range acc.ExtraEnv {
 			if vault.IsSensitiveKey(k) {
-				if cleanVal := strings.TrimSpace(v); len(cleanVal) >= minCLICookieScrub {
+				if cleanVal := strings.TrimSpace(v); len(cleanVal) >= 4 {
 					secrets = append(secrets, cleanVal)
 				}
 			}
@@ -133,20 +141,42 @@ func collectConfigSecrets(cfg config.Config) []string {
 }
 
 func collectRuntimeSecrets(rt *app.Runtime, cfg config.Config, base []string) []string {
+	if rt == nil {
+		return slices.Clone(base)
+	}
+	return collectVaultSecrets(rt.Vault, cfg, base)
+}
+
+func collectVaultSecrets(v vault.Vault, cfg config.Config, base []string) []string {
 	secrets := slices.Clone(base)
-	if rt == nil || rt.Vault == nil {
+	if v == nil {
 		return secrets
 	}
-	for _, prov := range cfg.Providers {
-		if prov.Captcha != nil && strings.TrimSpace(prov.Captcha.VaultKey) != "" {
-			if sec, err := rt.Vault.Get(strings.TrimSpace(prov.Captcha.VaultKey)); err == nil {
-				if val := strings.TrimSpace(sec.Expose()); len(val) >= minCLICookieScrub {
-					secrets = append(secrets, val)
-				}
+	addPlainVaultKey := func(rawKey string) {
+		vk := strings.TrimSpace(rawKey)
+		if vk == "" {
+			return
+		}
+		if sec, err := v.Get(vk); err == nil {
+			if val := strings.TrimSpace(sec.Expose()); len(val) >= 4 && !strings.HasPrefix(val, "{") && !strings.HasPrefix(val, "[") {
+				secrets = append(secrets, val)
 			}
 		}
 	}
-	if sessions, err := flow.ListSessions(rt.Vault); err == nil {
+	for _, prov := range cfg.Providers {
+		if prov.Captcha != nil {
+			addPlainVaultKey(prov.Captcha.VaultKey)
+		}
+		for _, entry := range prov.CaptchaPool {
+			addPlainVaultKey(entry.VaultKey)
+		}
+	}
+	for _, acc := range cfg.ResolvedAccounts() {
+		if !strings.EqualFold(acc.Provider, flow.ProviderName) {
+			addPlainVaultKey(acc.VaultKey)
+		}
+	}
+	if sessions, err := flow.ListSessions(v); err == nil {
 		for _, rec := range sessions {
 			for _, c := range rec.Cookies {
 				if c.Name != "" && c.Value != "" {
@@ -154,6 +184,33 @@ func collectRuntimeSecrets(rt *app.Runtime, cfg config.Config, base []string) []
 				}
 				if len(c.Value) >= minCLICookieScrub {
 					secrets = append(secrets, c.Value)
+				}
+			}
+		}
+	}
+	for _, key := range v.List() {
+		if !strings.HasPrefix(key, kling.TokenPrefix) &&
+			!strings.HasPrefix(key, kling.PendingPrefix) &&
+			!strings.HasPrefix(key, libtvPendingKeyPrefix) &&
+			!strings.HasPrefix(key, "libtv/oauth/") &&
+			!strings.HasPrefix(key, "mcp/oauth/") &&
+			!strings.HasPrefix(key, "mcp/oauth_pending/") {
+			continue
+		}
+		sec, err := v.Get(key)
+		if err != nil {
+			continue
+		}
+		var bundle struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			ClientSecret string `json:"client_secret"`
+			Verifier     string `json:"verifier"`
+		}
+		if json.Unmarshal([]byte(sec.Expose()), &bundle) == nil {
+			for _, tok := range []string{bundle.AccessToken, bundle.RefreshToken, bundle.ClientSecret, bundle.Verifier} {
+				if clean := strings.TrimSpace(tok); len(clean) >= minCLICookieScrub {
+					secrets = append(secrets, clean)
 				}
 			}
 		}
