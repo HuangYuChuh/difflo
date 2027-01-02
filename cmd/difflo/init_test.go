@@ -90,13 +90,32 @@ func TestDiffloInitGeneratesConfigAndMasterKeyWithOverwriteProtection(t *testing
 	if loaded.ListenAddr != "127.0.0.1:3426" || loaded.DataDir != defaultDir || loaded.AssetRetentionHours != 0 || loaded.AssetMaxTotalMB != 0 {
 		t.Fatalf("unexpected loaded defaults: %+v", loaded)
 	}
-	for _, prov := range []string{"dreamina", "kling", "libtv", "payg"} {
-		if _, ok := loaded.Providers[prov]; !ok {
+	for _, prov := range []string{"dreamina", "flow", "kling", "libtv", "payg"} {
+		p, ok := loaded.Providers[prov]
+		if !ok {
 			t.Fatalf("expected provider %q in generated difflo.json", prov)
 		}
+		if len(p.Accounts) != 1 || p.Accounts[0].Enabled {
+			t.Fatalf("expected 1 disabled example account for provider %q, got %+v", prov, p.Accounts)
+		}
 	}
-	if len(loaded.ResolvedAccounts()) != 4 {
-		t.Fatalf("expected 4 example accounts, got %d", len(loaded.ResolvedAccounts()))
+	if len(loaded.ResolvedAccounts()) != 5 {
+		t.Fatalf("expected 5 example accounts, got %d", len(loaded.ResolvedAccounts()))
+	}
+	exampleCfg, err := config.Load(filepath.Join("..", "..", "difflo.example.json"))
+	if err != nil {
+		t.Fatalf("load repository difflo.example.json: %v", err)
+	}
+	initFlowJSON, err := json.Marshal(loaded.Providers["flow"])
+	if err != nil {
+		t.Fatalf("marshal init flow provider: %v", err)
+	}
+	exampleFlowJSON, err := json.Marshal(exampleCfg.Providers["flow"])
+	if err != nil {
+		t.Fatalf("marshal example flow provider: %v", err)
+	}
+	if !bytes.Equal(initFlowJSON, exampleFlowJSON) {
+		t.Fatalf("expected difflo init flow section %s to match difflo.example.json %s", initFlowJSON, exampleFlowJSON)
 	}
 
 	// Mutate difflo.json slightly and verify second `difflo init` without --force fails without overwriting.
@@ -171,11 +190,14 @@ func TestAutoDiscoverDefaultConfigForDoctorQuotaAndAuth(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
 		t.Fatalf("decode doctor JSON: %v\nraw=%s", err, stdout.String())
 	}
-	if !doc.Ready || doc.LedgerBackend != app.LedgerBackendSQLite || doc.DataDir != defaultDir || doc.AccountCount != 4 || doc.AdapterCount != 4 {
-		t.Fatalf("expected auto-discovered sqlite doctor report with 4 adapters & 4 accounts, got %+v", doc)
+	if !doc.Ready || doc.LedgerBackend != app.LedgerBackendSQLite || doc.DataDir != defaultDir || doc.AccountCount != 5 || doc.AdapterCount != 5 {
+		t.Fatalf("expected auto-discovered sqlite doctor report with 5 adapters & 5 accounts, got %+v", doc)
 	}
-	if !slices.Equal(doc.Adapters, []string{"dreamina", "kling", "libtv", "payg"}) {
+	if !slices.Equal(doc.Adapters, []string{"dreamina", "flow", "kling", "libtv", "payg"}) {
 		t.Fatalf("unexpected adapters in doctor report: %v", doc.Adapters)
+	}
+	if len(doc.FlowAccounts) != 1 || doc.FlowAccounts[0].AccountID != "flow-example" || doc.FlowAccounts[0].Enabled || doc.FlowAccounts[0].Status != "disabled" {
+		t.Fatalf("expected disabled flow-example check in doctor report, got %+v", doc.FlowAccounts)
 	}
 
 	// `difflo quota` without --config or --data-dir auto-discovers ~/.difflo/difflo.json.
@@ -188,8 +210,11 @@ func TestAutoDiscoverDefaultConfigForDoctorQuotaAndAuth(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &quota); err != nil {
 		t.Fatalf("decode quota JSON: %v\nraw=%s", err, stdout.String())
 	}
-	if quota.LedgerBackend != app.LedgerBackendSQLite || len(quota.Accounts) != 4 {
-		t.Fatalf("expected sqlite quota report with 4 accounts, got %+v", quota)
+	if quota.LedgerBackend != app.LedgerBackendSQLite || len(quota.Accounts) != 5 {
+		t.Fatalf("expected sqlite quota report with 5 accounts, got %+v", quota)
+	}
+	if len(quota.FlowAccounts) != 1 || quota.FlowAccounts[0].AccountID != "flow-example" || quota.FlowAccounts[0].Enabled || quota.FlowAccounts[0].Status != "disabled" {
+		t.Fatalf("expected disabled flow-example in quota report, got %+v", quota.FlowAccounts)
 	}
 
 	// `difflo auth list` without --config or --data-dir also resolves via auto-discovered difflo.json.
@@ -197,6 +222,42 @@ func TestAutoDiscoverDefaultConfigForDoctorQuotaAndAuth(t *testing.T) {
 	stderr.Reset()
 	if code := run(context.Background(), []string{"auth", "list"}, strings.NewReader(""), &stdout, &stderr, serveHooks{}); code != 0 {
 		t.Fatalf("difflo auth list failed: code=%d stderr=%s", code, stderr.String())
+	}
+
+	// Verify backward compatibility: a raw v0.2.0 4-provider JSON config without `flow` passes BuildFromConfig + Doctor cleanly.
+	v020Dir := filepath.Join(t.TempDir(), "v020-upgrade")
+	if err := os.MkdirAll(v020Dir, 0o700); err != nil {
+		t.Fatalf("mkdir v020 dir: %v", err)
+	}
+	initRawBytes, err := os.ReadFile(filepath.Join(defaultDir, config.DefaultConfigFileName))
+	if err != nil {
+		t.Fatalf("read init config for v020 raw JSON baseline: %v", err)
+	}
+	var rawObj map[string]any
+	if err := json.Unmarshal(initRawBytes, &rawObj); err != nil {
+		t.Fatalf("unmarshal init raw JSON: %v", err)
+	}
+	rawObj["data_dir"] = v020Dir
+	delete(rawObj["providers"].(map[string]any), "flow")
+	v020Bytes, err := json.MarshalIndent(rawObj, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal v020 raw JSON config: %v", err)
+	}
+	v020CfgPath := filepath.Join(v020Dir, config.DefaultConfigFileName)
+	if err := os.WriteFile(v020CfgPath, v020Bytes, 0o600); err != nil {
+		t.Fatalf("write v020 config: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"doctor", "--config", v020CfgPath}, strings.NewReader(""), &stdout, &stderr, serveHooks{}); code != 0 {
+		t.Fatalf("difflo doctor on v0.2.0 4-provider config failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var v020Doc app.DoctorReport
+	if err := json.Unmarshal(stdout.Bytes(), &v020Doc); err != nil {
+		t.Fatalf("decode v0.2.0 doctor JSON: %v", err)
+	}
+	if !v020Doc.Ready || v020Doc.AccountCount != 4 || v020Doc.AdapterCount != 4 || !slices.Equal(v020Doc.Adapters, []string{"dreamina", "kling", "libtv", "payg"}) {
+		t.Fatalf("unexpected doctor report on v0.2.0 config without flow: %+v", v020Doc)
 	}
 }
 

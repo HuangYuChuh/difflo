@@ -26,7 +26,7 @@
 
 </div>
 
-**Difflo**는 공식 크리에이티브 AI 구독 계정과 종량제(Pay-as-you-go) API를 하나로 풀링(Pooling)하여 AI 에이전트, 크리에이티브 스튜디오 및 사내 미디어 플랫폼에 통합 비동기 REST, OpenAI 호환 API, Model Context Protocol(MCP) 인터페이스를 제공하는 오픈소스 셀프 호스팅 AI 이미지·비디오 생성 게이트웨이입니다. Go 언어로 작성된 CGO 의존성 없는 단일 바이너리로 배포되며, 2단계 비동기 작업 상태 머신을 통해 타임아웃 시 발생하는 크레딧 이중 차감을 방지하고 크레딧 만료 주기를 인식하는 결정론적 스마트 라우팅으로 구독 효율(ROI)을 극대화합니다.
+**Difflo**는 공식 크리에이티브 AI 구독 채널, 내장 Google Flow 세션 풀, 종량제(Pay-as-you-go) API를 하나로 묶어 통합 비동기 REST API, OpenAI 호환 이미지 엔드포인트, 로컬 멀티 프로바이더 웹 콘솔 `/console`, 듀얼 모드 Model Context Protocol(MCP) 서버로 제공하는 오픈소스 셀프 호스팅 AI 이미지·비디오·오디오 생성 게이트웨이입니다. Go 언어로 작성된 CGO 의존성 없는 단일 바이너리로 배포되며, 2단계 비동기 작업 상태 머신으로 타임아웃 시 크레딧 이중 차감을 방지하고 크레딧 만료 주기를 인식하는 결정론적 스마트 라우팅을 수행합니다.
 
 ## 빠른 시작 (Quick Start)
 
@@ -42,7 +42,7 @@
 
 `difflo init`은 `~/.difflo/difflo.json`과 `0600` 권한의 AES-256 `master.key`를 자동 생성하며 이후 명령에서 자동으로 설정을 탐색합니다.
 
-업그레이드할 때는 Difflo를 중지하고 데이터 디렉터리와 별도로 저장한 SQLite 데이터베이스를 백업하세요. 기존 설정을 유지하고 실행 파일만 교체하세요. Kling을 추가하려면 `difflo.example.json`에서 `providers.kling` 설정을 복사하고 설정과 같은 계정 ID로 로그인하세요. 예시 계정은 기본적으로 비활성화되어 있습니다.
+업그레이드할 때는 Difflo를 중지하고 데이터 디렉터리(`master.key`, `vault.enc`, `flow_accounts.enc`, `kling_accounts.enc` 포함)와 별도로 저장한 SQLite 데이터베이스(`difflo.db`)를 백업한 뒤 실행 파일을 교체하세요. 기존 `difflo.json`은 그대로 유지합니다. 기존 설정에 Google Flow 또는 Kling을 추가하려면 `difflo.example.json`에서 `providers.flow` 또는 `providers.kling` 섹션을 복사하거나(예시 계정은 기본적으로 비활성화됨), `/console`에서 직접 Flow 및 Kling 계정을 관리할 수 있습니다.
 
 ### 방법 2 · 소스에서 직접 빌드
 
@@ -75,7 +75,10 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 핵심 기능
 
-- Difflo는 **공식 채널만** 사용합니다. Dreamina는 공식 CLI로, LibTV와 [Kling](docs/fixtures/kling/README.md)은 공식 Remote MCP로 연결합니다. 사용량에 따라 요금이 부과되는 OpenAI 호환 API도 지원합니다. Kling 중국 버전에서는 콘텐츠를 생성할 수 있습니다. 글로벌 버전에서는 로그인과 잔액 조회만 가능합니다. Vidu는 지원 예정입니다.
+- **다중 채널 풀링 및 Kling 이중 리전 생성**: **Dreamina**는 공식 `dreamina` CLI(`official_cli`), **LibTV**와 [**Kling**](docs/fixtures/kling/README.md)은 공식 Remote MCP(`official_mcp`, OAuth 2.1 DCR + PKCE), [**Google Flow**](docs/fixtures/flow/README.md)는 내장 `web_session` 풀로 연결하며 종량제 **OpenAI 호환 API**(`official_api`)도 지원합니다. Kling은 기존 `/mcp` 권한을 유지한 채 중국(`https://klingai.com/mcp/plugin`, 기본 직접 연결)과 글로벌(`https://kling.ai/mcp/plugin`, 기본 프록시 준수) 양쪽 리전 생성을 모두 지원하며, 명시적 OAuth 생성 동의, 연결 시점 SSRF 방어 동적 CDN 다운로드, 과금 전 비청구 오류 분류(`TASK.PointNotEnough`, HTTP `401`, HTTP `429`, HTTP `403`/권한 사전 검증, JSON-RPC `-32602` 즉시 실패), 암호화된 `kling_accounts.enc` 무중단 핫리로드, 60초 `who_am_i`/`tools/list` 캐싱을 제공합니다.
+- **Google Flow 세션 풀 (`provider: flow`, `channel: web_session`)**: 다중 계정 풀, 시작 시 및 5분 주기 쿼터 동기화, 구독 티어 라우팅(`Free`, `Plus`, `Ult`, `Ultra`, `Ult`/`Ultra` 이미지 무과금 회계 포함), 실시간 상태와 마스킹된 감사 로그를 제공하는 백그라운드 쿠키 로테이션, 계정별 프록시를 따르는 4개 프로바이더 캡차 로드밸런싱·페일오버 풀(`yescaptcha`, `capsolver`, `captcha.run`, `2captcha`), 다중 이미지(`n` / `extra.image_count`)·최대 14장 레퍼런스 업로드·2K/4K/8K 업샘플링 이미지 생성, 비디오 생성(`omni-1.2-flash`, `omni-1.2-flash-extend`, `veo-3.1-lite`), `difflo auth flow-login`을 지원합니다(계약 픽스처는 [`docs/fixtures/flow/README.md`](docs/fixtures/flow/README.md) 참고).
+- **멀티 프로바이더 로컬 웹 콘솔 (`/console`)**: Bearer 인증으로 보호되는 로컬 관리 콘솔로, `difflo.json`을 덮어쓰지 않고 암호화된 `flow_accounts.enc` 및 `kling_accounts.enc` 기반으로 Flow와 Kling 계정을 관리하며, 웹 기반 Kling OAuth 로그인 및 무중단 핫리로드, 통합 테스트 생성 페이지(이미지, 비디오, Kling 4.5 Preview 드래프트 최종화, 오디오), 읽기 전용 Flow 캡차 풀 및 쿠키 로테이션 상태, 통합 SQLite 요청 로그(`/console/api/request-logs`)를 제공합니다.
+- **Kling 확장 제작 도구**: 전용 REST 서브라우트(`/v1/providers/kling/tools`, `/elements`, `/motions`, `/voices`, `/audio-edit`)와 9개의 매칭 MCP 도구(`element_list`, `element_get`, `element_create`, `element_update`, `element_delete`, `motion_library_list`, `voice_list`, `voice_create`, `audio_edit`)를 제공하며 각 계정의 실시간 또는 캐시된 `tools/list`로 동적 게이팅됩니다.
 - **이중 차감 방지 2단계 상태 머신 및 SQLite 장애 복구**: 계정 간 재시도가 안전한 사전 검증·스테이징 단계(`preparing`, 과금 영향 없음)와 업스트림 작업 확정 단계(`committed`, `(provider, account_id)`에 고정)를 분리합니다. 작업 스냅샷, `SubmitAttempted` 플래그, `UpstreamReceipt`가 SQLite(`engine_jobs`)에 영구 저장되며, 재시작 시 `Engine.Recover`가 원래 계정에서 자동으로 대사(Reconcile) 복구를 수행해 작업 유실과 이중 과금을 차단합니다.
 - **크레딧 인식 결정론적 스마트 라우팅**: I/O가 전혀 없는 순수 함수 라우터(`internal/router`)가 소멸 주기가 다른 4가지 크레딧 버킷(`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`)에 걸쳐 4가지 내장 라우팅 전략을 제공합니다:
   - `smart_burn` *(기본값)*: 24시간마다 초기화되는 `daily_free` 크레딧을 가장 먼저 소진하고, 이어서 리셋까지 남은 시간 대비 소진 긴급도(`remaining / hours_until_reset`)가 높은 `monthly_sub`, 무과금 오프피크 큐인 `relax_free`, 마지막으로 종량제 `payg_cash` 순으로 라우팅합니다.
@@ -95,25 +98,28 @@ flowchart LR
         A1["Backend Apps & Scripts (REST / SSE)"]
         A2["OpenAI SDK Clients (/v1/images/generations)"]
         A3["MCP Agents (Stdio / Streamable HTTP)"]
+        A4["Operators (/console Web UI)"]
     end
 
     subgraph Difflo["Difflo Single Binary (Go)"]
-        GW["Unified Gateway & Dual-Mode MCP"]
+        GW["Unified Gateway, /console & Dual-Mode MCP"]
         RT["Deterministic Router (smart_burn / value / fast / order)"]
         ENG["Two-Phase Job Engine (preparing -> committed -> reconciling)"]
         LDG["Shadow Credit Ledger (Memory / Pure-Go SQLite WAL)"]
         VLT["Encrypted Vault (AES-256-GCM + Secret Redaction)"]
     end
 
-    subgraph Channels["Official Upstream Channels"]
-        C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
+    subgraph Channels["Upstream Channels"]
+        C1["Official Remote MCP (OAuth 2.1: LibTV, Kling CN & Global)"]
         C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
+        C4["Web Session Pool (Google Flow)"]
     end
 
     A1 --> GW
     A2 --> GW
     A3 --> GW
+    A4 --> GW
     GW --> ENG
     ENG --> RT
     RT <--> LDG
@@ -152,9 +158,9 @@ go build -o difflo ./cmd/difflo
 | 명령어 | 플래그 | 설명 |
 | :--- | :--- | :--- |
 | `difflo init` | `--data-dir <dir>`<br>`--force` | `~/.difflo`(또는 `--data-dir`)에 `difflo.json`과 `0600` AES-256 `master.key`를 초기화합니다. |
-| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 통합 HTTP 서버(REST, SSE, OpenAI, `POST /mcp`)를 시작하며 백그라운드 리스 회수, 실시간 잔액 동기화, 재시작 복구를 수행합니다. 비루프백 `--addr` 바인딩 시 `api_token` 또는 `DIFFLO_API_TOKEN`이 필수입니다. |
+| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 통합 HTTP 서버(REST, SSE, OpenAI, `POST /mcp`, `/console`)를 시작하며 백그라운드 리스 회수, 실시간 잔액 동기화, 쿠키 로테이션, 재시작 복구를 수행합니다. 비루프백 `--addr` 바인딩 시 `api_token` 또는 `DIFFLO_API_TOKEN`이 필수입니다. |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | `stdio`(`stdin`/`stdout`)를 통해 MCP JSON-RPC 2.0 서버를 실행합니다. |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | 암호화한 API 키를 관리하고(`--value-env` / `--stdin`) OAuth로 LibTV 또는 Kling에 로그인합니다. |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` / `flow-login` | 암호화한 API 키를 관리하고(`--value-env` / `--stdin`), OAuth로 LibTV 또는 Kling(중국·글로벌)에 로그인하며, Google Flow 세션 쿠키를 가져오고 검증합니다. |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 런타임 준비 상태, 로드된 어댑터, 마스터 키 출처 및 계정 수를 진단합니다. |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | 실시간 잔액 조회 지원 프로바이더와 동기화하고 마스킹된 쿼터 스냅샷을 출력합니다. |
 | `difflo version` | *(없음)* | 설치된 프로그램의 버전을 표시합니다. |
@@ -180,7 +186,7 @@ MCP 클라이언트 설정 파일(예: `claude_desktop_config.json` 또는 `.cur
 
 ### HTTP 엔드포인트
 
-[`internal/gateway/server.go`](internal/gateway/server.go) 및 [`internal/gateway/openai.go`](internal/gateway/openai.go)에 구현된 엔드포인트입니다:
+[`internal/gateway/`](internal/gateway/)에 구현된 엔드포인트입니다:
 
 | 메서드 및 경로 | 설명 |
 | :--- | :--- |
@@ -188,12 +194,15 @@ MCP 클라이언트 설정 파일(예: `claude_desktop_config.json` 또는 `.cur
 | `POST /v1/media/assets` | 매직 바이트·크기 검증과 함께 레퍼런스 이미지/비디오를 업로드·등록하고 `asset_id`를 반환. |
 | `GET /v1/media/assets/{asset_id}` | 스테이징된 레퍼런스 미디어 또는 로컬 영속화된 생성 결과물 서빙. |
 | `POST /v1/media/quote` | 크레딧 차감 없이 적격 계정의 기능 확인 및 비용 견적 순위 드라이런 실행. |
-| `POST /v1/media/jobs` | 비동기 `image` 또는 `video` 작업 제출 (`202 Accepted`). `route_mode`, `allow_relax`, `reference_ids`, `Idempotency-Key` 지원. |
-| `GET /v1/media/jobs/{job_id}` | 정규화된 작업 단계, `0–100` 진행률, 프로바이더/계정 귀속 정보 및 결과 `media_urls` 조회(재시작 후에도 영구 조회 가능). |
+| `POST /v1/media/jobs` | 비동기 `image`, `video`, `audio` 작업 제출 (`202 Accepted`). `route_mode`, `allow_relax`, `reference_ids`, `Idempotency-Key` 지원. |
+| `POST /v1/media/jobs/{job_id}/finalize` | 로컬 `480p` 드래프트 ID와 `{"confirm":true}`로 Kling 4.5 Preview `1080p` 유료 최종본 생성을 확정. |
+| `GET /v1/media/jobs/{job_id}` | 정규화된 작업 단계, `0–100` 진행률, 프로바이더/계정 귀속 정보, 크레딧 정산 `accounting` 및 결과 `media_urls` 조회(재시작 후에도 영구 조회 가능). |
 | `GET /v1/media/jobs/{job_id}/events` | `: keepalive` 하트비트가 포함된 실시간 `job.update` Server-Sent Events(`text/event-stream`) 스트리밍. |
 | `POST /v1/media/jobs/{job_id}/cancel` | 진행 중인 작업을 취소하고 계정의 동시성 슬롯을 해제. |
 | `POST /v1/images/generations` | OpenAI 호환 동기 이미지 생성 엔드포인트 (`size` 값을 정규화된 `aspect_ratio` 및 `resolution`으로 자동 매핑). |
+| `GET /v1/providers/kling/tools`<br>`GET, POST /v1/providers/kling/elements`<br>`GET, PATCH, PUT, DELETE /v1/providers/kling/elements/{element_id}`<br>`GET /v1/providers/kling/motions`<br>`GET, POST /v1/providers/kling/voices`<br>`POST /v1/providers/kling/audio-edit` | 계정별 실시간 또는 60초 캐시된 `tools/list`와 OAuth 스코프(`generation.read` / `generation.create`)로 동적 게이팅되는 Kling 확장 제작 서브라우트(`audio-edit`는 `SubmitJournal`로 이중 차감 방지). |
 | `POST /mcp` | JSON-RPC 2.0 및 SSE `notifications/progress`를 지원하는 Streamable HTTP MCP 엔드포인트. |
+| `GET /console`<br>`/console/api/flow/*`<br>`/console/api/kling/*`<br>`GET /console/api/request-logs` | Flow 및 Kling 계정 관리(`flow_accounts.enc` / `kling_accounts.enc`), 웹 Kling OAuth 무중단 핫리로드, 통합 테스트 생성, 읽기 전용 Flow 캡차·쿠키 로테이션 상태, 통합 SQLite 요청 로그를 제공하는 로컬 웹 콘솔. |
 
 > `api_token`(또는 `DIFFLO_API_TOKEN`)이 설정되었거나 `--addr`가 비루프백 주소에 바인딩된 경우, `GET /healthz`를 제외한 모든 엔드포인트에서 `Authorization: Bearer <token>`이 필요합니다.
 
@@ -205,7 +214,7 @@ curl -X POST 127.0.0.1:3426/v1/media/jobs \
   -H "Idempotency-Key: shot-001-v1" \
   -d '{
     "kind": "video",
-    "model": "kling-v2",
+    "model": "kling-video-v3_0_turbo",
     "prompt": "Aerial tracking shot over neon-lit wet streets at dusk, 35mm cinema lens",
     "aspect_ratio": "16:9",
     "resolution": "1080p",
@@ -230,20 +239,28 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 
 ### MCP 도구 (타임아웃 방지 설계)
 
-[`internal/mcp/tools.go`](internal/mcp/tools.go)에 구현된 MCP 도구 목록입니다:
+[MCP 도구](internal/mcp/)는 REST와 동일한 작업 저장소, 스테이징 파이프라인, 멱등성 키를 공유합니다:
 
 | MCP 도구 | 실행 모델 | 필수 인자 | 설명 |
 | :--- | :--- | :--- | :--- |
 | `generate_image` | 블로킹 대기 + `notifications/progress` | `prompt` | MCP 클라이언트 세션이 끊기지 않도록 진행률(`0–100`)을 실시간 스트리밍하면서 이미지를 동기 생성합니다. |
-| `submit_video_job` | 비동기 즉시 반환 | `prompt`, `model` | 1~5분이 소요되는 비디오 작업을 큐에 등록하고 즉시 `job_id`를 반환하여 60초 MCP 도구 타임아웃을 방지합니다. |
-| `get_media_job` | 즉시 상태 조회 | `job_id` | 정규화된 작업 단계, 진행률 퍼센트, `media_urls` 및 재시도 가능 여부가 포함된 구조화된 오류를 조회합니다. |
+| `submit_video_job` | 비동기 즉시 반환 | `prompt`, `model` | 비디오 작업을 큐에 등록하고 즉시 `job_id`를 반환합니다. `kling-video-v4_5_preview`에서 `resolution=480p`를 지정하면 드래프트를 요청합니다. |
+| `finalize_video_job` | 비동기 즉시 반환 | `job_id`, `confirm=true` | 적격 `480p` 드래프트를 원래 계정에서 `draft_to_final_video`를 통해 `1080p` 유료 최종본으로 업그레이드합니다. |
+| `submit_audio_job` | 비동기 즉시 반환 | `prompt`, `model` | `text_to_audio` 권한이 있는 계정에서 `kling-audio-v1_0`(`fast` 또는 `pro` 모드) 오디오 생성을 요청합니다. |
+| `get_media_job` | 즉시 상태 조회 | `job_id` | 정규화된 작업 단계, 진행률 퍼센트, `media_urls`, 크레딧 정산 `accounting`, 구조화된 오류 정보를 조회합니다. |
+| `element_list`, `element_get`, `motion_library_list`, `voice_list` | 동기 읽기 | `id`(`element_get`); 선택적 `account_id`, `taskTraceId` | Kling 요소 라이브러리, 모션 라이브러리, 커스텀 보이스를 조회합니다(`generation.read` 및 계정 `tools/list` 지원 필요). |
+| `element_create`, `element_update`, `element_delete`, `voice_create`, `audio_edit` | 동기 변경 / 영수증 기록 | `name`(`element_create`), `id`(`element_update` / `element_delete`); 도구별 스키마 | Kling 요소·보이스를 관리하거나 `SubmitJournal` 이중 차감 방지가 적용된 `audio_edit`를 실행합니다(`generation.create` 및 `tools/list` 지원 필요). |
+
+중국(`https://klingai.com/mcp/plugin`)과 글로벌(`https://kling.ai/mcp/plugin`)의 신규 Kling 로그인은 각 리전의 `/mcp/plugin` 엔드포인트를 사용하며, 기존 `/mcp` 권한도 원래 엔드포인트에서 계속 유효합니다. Kling 4.5 Preview `480p` 드래프트의 `1080p` 유료 최종화와 양쪽 리전 생성·업로드·SSRF 방어 CDN 다운로드는 실기 검증이 완료되었으며, Audio 1.0(`text_to_audio`)과 확장 제작 도구는 계정별 `tools/list` 및 `who_am_i`로 동적 검증됩니다. 자세한 내용은 [Kling 공식 Remote MCP 가이드](docs/fixtures/kling/README.md)를 참고하세요.
+
+Kling 작업은 [작업별 크레딧 정산 상태](docs/fixtures/kling/README.md#逐笔积分核算状态)를 `accounting.status`에 `official`, `estimated`, 또는 `pending_review`로 기록합니다(`pending_review`는 `amount` 생략). 게이트웨이 주소가 변경된 뒤에도 원래 작업을 다시 조회하면 현재 유효한 로컬 미디어 링크를 얻을 수 있습니다.
 
 ## 문서
 
-- [아키텍처 명세서 (`docs/architecture.md`)](docs/architecture.md) — 시스템 토폴로지, 통합 프로토콜 계약, 2단계 상태 머신, 섀도우 크레딧 원장 및 프로바이더 어댑터 매트릭스.
-- [저장소 엔지니어링 규칙 (`AGENTS.md`)](AGENTS.md) — 타협할 수 없는 핵심 아키텍처 원칙 (웹 스크래핑 금지, 이중 차감 방지, 시크릿 위생, 순수 결정론적 라우팅).
-- [공식 프로바이더 계약 픽스처 (`docs/fixtures/`)](docs/fixtures/) — [LibTV 공식 Remote MCP](docs/fixtures/libtv/README.md) 및 [Dreamina 공식 CLI](docs/fixtures/dreamina/README.md)에 대한 검증된 업스트림 연동 명세.
-- [LLM 컨텍스트 인덱스 (`llms.txt`)](llms.txt) — AI 코딩 어시스턴트와 생성형 검색 엔진을 위한 구조화된 프로젝트 색인.
+- [아키텍처 명세서 (`docs/architecture.md`)](docs/architecture.md): 시스템 토폴로지, 통합 프로토콜 계약, 2단계 상태 머신, 섀도우 크레딧 원장 및 프로바이더 어댑터 매트릭스.
+- [저장소 엔지니어링 규칙 (`AGENTS.md`)](AGENTS.md): 아키텍처 원칙(승인된 채널 경계, 이중 차감 방지, 시크릿 위생, 순수 결정론적 라우팅).
+- [프로바이더 계약 픽스처 (`docs/fixtures/`)](docs/fixtures/): [Kling 공식 Remote MCP](docs/fixtures/kling/README.md), [Google Flow (`web_session`)](docs/fixtures/flow/README.md), [LibTV 공식 Remote MCP](docs/fixtures/libtv/README.md), [Dreamina 공식 CLI](docs/fixtures/dreamina/README.md)에 대한 검증된 연동 명세.
+- [LLM 컨텍스트 인덱스 (`llms.txt`)](llms.txt): AI 코딩 어시스턴트와 검색 엔진을 위한 구조화된 프로젝트 색인.
 
 ## 기여 및 라이선스
 

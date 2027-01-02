@@ -18,7 +18,7 @@
 
 </div>
 
-**Difflo** is an open-source, self-hosted AI image, video and audio generation gateway that pools official creative subscriptions and pay-as-you-go APIs behind a unified asynchronous REST, OpenAI-compatible, and Model Context Protocol (MCP) interface for AI agents, creative studios, and internal media platforms. Built with Go as a zero-CGO single binary, it eliminates double credit deductions via a two-phase job state machine and maximizes subscription ROI with deterministic, credit-aware smart routing.
+**Difflo** is an open-source, self-hosted AI image, video, and audio generation gateway that pools official creative subscriptions, a built-in Google Flow session pool, and pay-as-you-go APIs behind a unified asynchronous REST API, OpenAI-compatible image endpoint, local multi-provider `/console`, and Model Context Protocol (MCP) server. Built in Go as a zero-CGO single binary, it prevents double credit deductions with a two-phase job state machine and schedules expiring credits with deterministic smart routing.
 
 ## Quick Start
 
@@ -34,7 +34,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 `difflo init` bootstraps `~/.difflo/difflo.json` and a `0600` AES-256 `master.key` automatically (and auto-discovers `~/.difflo/difflo.json` on subsequent runs).
 
-For upgrades, stop Difflo and back up the data directory and any separate SQLite database. Replace the executable and keep your configuration. To add Kling, copy the `providers.kling` section from `difflo.example.json` and use the same account ID for sign-in and configuration. The example account is disabled by default.
+For upgrades, stop Difflo and back up your data directory (including `master.key`, `vault.enc`, `flow_accounts.enc`, and `kling_accounts.enc`) along with any SQLite database (`difflo.db`) before replacing the executable. Keep your existing `difflo.json`. To add Google Flow or Kling to an older configuration, copy `providers.flow` or `providers.kling` from `difflo.example.json` (example accounts start disabled by default), or manage Flow and Kling accounts directly in `/console`.
 
 ### Option 2 · Build from source
 
@@ -67,7 +67,10 @@ Or run Difflo directly as a local `stdio` MCP server for coding and design agent
 
 ## Core Features
 
-- Difflo uses **official channels only**. It supports **Dreamina** through its CLI, **LibTV** and [**Kling**](docs/fixtures/kling/README.md) through Remote MCP, and **OpenAI-compatible paid APIs**. Kling generation requires explicit authorization in China. Global accounts support sign-in, balance checks and inspection of existing tasks. Global generation remains off pending regional media verification.
+- **Pooled Upstream Channels & Dual-Region Kling**: Connects **Dreamina** via its official `dreamina` CLI (`official_cli`), **LibTV** and [**Kling**](docs/fixtures/kling/README.md) via official Remote MCP (`official_mcp`, OAuth 2.1 DCR + PKCE), [**Google Flow**](docs/fixtures/flow/README.md) via the built-in `web_session` pool, and **OpenAI-compatible pay-as-you-go APIs** (`official_api`). Kling supports both China (`https://klingai.com/mcp/plugin`, direct by default) and Global (`https://kling.ai/mcp/plugin`, proxy-aware by default) generation while preserving existing `/mcp` grants, with explicit OAuth generation consent, dial-time SSRF-guarded dynamic CDN downloads, pre-commit non-billing error classification (`TASK.PointNotEnough`, HTTP `401`, HTTP `429`, HTTP `403`/entitlement, JSON-RPC `-32602` fail-fast), encrypted `kling_accounts.enc` zero-restart hot-reload, and 60s `who_am_i`/`tools/list` caching.
+- **Google Flow Session Pool (`provider: flow`, `channel: web_session`)**: Multi-account session pool with startup and 5-minute quota sync, subscription tier routing (`Free`, `Plus`, `Ult`, `Ultra`, with zero-credit `Ult`/`Ultra` image accounting), background cookie rotation with live status and redacted audit logs, a 4-provider captcha load-balancing and failover pool (`yescaptcha`, `capsolver`, `captcha.run`, `2captcha`) following each account's proxy, image generation (`n` / `extra.image_count`, up to 14 reference uploads, 2K/4K/8K upsampling), video generation (`omni-1.2-flash`, `omni-1.2-flash-extend`, `veo-3.1-lite`), `difflo auth flow-login`, and contract fixtures in [`docs/fixtures/flow/README.md`](docs/fixtures/flow/README.md).
+- **Multi-Provider Local Web Console (`/console`)**: Browser console protected by Bearer auth for Flow and Kling account management (persisted in encrypted `flow_accounts.enc` and `kling_accounts.enc` without rewriting `difflo.json`), web-triggered Kling OAuth login with zero-restart hot-reload, a unified Test Generation page (image, video, Kling 4.5 Preview draft finalization, audio), read-only Flow captcha and cookie rotation status, and unified SQLite Request Logs (`/console/api/request-logs`).
+- **Kling Extended Creation Tools**: Dedicated REST subroutes (`/v1/providers/kling/tools`, `/elements`, `/motions`, `/voices`, `/audio-edit`) and 9 matching MCP tools (`element_list`, `element_get`, `element_create`, `element_update`, `element_delete`, `motion_library_list`, `voice_list`, `voice_create`, `audio_edit`) gated dynamically by each account's live or cached `tools/list`.
 - **Two-Phase Anti-Double-Deduction State Machine & SQLite Crash Recovery**: Separates retryable pre-flight validation and reference staging (`preparing`, zero upstream billing impact) from upstream task confirmation (`committed`, strictly pinned to `(provider, account_id)`). Job snapshots, `SubmitAttempted` flags, and `UpstreamReceipt` handles are persisted to SQLite (`engine_jobs`); on restart, `Engine.Recover` automatically reconciles in-flight jobs on their original account without double billing.
 - **Credit-Aware Deterministic Smart Routing**: Pure, zero-I/O route planner (`internal/router`) ranks accounts across four decaying credit buckets (`daily_free`, `monthly_sub`, `relax_free`, `payg_cash`) with four built-in strategies:
   - `smart_burn` *(default)*: Drains expiring `daily_free` credits first, then `monthly_sub` ordered by burn-rate urgency (`remaining / hours_until_reset`), then zero-credit `relax_free` queues, and finally `payg_cash`.
@@ -87,25 +90,28 @@ flowchart LR
         A1["Backend Apps & Scripts (REST / SSE)"]
         A2["OpenAI SDK Clients (/v1/images/generations)"]
         A3["MCP Agents (Stdio / Streamable HTTP)"]
+        A4["Operators (/console Web UI)"]
     end
 
     subgraph Difflo["Difflo Single Binary (Go)"]
-        GW["Unified Gateway & Dual-Mode MCP"]
+        GW["Unified Gateway, /console & Dual-Mode MCP"]
         RT["Deterministic Router (smart_burn / value / fast / order)"]
         ENG["Two-Phase Job Engine (preparing -> committed -> reconciling)"]
         LDG["Shadow Credit Ledger (Memory / Pure-Go SQLite WAL)"]
         VLT["Encrypted Vault (AES-256-GCM + Secret Redaction)"]
     end
 
-    subgraph Channels["Official Upstream Channels"]
-        C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
+    subgraph Channels["Upstream Channels"]
+        C1["Official Remote MCP (OAuth 2.1: LibTV, Kling CN & Global)"]
         C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
+        C4["Web Session Pool (Google Flow)"]
     end
 
     A1 --> GW
     A2 --> GW
     A3 --> GW
+    A4 --> GW
     GW --> ENG
     ENG --> RT
     RT <--> LDG
@@ -144,9 +150,9 @@ All commands and flags implemented in [`cmd/difflo/main.go`](cmd/difflo/main.go)
 | Command | Flags | Description |
 | :--- | :--- | :--- |
 | `difflo init` | `--data-dir <dir>`<br>`--force` | Initialize `difflo.json` and a `0600` AES-256 `master.key` under `~/.difflo` (or `--data-dir`). |
-| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | Start the unified HTTP server (REST, SSE, OpenAI, `POST /mcp`) with background lease reclaim, live quota sync, and crash recovery. Binding a non-loopback `--addr` requires `api_token` or `DIFFLO_API_TOKEN`. |
+| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | Start the unified HTTP server (REST, SSE, OpenAI, `POST /mcp`, `/console`) with background lease reclaim, live quota sync, cookie rotation, and crash recovery. Binding a non-loopback `--addr` requires `api_token` or `DIFFLO_API_TOKEN`. |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Run the MCP JSON-RPC 2.0 server over `stdio` (`stdin`/`stdout`). |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | Manage encrypted API keys (`--value-env` / `--stdin`) and sign in to LibTV or Kling via OAuth. |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` / `flow-login` | Manage encrypted API keys (`--value-env` / `--stdin`), sign in to LibTV or Kling (CN & Global) via OAuth, and import or validate Google Flow session cookies. |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | Inspect runtime readiness, loaded adapters, vault key source, and account count. |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | Sync live balances from supported providers and output a redacted account quota snapshot. |
 | `difflo version` | *(none)* | Print the installed build version. |
@@ -172,7 +178,7 @@ Or connect Streamable HTTP MCP clients directly to `127.0.0.1:3426/mcp` while `d
 
 ### HTTP Endpoints
 
-Implemented in [`internal/gateway/server.go`](internal/gateway/server.go) and [`internal/gateway/openai.go`](internal/gateway/openai.go):
+Implemented in [`internal/gateway/`](internal/gateway/):
 
 | Method & Path | Description |
 | :--- | :--- |
@@ -180,15 +186,17 @@ Implemented in [`internal/gateway/server.go`](internal/gateway/server.go) and [`
 | `POST /v1/media/assets` | Upload or register reference images/videos with magic-byte and size validation; returns `asset_id`. |
 | `GET /v1/media/assets/{asset_id}` | Serve staged reference media or persisted generated outputs. |
 | `POST /v1/media/quote` | Dry-run capability check and ranked candidate quote across eligible accounts without deducting credits. |
-| `POST /v1/media/jobs` | Submit an async `image`, `video` or `audio` job with an optional `Idempotency-Key`. Returns `202 Accepted`. |
-| `POST /v1/media/jobs/{job_id}/finalize` | Approve a separate paid Kling finalization with the local draft ID and `{"confirm":true}`. |
-| `GET /v1/media/jobs/{job_id}` | Fetch normalized job phase, `0–100` progress, provider/account attribution, and `media_urls` (persisted across restarts). |
+| `POST /v1/media/jobs` | Submit an async `image`, `video`, or `audio` job with an optional `Idempotency-Key`. Returns `202 Accepted`. |
+| `POST /v1/media/jobs/{job_id}/finalize` | Confirm separate paid `1080p` Kling 4.5 Preview finalization with the local `480p` draft ID and `{"confirm":true}`. |
+| `GET /v1/media/jobs/{job_id}` | Fetch normalized job phase, `0–100` progress, provider/account attribution, credit `accounting`, and `media_urls` (persisted across restarts). |
 | `GET /v1/media/jobs/{job_id}/events` | Stream live `job.update` Server-Sent Events (`text/event-stream`) with `: keepalive` heartbeats. |
 | `POST /v1/media/jobs/{job_id}/cancel` | Cancel an active job and release its account concurrency slot. |
 | `POST /v1/images/generations` | OpenAI-compatible synchronous image generation (`size` auto-maps to normalized `aspect_ratio` and `resolution`). |
+| `GET /v1/providers/kling/tools`<br>`GET, POST /v1/providers/kling/elements`<br>`GET, PATCH, PUT, DELETE /v1/providers/kling/elements/{element_id}`<br>`GET /v1/providers/kling/motions`<br>`GET, POST /v1/providers/kling/voices`<br>`POST /v1/providers/kling/audio-edit` | Kling extended creation subroutes gated per account by live or 60s-cached `tools/list` and OAuth scopes (`generation.read` / `generation.create`), with `SubmitJournal` anti-double-deduction on `audio-edit`. |
 | `POST /mcp` | Streamable HTTP MCP endpoint supporting JSON-RPC 2.0 and SSE `notifications/progress`. |
+| `GET /console`<br>`/console/api/flow/*`<br>`/console/api/kling/*`<br>`GET /console/api/request-logs` | Multi-provider local web console for Flow and Kling account management (`flow_accounts.enc` / `kling_accounts.enc`), web Kling OAuth hot-reload, unified Test Generation, read-only Flow captcha & cookie rotation status, and unified SQLite request logs. |
 
-> When `api_token` (or `DIFFLO_API_TOKEN`) is configured—or whenever `--addr` binds a non-loopback address—all endpoints except `GET /healthz` require `Authorization: Bearer <token>`.
+> When `api_token` (or `DIFFLO_API_TOKEN`) is configured, or whenever `--addr` binds a non-loopback address, all endpoints except `GET /healthz` require `Authorization: Bearer <token>`.
 
 #### Example: Submit an Async Video Job
 
@@ -223,26 +231,28 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 
 ### MCP Tools (Anti-Timeout Design)
 
-The [MCP tools](internal/mcp/) share the same jobs and idempotency keys as REST.
+The [MCP tools](internal/mcp/) share the same job store, staging pipeline, and idempotency keys as REST.
 
 | MCP Tool | Execution Model | Required Arguments | Purpose |
 | :--- | :--- | :--- | :--- |
 | `generate_image` | Blocking + `notifications/progress` | `prompt` | Generates images synchronously while streaming progress (`0–100`) to keep MCP client sessions alive. |
-| `submit_video_job` | Async | `prompt`, `model` | Returns a video job ID. Use `kling-video-v4_5_preview` and `resolution=480p` to request a draft. |
-| `finalize_video_job` | Async | `job_id`, `confirm=true` | After reviewing one eligible draft, approve the separate charge on its original account. |
-| `submit_audio_job` | Async | `prompt`, `model` | Request one mix from `kling-audio-v1_0` in `fast` (default) or `pro` mode. |
-| `get_media_job` | Instant status lookup | `job_id` | Polls normalized phase, progress percentage, `media_urls`, and structured retryable/non-retryable error details. |
+| `submit_video_job` | Async | `prompt`, `model` | Enqueues a video job and returns `job_id` immediately. Use `kling-video-v4_5_preview` with `resolution=480p` to request a draft. |
+| `finalize_video_job` | Async | `job_id`, `confirm=true` | Confirms separate paid `1080p` `draft_to_final_video` finalization of an eligible `480p` draft on its original account. |
+| `submit_audio_job` | Async | `prompt`, `model` | Submits an async audio mix (`kling-audio-v1_0` in `fast` or `pro` mode) on accounts entitled to `text_to_audio`. |
+| `get_media_job` | Instant status lookup | `job_id` | Polls normalized phase, progress percentage, `media_urls`, credit `accounting`, and structured error details. |
+| `element_list`, `element_get`, `motion_library_list`, `voice_list` | Synchronous read | `id` (`element_get`); optional `account_id`, `taskTraceId` | Queries Kling subject elements, motion library entries, and custom voices (requires `generation.read` and live/cached `tools/list` availability). |
+| `element_create`, `element_update`, `element_delete`, `voice_create`, `audio_edit` | Synchronous / receipted mutation | `name` (`element_create`), `id` (`element_update` / `element_delete`); tool-specific fields | Manages Kling elements and custom voices or submits `audio_edit` with `SubmitJournal` anti-double-deduction (requires `generation.create` and `tools/list` availability). |
 
-New Kling logins use the regional `/mcp/plugin` endpoint. Existing `/mcp` grants remain valid on their original endpoint. Difflo verifies the audio tool and model on the selected account before submission. Paid finalization and audio delivery still need live verification. See the [Kling guide](docs/fixtures/kling/README.md).
+New Kling logins in China (`https://klingai.com/mcp/plugin`) and Global (`https://kling.ai/mcp/plugin`) use the regional `/mcp/plugin` endpoint while preserving existing `/mcp` grants on their original origin. Kling 4.5 Preview `480p` draft to `1080p` paid finalization and dual-region generation, upload, and SSRF-guarded CDN download are live-verified. Audio 1.0 (`text_to_audio`) and extended creation tools are dynamically gated per account via `tools/list` and `who_am_i`. See the [Kling contract guide](docs/fixtures/kling/README.md).
 
-Kling jobs report [per-job credit usage](docs/fixtures/kling/README.md#逐笔积分核算状态) as `official`, `estimated` or `pending_review` in `accounting.status`. Pending entries omit `amount`. After a gateway address change, query the original job again to get the current local media link.
+Kling jobs report [per-job credit usage](docs/fixtures/kling/README.md#逐笔积分核算状态) as `official`, `estimated`, or `pending_review` in `accounting.status`. Pending entries omit `amount`. After a gateway address change, query the original job again to obtain the current local media link.
 
 ## Documentation
 
-- [Architecture Specification (`docs/architecture.md`)](docs/architecture.md) — System topology, unified protocol contracts, two-phase state machine, shadow credit ledger, and provider adapter matrix.
-- [Repository Guardrails (`AGENTS.md`)](AGENTS.md) — Non-negotiable architectural rules (no web scraping, no double credit deduction, secret hygiene, pure deterministic routing).
-- [Official Provider Contract Fixtures (`docs/fixtures/`)](docs/fixtures/) — Integration notes for [Kling Official Remote MCP](docs/fixtures/kling/README.md), [LibTV Official Remote MCP](docs/fixtures/libtv/README.md) and [Dreamina Official CLI](docs/fixtures/dreamina/README.md).
-- [LLM Context Index (`llms.txt`)](llms.txt) — Structured machine-readable overview for AI coding assistants and generative search engines.
+- [Architecture Specification (`docs/architecture.md`)](docs/architecture.md): System topology, unified protocol contracts, two-phase state machine, shadow credit ledger, and provider adapter matrix.
+- [Repository Guardrails (`AGENTS.md`)](AGENTS.md): Non-negotiable architectural rules (approved channels, zero double deduction, secret hygiene, pure deterministic routing).
+- [Provider Contract Fixtures (`docs/fixtures/`)](docs/fixtures/): Sanitized protocol notes and fixtures for [Kling Official Remote MCP](docs/fixtures/kling/README.md), [Google Flow (`web_session`)](docs/fixtures/flow/README.md), [LibTV Official Remote MCP](docs/fixtures/libtv/README.md), and [Dreamina Official CLI](docs/fixtures/dreamina/README.md).
+- [LLM Context Index (`llms.txt`)](llms.txt): Structured machine-readable overview for AI coding assistants and search engines.
 
 ## Contributing & License
 

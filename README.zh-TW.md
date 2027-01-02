@@ -26,7 +26,7 @@
 
 </div>
 
-**Difflo** 是一款開源、可自架（Self-hosted）的 AI 圖像與影片生成閘道器，專為 AI Agent、創意設計工作室與企業內部媒體平台打造，能將多組官方創作訂閱帳號與隨用隨付（Pay-as-you-go）API 匯聚於單一的非同步 REST、相容 OpenAI 介面及 Model Context Protocol (MCP) 服務之後。Difflo 以 Go 語言編譯為零 CGO 相依性的單一執行檔，透過雙階段非同步工作狀態機杜絕逾時重試造成的重複扣點，並藉由具備點數感知能力的確定性智慧路由，將訂閱額度效益發揮到最大。
+**Difflo** 是一款開源、可自架的 AI 圖像、影片與音訊生成閘道器，將多組官方創作訂閱管道、內建 Google Flow 工作階段池與隨用隨付（Pay-as-you-go）API 匯聚於統一的非同步 REST API、相容 OpenAI 生圖介面、本機多供應商管理主控台 `/console` 與雙模 Model Context Protocol (MCP) 服務之後。Difflo 以 Go 語言編譯為零 CGO 相依性的單一執行檔，透過雙階段工作狀態機防止逾時重試造成的重複扣點，並依點數到期緊迫度執行確定性智慧路由。
 
 ## 快速開始
 
@@ -42,7 +42,7 @@
 
 `difflo init` 會在 `~/.difflo/` 自動建立 `difflo.json` 與 `0600` 權限的 AES-256 `master.key`，後續執行將自動探索該設定目錄。
 
-升級前請先停止服務，備份資料目錄和另存的 SQLite 資料庫。替換執行檔並保留原設定。如需使用可靈，請從 `difflo.example.json` 複製 `providers.kling` 設定，登入時使用相同的帳號名稱。範例帳號預設為停用。
+升級前請先停止服務，備份資料目錄（包含 `master.key`、`vault.enc`、`flow_accounts.enc`、`kling_accounts.enc`）與另存的 SQLite 資料庫（`difflo.db`），再替換執行檔並保留既有 `difflo.json`。如需在舊設定中新增 Google Flow 或可靈，可從 `difflo.example.json` 複製 `providers.flow` 或 `providers.kling`（範例帳號預設為停用），或直接於 `/console` 主控台管理 Flow 與可靈帳號。
 
 ### 方式二 · 從原始碼編譯
 
@@ -75,7 +75,10 @@ curl -s 127.0.0.1:3426/healthz
 
 ## 核心特色
 
-- Difflo **僅使用官方管道**。即夢透過官方 CLI 連線，LibTV 和[可靈](docs/fixtures/kling/README.md)使用官方 Remote MCP，另支援按用量計費的 OpenAI 相容 API。可靈中國站支援生成，海外站僅支援登入與查詢餘額。Vidu 仍在規劃中。
+- **多管道池化與可靈雙區生成**：即夢透過官方 `dreamina` CLI（`official_cli`）連線，LibTV 與[可靈](docs/fixtures/kling/README.md)透過官方 Remote MCP（`official_mcp`，OAuth 2.1 DCR + PKCE）連線，[Google Flow](docs/fixtures/flow/README.md) 透過內建 `web_session` 工作階段池接入，另支援隨用隨付的 OpenAI 相容 API（`official_api`）。可靈現同時支援中國站（`https://klingai.com/mcp/plugin`，預設直連）與海外站（`https://kling.ai/mcp/plugin`，預設遵循代理）生成並相容既有 `/mcp` 授權，內建顯式生成授權、連線期防 SSRF 動態 CDN 下載驗證、官方前置未扣點錯誤分級（`TASK.PointNotEnough`、`401`、`429`、`403`／權益攔截、`-32602` 快速失敗）、加密 `kling_accounts.enc` 免重啟熱載入與 60 秒 `who_am_i`/`tools/list` 快取。
+- **Google Flow 工作階段池（`provider: flow`，`channel: web_session`）**：支援多帳號池、啟動與每 5 分鐘額度同步、訂閱等級路由（`Free`/`Plus`/`Ult`/`Ultra`，含 `Ult`/`Ultra` 圖像零點數記帳）、具即時狀態與遮罩稽核日誌的背景 Cookie 輪換、跟隨各帳號代理的四家驗證碼負載平衡與容錯移轉池（`yescaptcha`、`capsolver`、`captcha.run`、`2captcha`）、多圖輸出（`n` / `extra.image_count`）、最多 14 張參考圖上傳及 2K/4K/8K 升頻放大、影片生成（`omni-1.2-flash`、`omni-1.2-flash-extend`、`veo-3.1-lite`）與 `difflo auth flow-login`，契約樣本詳見 [`docs/fixtures/flow/README.md`](docs/fixtures/flow/README.md)。
+- **多供應商本機 Web 主控台（`/console`）**：共用閘道器 Bearer 驗證，提供以 `flow_accounts.enc` 與 `kling_accounts.enc` 加密保存的 Flow 與可靈帳號管理（不改寫 `difflo.json`）、網頁觸發的可靈 OAuth 登入與免重啟熱生效、整合測試生成頁面（圖片、影片、可靈 4.5 Preview 草稿轉成片、音訊）、唯讀 Flow 驗證碼池與 Cookie 輪換狀態，以及整合 SQLite 請求日誌（`/console/api/request-logs`）。
+- **可靈擴充創作工具**：提供 REST 子路由（`/v1/providers/kling/tools`、`/elements`、`/motions`、`/voices`、`/audio-edit`）及 9 項對應 MCP 工具（`element_list`、`element_get`、`element_create`、`element_update`、`element_delete`、`motion_library_list`、`voice_list`、`voice_create`、`audio_edit`），依各帳號即時或快取的 `tools/list` 動態控管。
 - **防重複扣點雙階段狀態機與 SQLite 崩潰恢復**：嚴格區分可跨帳號重試的前置檢查與參考素材暫存階段（`preparing`，對上游零扣費影響），以及上游任務確認階段（`committed`，強制綁定 `(provider, account_id)`）。任務快照、`SubmitAttempted` 標記與上游回執 `UpstreamReceipt` 同步寫入 SQLite（`engine_jobs` 資料表）；重啟時 `Engine.Recover` 會自動於原帳號進行對帳恢復，不遺失結果、不重複扣點。
 - **點數感知的確定性智慧路由**：純函式、零 I/O 的路由規劃器（`internal/router`）針對四種不同到期週期的點數桶（`daily_free`、`monthly_sub`、`relax_free`、`payg_cash`）內建四種調度策略：
   - `smart_burn` *（預設）*：優先消耗 24 小時內到期的 `daily_free` 每日免費額度，接著依到期緊迫度（`remaining / hours_until_reset`）消耗 `monthly_sub` 月租訂閱點數，再使用零扣點的離峰佇列 `relax_free`，最後才動用隨用隨付 `payg_cash`。
@@ -95,25 +98,28 @@ flowchart LR
         A1["Backend Apps & Scripts (REST / SSE)"]
         A2["OpenAI SDK Clients (/v1/images/generations)"]
         A3["MCP Agents (Stdio / Streamable HTTP)"]
+        A4["Operators (/console Web UI)"]
     end
 
     subgraph Difflo["Difflo Single Binary (Go)"]
-        GW["Unified Gateway & Dual-Mode MCP"]
+        GW["Unified Gateway, /console & Dual-Mode MCP"]
         RT["Deterministic Router (smart_burn / value / fast / order)"]
         ENG["Two-Phase Job Engine (preparing -> committed -> reconciling)"]
         LDG["Shadow Credit Ledger (Memory / Pure-Go SQLite WAL)"]
         VLT["Encrypted Vault (AES-256-GCM + Secret Redaction)"]
     end
 
-    subgraph Channels["Official Upstream Channels"]
-        C1["Official Remote MCP (OAuth 2.1: LibTV, Kling)"]
+    subgraph Channels["Upstream Channels"]
+        C1["Official Remote MCP (OAuth 2.1: LibTV, Kling CN & Global)"]
         C2["Official CLI (Dreamina)"]
         C3["Pay-as-you-go Fallback APIs"]
+        C4["Web Session Pool (Google Flow)"]
     end
 
     A1 --> GW
     A2 --> GW
     A3 --> GW
+    A4 --> GW
     GW --> ENG
     ENG --> RT
     RT <--> LDG
@@ -152,9 +158,9 @@ go build -o difflo ./cmd/difflo
 | 指令 | 旗標選項 | 說明 |
 | :--- | :--- | :--- |
 | `difflo init` | `--data-dir <dir>`<br>`--force` | 於 `~/.difflo`（或 `--data-dir`）初始化 `difflo.json` 與 `0600` 權限的 AES-256 `master.key`。 |
-| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 啟動整合 HTTP 伺服器（REST、SSE、OpenAI、`POST /mcp`），含背景租約回收、即時餘額同步與重啟恢復。非本機監聽須設定 `api_token` 或 `DIFFLO_API_TOKEN`。 |
+| `difflo serve` | `--addr 127.0.0.1:3426`<br>`--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--reclaim-interval 30s`<br>`--quota-sync-interval 5m` | 啟動整合 HTTP 伺服器（REST、SSE、OpenAI、`POST /mcp`、`/console`），含背景租約回收、即時餘額同步、Cookie 輪換與重啟恢復。非本機監聽須設定 `api_token` 或 `DIFFLO_API_TOKEN`。 |
 | `difflo mcp` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 透過標準輸入／輸出（`stdio`）執行 MCP JSON-RPC 2.0 伺服器。 |
-| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` | 管理加密的 API 金鑰（`--value-env` / `--stdin`），透過 OAuth 登入 LibTV 或可靈。 |
+| `difflo auth` | `set-key` / `list` / `delete` / `libtv-login` / `kling-login` / `flow-login` | 管理加密的 API 金鑰（`--value-env` / `--stdin`），透過 OAuth 登入 LibTV 或可靈（中國站與海外站），並匯入驗證 Google Flow 工作階段 Cookie。 |
 | `difflo doctor` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>` | 檢查執行期就緒狀態、已載入的 Adapter、主金鑰來源與帳號數量。 |
 | `difflo quota` | `--config <path>`<br>`--data-dir <dir>`<br>`--db <path>`<br>`--sync=true` | 同步支援即時查詢的供應商餘額並輸出遮罩後的帳號額度快照。 |
 | `difflo version` | *（無）* | 顯示已安裝的程式版本。 |
@@ -180,7 +186,7 @@ go build -o difflo ./cmd/difflo
 
 ### HTTP 端點
 
-實作位於 [`internal/gateway/server.go`](internal/gateway/server.go) 與 [`internal/gateway/openai.go`](internal/gateway/openai.go)：
+實作位於 [`internal/gateway/`](internal/gateway/)：
 
 | 方法與路徑 | 說明 |
 | :--- | :--- |
@@ -188,12 +194,15 @@ go build -o difflo ./cmd/difflo
 | `POST /v1/media/assets` | 上傳或登錄參考圖片／影片並執行魔數與大小驗證，回傳 `asset_id`。 |
 | `GET /v1/media/assets/{asset_id}` | 讀取已暫存參考素材或本機持久化後的生成結果媒體。 |
 | `POST /v1/media/quote` | 無扣費乾跑路由評估，回傳符合條件的候選帳號與成本排序。 |
-| `POST /v1/media/jobs` | 送出非同步 `image` 或 `video` 生成工作（回傳 `202 Accepted`），支援 `route_mode`、`allow_relax`、`reference_ids` 與 `Idempotency-Key`。 |
-| `GET /v1/media/jobs/{job_id}` | 查詢正規化工作階段、`0–100` 進度百分比、供應商／帳號歸屬及輸出 `media_urls`（重啟後仍可持久化查詢）。 |
+| `POST /v1/media/jobs` | 送出非同步 `image`、`video` 或 `audio` 生成工作（回傳 `202 Accepted`），支援 `route_mode`、`allow_relax`、`reference_ids` 與 `Idempotency-Key`。 |
+| `POST /v1/media/jobs/{job_id}/finalize` | 以本機 `480p` 草稿編號與 `{"confirm":true}` 確認可靈 4.5 Preview `1080p` 成片，獨立計費。 |
+| `GET /v1/media/jobs/{job_id}` | 查詢正規化工作階段、`0–100` 進度百分比、供應商／帳號歸屬、點數核算 `accounting` 及輸出 `media_urls`（重啟後仍可持久化查詢）。 |
 | `GET /v1/media/jobs/{job_id}/events` | 串流接收即時 `job.update` Server-Sent Events（`text/event-stream`），內建 `: keepalive` 心跳保活。 |
 | `POST /v1/media/jobs/{job_id}/cancel` | 取消執行中的工作並釋放該帳號的並行插槽。 |
 | `POST /v1/images/generations` | 相容 OpenAI 的同步圖像生成端點（自動將 `size` 轉換對應為正規化 `aspect_ratio` 與 `resolution`）。 |
+| `GET /v1/providers/kling/tools`<br>`GET, POST /v1/providers/kling/elements`<br>`GET, PATCH, PUT, DELETE /v1/providers/kling/elements/{element_id}`<br>`GET /v1/providers/kling/motions`<br>`GET, POST /v1/providers/kling/voices`<br>`POST /v1/providers/kling/audio-edit` | 可靈擴充創作子路由，依各帳號即時或 60 秒快取的 `tools/list` 與 OAuth 權限（`generation.read` / `generation.create`）動態控管，`audio-edit` 透過 `SubmitJournal` 防止重複扣點。 |
 | `POST /mcp` | Streamable HTTP MCP 端點，支援 JSON-RPC 2.0 請求與 SSE `notifications/progress` 進度推播。 |
+| `GET /console`<br>`/console/api/flow/*`<br>`/console/api/kling/*`<br>`GET /console/api/request-logs` | 多供應商本機 Web 主控台，提供 Flow 與可靈帳號管理（`flow_accounts.enc` / `kling_accounts.enc`）、網頁可靈 OAuth 免重啟熱生效、整合測試生成、唯讀 Flow 驗證碼池與 Cookie 輪換狀態，以及整合 SQLite 請求日誌。 |
 
 > 設定 `api_token`（或 `DIFFLO_API_TOKEN`），或 `--addr` 監聽非本機迴路位址時，除 `GET /healthz` 外所有端點皆須攜帶 `Authorization: Bearer <token>`。
 
@@ -205,7 +214,7 @@ curl -X POST 127.0.0.1:3426/v1/media/jobs \
   -H "Idempotency-Key: shot-001-v1" \
   -d '{
     "kind": "video",
-    "model": "kling-v2",
+    "model": "kling-video-v3_0_turbo",
     "prompt": "Aerial tracking shot over neon-lit wet streets at dusk, 35mm cinema lens",
     "aspect_ratio": "16:9",
     "resolution": "1080p",
@@ -230,20 +239,28 @@ curl -X POST 127.0.0.1:3426/v1/images/generations \
 
 ### MCP 工具（抗逾時拆分設計）
 
-實作位於 [`internal/mcp/tools.go`](internal/mcp/tools.go)：
+[MCP 工具](internal/mcp/)與 REST 共用相同的工作儲存、暫存管線與冪等鍵：
 
 | MCP 工具名稱 | 執行模型 | 必填參數 | 用途說明 |
-| :--- | :--- | :--- | :--- |
+| :--- | :--- | :--- | :--- :---
 | `generate_image` | 同步等待 + `notifications/progress` | `prompt` | 同步生成圖像，等待期間持續串流傳送 `0–100` 進度通知以維持 MCP 連線不中斷。 |
-| `submit_video_job` | 非同步立即回傳 | `prompt`, `model` | 將需時 1–5 分鐘的影片生成任務排入佇列並立刻回傳 `job_id`，避免觸發 MCP 用戶端常見的 60 秒呼叫逾時。 |
-| `get_media_job` | 即時狀態查詢 | `job_id` | 輪詢工作階段、進度百分比、`media_urls` 以及包含可否重試標記的結構化錯誤資訊。 |
+| `submit_video_job` | 非同步立即回傳 | `prompt`, `model` | 送出影片任務並立即回傳 `job_id`。可靈 4.5 Preview 指定 `resolution=480p` 可申請草稿。 |
+| `finalize_video_job` | 非同步立即回傳 | `job_id`, `confirm=true` | 預覽後確認獨立計費，於原帳號將 `480p` 草稿透過 `draft_to_final_video` 升級為 `1080p` 成片。 |
+| `submit_audio_job` | 非同步立即回傳 | `prompt`, `model` | 於已開放 `text_to_audio` 的帳號提交 `kling-audio-v1_0` 音訊生成（`mode` 可選 `fast` 或 `pro`）。 |
+| `get_media_job` | 即時狀態查詢 | `job_id` | 輪詢工作階段、進度百分比、`media_urls`、點數核算 `accounting` 以及結構化錯誤資訊。 |
+| `element_list`, `element_get`, `motion_library_list`, `voice_list` | 同步唯讀 | `id`（`element_get`）；可選 `account_id`、`taskTraceId` | 查詢可靈主體庫、動作庫與自訂音色（需 `generation.read` 且帳號 `tools/list` 已開放該工具）。 |
+| `element_create`, `element_update`, `element_delete`, `voice_create`, `audio_edit` | 同步寫入／回執落盤 | `name`（`element_create`）、`id`（`element_update` / `element_delete`）；依各工具 Schema | 管理可靈主體與音色，或提交具 `SubmitJournal` 防雙扣保護的 `audio_edit`（需 `generation.create` 與 `tools/list` 可用性）。 |
+
+中國站（`https://klingai.com/mcp/plugin`）與海外站（`https://kling.ai/mcp/plugin`）新登入皆採用區域 `/mcp/plugin` 端點，既有 `/mcp` 授權於原位址繼續有效。可靈 4.5 Preview `480p` 草稿轉 `1080p` 付費成片以及雙區生成、上傳與連線期防 SSRF CDN 下載均已完成實機驗證；Audio 1.0（`text_to_audio`）與擴充創作工具依各帳號即時或快取的 `tools/list` 與 `who_am_i` 動態控管。詳見[可靈官方 Remote MCP 說明](docs/fixtures/kling/README.md)。
+
+[可靈逐筆點數核算](docs/fixtures/kling/README.md#逐笔积分核算状态)透過 `accounting.status` 標示 `official`、`estimated` 或 `pending_review`（待核對時省略 `amount`）。變更閘道器監聽位址後，重新查詢原任務即可取得目前有效的本機媒體連結。
 
 ## 文件索引
 
-- [系統架構規格書 (`docs/architecture.md`)](docs/architecture.md) — 系統拓樸、統一通訊協定契約、雙階段狀態機、影子點數帳本與官方供應商介面矩陣。
-- [專案工程守則 (`AGENTS.md`)](AGENTS.md) — 不可妥協的設計約束（禁止網頁爬蟲逆向、防止重複扣點、機密憑證衛生與純函式確定性路由）。
-- [官方供應商契約樣本 (`docs/fixtures/`)](docs/fixtures/) — 實測擷取的上游整合紀錄，包含 [LibTV 官方 Remote MCP](docs/fixtures/libtv/README.md) 與 [Dreamina（即夢）官方 CLI](docs/fixtures/dreamina/README.md)。
-- [LLM 語意索引 (`llms.txt`)](llms.txt) — 提供 AI 程式開發助手與生成式搜尋引擎讀取的結構化專案索引。
+- [系統架構規格書 (`docs/architecture.md`)](docs/architecture.md)：系統拓樸、統一通訊協定契約、雙階段狀態機、影子點數帳本與供應商介面矩陣。
+- [專案工程守則 (`AGENTS.md`)](AGENTS.md)：設計約束（受控管道邊界、防止重複扣點、機密憑證衛生與純函式確定性路由）。
+- [供應商契約樣本 (`docs/fixtures/`)](docs/fixtures/)：涵蓋[可靈官方 Remote MCP](docs/fixtures/kling/README.md)、[Google Flow (`web_session`)](docs/fixtures/flow/README.md)、[LibTV 官方 Remote MCP](docs/fixtures/libtv/README.md) 與 [Dreamina（即夢）官方 CLI](docs/fixtures/dreamina/README.md) 的脫敏協定整合紀錄。
+- [LLM 語意索引 (`llms.txt`)](llms.txt)：提供 AI 程式開發助手與搜尋引擎讀取的結構化專案索引。
 
 ## 參與貢獻與授權條款
 

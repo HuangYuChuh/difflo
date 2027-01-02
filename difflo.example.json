@@ -29,6 +29,26 @@
         }
       ]
     },
+    "flow": {
+      "channel": "web_session",
+      "accounts": [
+        {
+          "id": "flow-example",
+          "alias": "Google Flow Web Session Example",
+          "enabled": false,
+          "priority": 4,
+          "max_concurrency": 2,
+          "vault_key": "flow/flow-example",
+          "buckets": [
+            {
+              "kind": "monthly_sub",
+              "remaining": 0,
+              "known_exact": false
+            }
+          ]
+        }
+      ]
+    },
     "kling": {
       "channel": "official_mcp",
       "accounts": [
