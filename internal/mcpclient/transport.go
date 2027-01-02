@@ -84,6 +84,35 @@ func NewHTTPClient(timeout time.Duration, bypassProxy bool) *http.Client {
 	}
 }
 
+// NewDirectSafeMediaHTTPClient 构造强制直连（Transport.Proxy = nil）且带 DNS 私网/回环 IP 拦截与重定向校验的媒体传输客户端。
+func NewDirectSafeMediaHTTPClient(
+	timeout time.Duration,
+	checkRedirect func(req *http.Request, via []*http.Request) error,
+) *http.Client {
+	return NewDirectSafeMediaHTTPClientWithDialer(timeout, checkRedirect, nil, nil, nil)
+}
+
+// NewDirectSafeMediaHTTPClientWithDialer 构造强制直连（Transport.Proxy = nil）且允许在测试中注入拨号器与根证书池的安全媒体传输客户端。
+func NewDirectSafeMediaHTTPClientWithDialer(
+	timeout time.Duration,
+	checkRedirect func(req *http.Request, via []*http.Request) error,
+	lookup LookupNetIPFunc,
+	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	rootCAs *x509.CertPool,
+) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: checkRedirect,
+		Transport: newHTTPTransport(transportConfig{
+			bypassProxy:    true,
+			blockPrivateIP: true,
+			lookup:         lookup,
+			baseDial:       baseDial,
+			rootCAs:        rootCAs,
+		}),
+	}
+}
+
 // NewSafeMediaHTTPClient 构造带 DNS 私网/回环 IP 拦截、按主机跳过代理与重定向校验的媒体传输客户端。
 func NewSafeMediaHTTPClient(
 	timeout time.Duration,
@@ -157,8 +186,12 @@ type safeMediaRoundTripper struct {
 type selectedProxyKey struct{}
 
 func (rt *safeMediaRoundTripper) CloseIdleConnections() {
-	rt.direct.CloseIdleConnections()
-	rt.proxied.CloseIdleConnections()
+	if rt.direct != nil {
+		rt.direct.CloseIdleConnections()
+	}
+	if rt.proxied != nil {
+		rt.proxied.CloseIdleConnections()
+	}
 }
 
 func (rt *safeMediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -182,12 +215,16 @@ func (rt *safeMediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, e
 }
 
 func newSafeMediaRoundTripper(cfg transportConfig) http.RoundTripper {
-	proxyFn := resolveProxyFunc(cfg)
 	directCfg := cfg
 	directCfg.bypassProxy = true
 	directCfg.bypassProxyFn = nil
 	directCfg.blockPrivateIP = true
+	direct := newHTTPTransport(directCfg)
+	if cfg.bypassProxy {
+		return direct
+	}
 
+	proxyFn := resolveProxyFunc(cfg)
 	proxiedCfg := cfg
 	proxiedCfg.bypassProxy = false
 	proxiedCfg.blockPrivateIP = false
@@ -204,7 +241,7 @@ func newSafeMediaRoundTripper(cfg transportConfig) http.RoundTripper {
 	return &safeMediaRoundTripper{
 		proxyFn: proxyFn,
 		lookup:  cfg.lookup,
-		direct:  newHTTPTransport(directCfg),
+		direct:  direct,
 		proxied: proxied,
 	}
 }
@@ -218,10 +255,10 @@ func resolveProxyFunc(cfg transportConfig) func(*http.Request) (*url.URL, error)
 			if req != nil && req.URL != nil && cfg.bypassProxyFn(req.URL) {
 				return nil, nil
 			}
-			return http.ProxyFromEnvironment(req)
+			return ProxyFromEnvironment(req)
 		}
 	default:
-		return http.ProxyFromEnvironment
+		return ProxyFromEnvironment
 	}
 }
 

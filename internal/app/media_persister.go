@@ -423,10 +423,18 @@ func newKlingMediaClientWithDialer(
 	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
 	rootCAs *x509.CertPool,
 ) *http.Client {
-	direct := region.BypassProxy(bypass)
+	if region.BypassProxy(bypass) {
+		return mcpclient.NewDirectSafeMediaHTTPClientWithDialer(
+			defaultMediaDownloadTimeout,
+			refuseMediaRedirect,
+			lookup,
+			baseDial,
+			rootCAs,
+		)
+	}
 	return mcpclient.NewSafeMediaHTTPClientWithDialer(
 		defaultMediaDownloadTimeout,
-		func(*url.URL) bool { return direct },
+		nil,
 		refuseMediaRedirect,
 		lookup,
 		baseDial,
@@ -448,6 +456,15 @@ func newKlingSmartMediaClient(
 	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
 	rootCAs *x509.CertPool,
 ) *http.Client {
+	if bypass != nil && *bypass {
+		return mcpclient.NewDirectSafeMediaHTTPClientWithDialer(
+			defaultMediaDownloadTimeout,
+			refuseMediaRedirect,
+			lookup,
+			baseDial,
+			rootCAs,
+		)
+	}
 	return mcpclient.NewSafeMediaHTTPClientWithDialer(
 		defaultMediaDownloadTimeout,
 		func(u *url.URL) bool {
@@ -470,7 +487,7 @@ func newMediaDownloadHTTPClient() *http.Client {
 		if req != nil && req.URL != nil && shouldBypassMediaDownloadProxy(req.URL.Hostname()) {
 			return nil, nil
 		}
-		return http.ProxyFromEnvironment(req)
+		return mcpclient.ProxyFromEnvironment(req)
 	}
 	return &http.Client{
 		Timeout:   defaultMediaDownloadTimeout,

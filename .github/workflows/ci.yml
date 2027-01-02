@@ -39,3 +39,22 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /tmp/difflo-darwin-arm64  ./cmd/difflo
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /tmp/difflo-windows-amd64.exe ./cmd/difflo
           /tmp/difflo-linux-amd64 version
+
+  verify-windows:
+    name: Vet & Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...

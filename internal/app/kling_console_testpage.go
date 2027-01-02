@@ -23,31 +23,38 @@ import (
 )
 
 type klingTestJobRecord struct {
-	view          gateway.KlingTestJobView
-	traceID       string
-	bindingID     string
-	receipt       *adapter.UpstreamReceipt
-	finalizing    bool
-	mediaPersist  MediaPersistOptions
-	extraDomains  []string
-	bypassProxy   *bool
+	view         gateway.KlingTestJobView
+	traceID      string
+	bindingID    string
+	receipt      *adapter.UpstreamReceipt
+	finalizing   bool
+	mediaPersist MediaPersistOptions
 }
 
 type klingTestPageService struct {
-	catalog      *klingCatalogService
-	logs         *flowRequestLogStore
-	assetStore   staging.AssetStore
-	mediaClient  *http.Client
-	bypassProxy  *bool
-	extraDomains []string
-	baseCtx      context.Context
-	cancelFn     context.CancelFunc
-	wg           sync.WaitGroup
+	catalog          *klingCatalogService
+	logs             *flowRequestLogStore
+	assetStore       staging.AssetStore
+	mediaClient      *http.Client
+	bypassProxy      *bool
+	extraDomains     []string
+	mediaPersistBase MediaPersistOptions
+	baseCtx          context.Context
+	cancelFn         context.CancelFunc
+	wg               sync.WaitGroup
 
 	mu     sync.Mutex
 	closed bool
 	jobs   map[string]*klingTestJobRecord
 	order  []string
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 func newKlingTestPageService(
@@ -64,12 +71,19 @@ func newKlingTestPageService(
 		logs:         logs,
 		assetStore:   assetStore,
 		mediaClient:  mediaClient,
-		bypassProxy:  bypassProxy,
+		bypassProxy:  cloneBoolPtr(bypassProxy),
 		extraDomains: slices.Clone(extraDomains),
 		baseCtx:      baseCtx,
 		cancelFn:     cancel,
 		jobs:         make(map[string]*klingTestJobRecord),
 	}
+}
+
+func (s *klingTestPageService) mediaPersistOptions() MediaPersistOptions {
+	opts := s.mediaPersistBase
+	opts.KlingBypassProxy = cloneBoolPtr(s.bypassProxy)
+	opts.KlingExtraMediaDomains = slices.Clone(s.extraDomains)
+	return opts
 }
 
 func (s *klingTestPageService) Close() error {
@@ -228,9 +242,7 @@ func (s *klingTestPageService) StartKlingTestGeneration(ctx context.Context, inp
 	}
 	s.jobs[jobID] = &klingTestJobRecord{
 		view:         view,
-		mediaPersist: MediaPersistOptions{KlingBypassProxy: s.bypassProxy, KlingExtraMediaDomains: slices.Clone(s.extraDomains)},
-		extraDomains: slices.Clone(s.extraDomains),
-		bypassProxy:  s.bypassProxy,
+		mediaPersist: s.mediaPersistOptions(),
 	}
 	s.order = append(s.order, jobID)
 	s.pruneOldJobsLocked()
@@ -337,9 +349,7 @@ func (s *klingTestPageService) FinalizeKlingTestJob(ctx context.Context, draftJo
 	}
 	s.jobs[finalJobID] = &klingTestJobRecord{
 		view:         view,
-		mediaPersist: MediaPersistOptions{KlingBypassProxy: s.bypassProxy, KlingExtraMediaDomains: slices.Clone(s.extraDomains)},
-		extraDomains: slices.Clone(s.extraDomains),
-		bypassProxy:  s.bypassProxy,
+		mediaPersist: s.mediaPersistOptions(),
 	}
 	s.order = append(s.order, finalJobID)
 	s.pruneOldJobsLocked()
@@ -476,12 +486,18 @@ func (s *klingTestPageService) runKlingTestJob(
 		AccountID:     prepared.AccountID,
 		UpstreamJobID: receipt.UpstreamJobID,
 	})
+	s.mu.Lock()
+	persistOpts := s.mediaPersistOptions()
+	if rec, ok := s.jobs[jobID]; ok {
+		persistOpts = rec.mediaPersist
+	}
+	s.mu.Unlock()
 	assets, err := persistTestAssets(
 		persistCtx,
 		s.assetStore,
 		baseURLFn,
 		s.mediaClient,
-		MediaPersistOptions{KlingBypassProxy: s.bypassProxy, KlingExtraMediaDomains: s.extraDomains},
+		persistOpts,
 		spec.Kind,
 		lastStatus.MediaURLs,
 	)

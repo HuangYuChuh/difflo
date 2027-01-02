@@ -85,6 +85,20 @@ var prohibitedTerms = []string{
 
 var docsPathPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_/.-])(docs/[A-Za-z0-9_.*?-][A-Za-z0-9_./*?-]*)`)
 
+var skippedDirNames = map[string]struct{}{
+	".git":             {},
+	"bin":              {},
+	"vendor":           {},
+	".difflo":          {},
+	"credentials":      {},
+	".playwright-mcp":  {},
+	"node_modules":     {},
+	".idea":            {},
+	".vscode":          {},
+	".gemini-relay":    {},
+	".gemini-devtools": {},
+}
+
 func TestAgentsDocsRepositoryIntegrity(t *testing.T) {
 	repoRoot := findRepoRootFromGoMod(t)
 	if err := validateRepositoryDocs(repoRoot); err != nil {
@@ -267,6 +281,39 @@ func TestAgentsDocsRejectsInvalidFixtures(t *testing.T) {
 			t.Fatal("expected error when a Go file contains a prohibited term")
 		}
 	})
+
+	t.Run("skips ignored local dirs but fails in internal and docs", func(t *testing.T) {
+		cjkTerm := string([]rune{0x53cd, 0x4ee3})
+
+		root := writeValidSyntheticDocsRepo(t)
+		for _, rel := range []string{
+			filepath.Join("bin", "artifact.go"),
+			filepath.Join(".playwright-mcp", "trace.go"),
+			filepath.Join(".gemini-relay", "relay.go"),
+		} {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", rel, err)
+			}
+			if err := os.WriteFile(full, []byte("package ignored\n// "+cjkTerm+"\n"), 0o644); err != nil {
+				t.Fatalf("write %s: %v", rel, err)
+			}
+		}
+		if err := validateRepositoryDocs(root); err != nil {
+			t.Fatalf("expected ignored local dirs to be skipped, got: %v", err)
+		}
+
+		badInternal := filepath.Join(root, "internal", "leak.go")
+		if err := os.MkdirAll(filepath.Dir(badInternal), 0o755); err != nil {
+			t.Fatalf("mkdir internal: %v", err)
+		}
+		if err := os.WriteFile(badInternal, []byte("package leak\n// "+cjkTerm+"\n"), 0o644); err != nil {
+			t.Fatalf("write internal leak: %v", err)
+		}
+		if err := validateRepositoryDocs(root); err == nil {
+			t.Fatal("expected prohibited term inside internal/ to fail loudly")
+		}
+	})
 }
 
 func findRepoRootFromGoMod(t *testing.T) string {
@@ -373,7 +420,7 @@ func validateRepositoryDocs(repoRoot string) error {
 			return walkErr
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" {
+			if _, skip := skippedDirNames[d.Name()]; skip {
 				return filepath.SkipDir
 			}
 			return nil
