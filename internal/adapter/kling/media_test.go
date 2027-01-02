@@ -85,6 +85,14 @@ func TestReadOnlyTaskReport(t *testing.T) {
 			if w.Kind != "image" || w.Trusted || w.CanFinalize || !slices.Equal(w.Hosts, []string{"p4-fdl.klingai.com"}) {
 				t.Fatal("脱敏样本只含域名，不能获得下载或成片许可")
 			}
+			inProgress := queryResponse{
+				Status: "RUNNING",
+				Works:  []work{{Status: "RUNNING", ContentType: ""}},
+			}
+			runningReport, err := c.taskReport(remote.Endpoint(), inProgress)
+			if err != nil || runningReport.Status != "running" || len(runningReport.Works) != 0 {
+				t.Fatalf("进行中任务占位作品不应报错: report=%+v err=%v", runningReport, err)
+			}
 		}
 	}
 }

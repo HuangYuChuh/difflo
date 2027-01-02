@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/HuangYuChuh/difflo/internal/domain"
 )
 
 // TaskReport 不包含任务编号、下载地址或作品引用。
@@ -49,10 +51,14 @@ func (c *Client) CheckTask(ctx context.Context, account, id string) (TaskReport,
 
 func (c *Client) taskReport(resource string, r queryResponse) (TaskReport, error) {
 	var empty TaskReport
-	if _, err := taskPhase(r.Status); err != nil {
+	phase, err := taskPhase(r.Status)
+	if err != nil {
 		return empty, err
 	}
 	result := TaskReport{Region: c.region, Resource: resource, Status: strings.ToLower(r.Status), Works: []WorkReport{}}
+	if phase != domain.PhaseSucceeded {
+		return result, nil
+	}
 	_, draftErr := r.currentDraft()
 	for _, w := range r.Works {
 		switch w.ContentType {
