@@ -356,7 +356,7 @@ func TestLoadRepositoryExampleConfig(t *testing.T) {
 	if cfg.ListenAddr != DefaultListenAddr {
 		t.Fatalf("expected listen_addr=%q, got %q", DefaultListenAddr, cfg.ListenAddr)
 	}
-	providers := []string{"dreamina", "kling", "libtv", "payg"}
+	providers := []string{"dreamina", "flow", "kling", "libtv", "payg"}
 	for _, name := range providers {
 		accounts := cfg.Providers[name].Accounts
 		if len(accounts) != 1 || accounts[0].Enabled {
@@ -366,9 +366,71 @@ func TestLoadRepositoryExampleConfig(t *testing.T) {
 	if got := len(cfg.ResolvedAccounts()); got != len(providers) {
 		t.Fatalf("示例配置应包含 %d 个账号，实际为 %d 个", len(providers), got)
 	}
+	flowProv := cfg.Providers["flow"]
+	if flowProv.Channel != domain.ChannelWebSession {
+		t.Fatalf("expected flow channel=%q, got %q", domain.ChannelWebSession, flowProv.Channel)
+	}
+	flowAcc := flowProv.Accounts[0]
+	if flowAcc.ID != "flow-example" ||
+		flowAcc.Alias != "Google Flow Web Session Example" ||
+		flowAcc.Enabled ||
+		flowAcc.Priority != 4 ||
+		flowAcc.MaxConcurrency != 2 ||
+		flowAcc.VaultKey != "flow/flow-example" ||
+		len(flowAcc.Buckets) != 1 ||
+		flowAcc.Buckets[0].Kind != domain.BucketMonthlySub ||
+		flowAcc.Buckets[0].Remaining != 0 ||
+		flowAcc.Buckets[0].KnownExact {
+		t.Fatalf("unexpected flow-example account in difflo.example.json: %+v", flowAcc)
+	}
 	kling := cfg.Providers["kling"]
 	if kling.Channel != domain.ChannelOfficialMCP || kling.Accounts[0].Region != "cn" {
 		t.Fatal("可灵示例应使用中国站官方 Remote MCP")
+	}
+}
+
+func TestLoadV020FourProviderConfigWithoutFlow(t *testing.T) {
+	t.Parallel()
+	v020Raw := `{
+		"listen_addr": "127.0.0.1:3426",
+		"providers": {
+			"dreamina": {"channel": "official_cli", "binary": "dreamina", "accounts": [
+				{"id": "dreamina-example", "enabled": false, "priority": 1, "max_concurrency": 2, "daily_soft_limit": 20,
+				 "buckets": [{"kind": "monthly_sub", "remaining": 0, "known_exact": false, "daily_soft_limit": 20}]}
+			]},
+			"kling": {"channel": "official_mcp", "accounts": [
+				{"region": "cn", "id": "kling-example", "enabled": false, "priority": 3, "max_concurrency": 1,
+				 "buckets": [{"kind": "monthly_sub", "remaining": 0, "known_exact": false}]}
+			]},
+			"libtv": {"channel": "official_mcp", "accounts": [
+				{"id": "libtv-example", "enabled": false, "priority": 2, "max_concurrency": 2, "daily_soft_limit": 50,
+				 "buckets": [{"kind": "monthly_sub", "remaining": 0, "known_exact": false, "daily_soft_limit": 50}]}
+			]},
+			"payg": {"channel": "official_api", "accounts": [
+				{"id": "payg-example", "enabled": false, "priority": 10, "max_concurrency": 4, "vault_key": "payg/default", "cost_per_image": 0.04,
+				 "buckets": [{"kind": "payg_cash", "remaining": 0, "known_exact": true}]}
+			]}
+		}
+	}`
+	v020Path := filepath.Join(t.TempDir(), "difflo-v020.json")
+	if err := os.WriteFile(v020Path, []byte(v020Raw), 0o600); err != nil {
+		t.Fatalf("write v0.2.0 config: %v", err)
+	}
+	loaded, err := Load(v020Path)
+	if err != nil {
+		t.Fatalf("Load(v0.2.0 config without flow) failed: %v", err)
+	}
+	if _, hasFlow := loaded.Providers["flow"]; hasFlow {
+		t.Fatal("expected v0.2.0 config not to synthesize a flow provider entry")
+	}
+	resolved := loaded.ResolvedAccounts()
+	if len(resolved) != 4 {
+		t.Fatalf("expected 4 resolved accounts for v0.2.0 config, got %d", len(resolved))
+	}
+	for _, acc := range resolved {
+		if acc.Enabled {
+			t.Fatalf("expected v0.2.0 example account %q disabled", acc.ID)
+		}
 	}
 }
 

@@ -165,6 +165,26 @@ func defaultInitConfigTemplate(resolvedDir string) initConfigTemplate {
 					},
 				},
 			},
+			"flow": {
+				Channel: domain.ChannelWebSession,
+				Accounts: []initAccountTemplate{
+					{
+						ID:             "flow-example",
+						Alias:          "Google Flow Web Session Example",
+						Enabled:        false,
+						Priority:       4,
+						MaxConcurrency: 2,
+						VaultKey:       "flow/flow-example",
+						Buckets: []initBucketTemplate{
+							{
+								Kind:       domain.BucketMonthlySub,
+								Remaining:  0,
+								KnownExact: false,
+							},
+						},
+					},
+				},
+			},
 			"kling": {
 				Channel: domain.ChannelOfficialMCP,
 				Accounts: []initAccountTemplate{{
